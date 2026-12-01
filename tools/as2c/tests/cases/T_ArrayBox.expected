@@ -1,0 +1,9 @@
+true Infinity -Infinity -Infinity 0 true true -2.5 4294967295 -2147483648
+true false null undefined true text 7
+true true boolean undefined
+4 true x
+-Infinity 2 3 Infinity
+20000 6667 133326666.5
+true true s null
+4 -2147483648 true false null
+2 5 7 34

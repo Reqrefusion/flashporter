@@ -1,0 +1,1139 @@
+/* flash.utils.ByteArray (as3rt.h As3Bytes): the bytes, a position, the byte order (endian, big by
+ * default as in Flash), objectEncoding. Reading past the end throws EOFError #2030 (Flash).
+ *
+ * writeObject / readObject: AMF3, as Flash (see the section below).
+ * compress / uncompress: zlib (and deflate / inflate: raw deflate). Decompression is a full inflate
+ * (RFC 1951); compression writes stored blocks (valid zlib data, not smaller: ADAPTATION).
+ */
+#include "as3rt.h"
+
+const As3Class As3Bytes_class = {"ByteArray", NULL, NULL};
+
+const char *Embed_string(const char *embedName); /* flash/flash.h */
+
+static void eof_error(void)
+{
+	as3_throw(as3_make_error("EOFError", "Error #2030: End of file was encountered.", 2030));
+}
+
+void As3Bytes_init(As3Bytes *b)
+{
+	if (b->data == NULL) {
+		b->data = as3_alloc(1);
+		b->data[0] = 0;
+		/* AMF3 once, when the ByteArray is made: a 0 set later is the program's AMF0 (F3DS-06), not "unset"
+		   (every write calls this: it turned the 0 back into 3) */
+		if (b->objectEncoding == 0)
+			b->objectEncoding = 3;
+	}
+	if (b->endian == NULL)
+		b->endian = "bigEndian";
+}
+
+As3Bytes *As3Bytes_new(void)
+{
+	As3Bytes *b = as3_alloc(sizeof *b);
+	b->klass = &As3Bytes_class;
+	As3Bytes_init(b);
+	return b;
+}
+
+/* ADAPTATION: the largest ByteArray, 1 GB (more than any console has). A length above it is Flash's
+   out-of-memory error, never a size that wraps around: length = 0xFFFFFFFF asked for 0 bytes and
+   cleared 4 GB, 0x80000000 doubled the capacity to 0 forever (audit AUD-034, T_AuditArgs) */
+#define BYTES_MAX 0x40000000u
+
+static void too_big(void)
+{
+	as3_throw(as3_make_error("Error", "Error #1000: The system is out of memory.", 1000));
+}
+
+/* room for n bytes in all; the byte after the last stays 0 (toString / Embed text) */
+static void reserve(As3Bytes *b, uint32_t n)
+{
+	As3Bytes_init(b);
+	if (n >= BYTES_MAX)
+		too_big();
+	if (n + 1 <= b->capacity)
+		return;
+	uint32_t cap = b->capacity ? b->capacity : 16;
+	while (cap < n + 1)
+		cap *= 2;
+	char *d = as3_alloc(cap);
+	memcpy(d, b->data, b->length);
+	memset(d + b->length, 0, cap - b->length);
+	b->data = d;
+	b->capacity = cap;
+}
+
+void As3Bytes_set_length(As3Bytes *b, uint32_t length)
+{
+	reserve(b, length);
+	if (length > b->length)
+		memset(b->data + b->length, 0, length - b->length);
+	b->length = length;
+	b->data[length] = 0;
+	if (b->position > length)
+		b->position = length;
+}
+
+As3Bytes *Embed_bytes(const char *embedName)
+{
+	As3Bytes *b = As3Bytes_new();
+	As3Bytes_loadEmbedded(b, embedName);
+	return b;
+}
+
+void As3Bytes_loadEmbedded(As3Bytes *b, const char *embedName)
+{
+	As3Bytes_init(b);
+	As3Bytes_set_length(b, 0);
+	b->position = 0;
+	/* the file's bytes as they are (binary data may hold NULs) */
+	extern const char *Embed_root;
+	char path[600];
+	const char *name = embedName ? embedName : "";
+	snprintf(path, sizeof path, "%s/%s", Embed_root, name[0] == '/' ? name + 1 : name);
+	FILE *f = fopen(path, "rb");
+	if (f != NULL) {
+		fseek(f, 0, SEEK_END);
+		long n = ftell(f);
+		fseek(f, 0, SEEK_SET);
+		if (n > 0) {
+			reserve(b, (uint32_t)n);
+			b->length = (uint32_t)fread(b->data, 1, (size_t)n, f);
+			b->data[b->length] = 0;
+		}
+		fclose(f);
+		return;
+	}
+	const char *text = Embed_string(embedName); /* the engine's own lookup (letter case, .txt...) */
+	uint32_t n = text ? (uint32_t)strlen(text) : 0;
+	reserve(b, n);
+	memcpy(b->data, text ? text : "", n);
+	b->length = n;
+	b->data[n] = 0;
+}
+
+uint32_t As3Bytes_get_bytesAvailable(As3Bytes *b)
+{
+	return b->position < b->length ? b->length - b->position : 0;
+}
+
+int32_t As3Bytes_get(As3Bytes *b, int32_t index)
+{
+	return index >= 0 && (uint32_t)index < b->length ? (uint8_t)b->data[index] : 0;
+}
+
+void As3Bytes_set(As3Bytes *b, int32_t index, int32_t value)
+{
+	if (index < 0)
+		return;
+	if ((uint32_t)index >= b->length)
+		As3Bytes_set_length(b, (uint32_t)index + 1);
+	b->data[index] = (char)(value & 255);
+}
+
+static bool little(const As3Bytes *b)
+{
+	return b->endian != NULL && b->endian[0] == 'l';
+}
+
+static const uint8_t *take(As3Bytes *b, uint32_t n)
+{
+	if (b->position > b->length || b->length - b->position < n) {
+		eof_error();
+		return NULL;
+	}
+	const uint8_t *p = (const uint8_t *)b->data + b->position;
+	b->position += n;
+	return p;
+}
+
+static void put(As3Bytes *b, const void *src, uint32_t n)
+{
+	if (n > BYTES_MAX || b->position > BYTES_MAX - n)
+		too_big();
+	uint32_t end = b->position + n;
+	if (end > b->length)
+		As3Bytes_set_length(b, end);
+	memcpy(b->data + b->position, src, n);
+	b->position = end;
+}
+
+static uint32_t read_uint(As3Bytes *b, int size)
+{
+	const uint8_t *p = take(b, (uint32_t)size);
+	uint32_t v = 0;
+	for (int i = 0; i < size; i++)
+		v |= (uint32_t)p[little(b) ? i : size - 1 - i] << (8 * i);
+	return v;
+}
+
+static void write_uint(As3Bytes *b, uint32_t v, int size)
+{
+	uint8_t out[4];
+	for (int i = 0; i < size; i++)
+		out[little(b) ? i : size - 1 - i] = (uint8_t)(v >> (8 * i));
+	put(b, out, (uint32_t)size);
+}
+
+bool As3Bytes_readBoolean(As3Bytes *b) { return *take(b, 1) != 0; }
+int32_t As3Bytes_readByte(As3Bytes *b) { return (int8_t)*take(b, 1); }
+uint32_t As3Bytes_readUnsignedByte(As3Bytes *b) { return *take(b, 1); }
+int32_t As3Bytes_readShort(As3Bytes *b) { return (int16_t)read_uint(b, 2); }
+uint32_t As3Bytes_readUnsignedShort(As3Bytes *b) { return read_uint(b, 2); }
+int32_t As3Bytes_readInt(As3Bytes *b) { return (int32_t)read_uint(b, 4); }
+uint32_t As3Bytes_readUnsignedInt(As3Bytes *b) { return read_uint(b, 4); }
+
+Number As3Bytes_readFloat(As3Bytes *b)
+{
+	uint32_t v = read_uint(b, 4);
+	float f;
+	memcpy(&f, &v, 4);
+	return f;
+}
+
+Number As3Bytes_readDouble(As3Bytes *b)
+{
+	uint32_t hi, lo;
+	if (little(b)) {
+		lo = read_uint(b, 4);
+		hi = read_uint(b, 4);
+	} else {
+		hi = read_uint(b, 4);
+		lo = read_uint(b, 4);
+	}
+	uint64_t v = (uint64_t)hi << 32 | lo;
+	double d;
+	memcpy(&d, &v, 8);
+	return d;
+}
+
+const char *As3Bytes_readUTFBytes(As3Bytes *b, uint32_t count)
+{
+	const uint8_t *p = take(b, count);
+	if (count >= 3 && p[0] == 0xEF && p[1] == 0xBB && p[2] == 0xBF)
+		p += 3, count -= 3; /* a UTF-8 byte order mark is not text, as in toString (code scan KS-46) */
+	char *s = as3_alloc(count + 1);
+	memcpy(s, p, count);
+	s[count] = 0;
+	return s;
+}
+
+const char *As3Bytes_readUTF(As3Bytes *b)
+{
+	return As3Bytes_readUTFBytes(b, read_uint(b, 2));
+}
+
+const char *As3Bytes_readMultiByte(As3Bytes *b, uint32_t length, const char *charSet)
+{
+	(void)charSet; /* ADAPTATION: the bytes as UTF-8 whatever the character set */
+	return As3Bytes_readUTFBytes(b, length);
+}
+
+void As3Bytes_readBytes(As3Bytes *b, As3Bytes *bytes, uint32_t offset, uint32_t length)
+{
+	if (length == 0)
+		length = As3Bytes_get_bytesAvailable(b);
+	/* offset + length past the largest ByteArray: an error, not a sum that wraps around and a copy to
+	   data + 4 GB (audit AUD-033, T_AuditArgs) */
+	if (length > BYTES_MAX || offset > BYTES_MAX - length)
+		too_big();
+	const uint8_t *p = take(b, length);
+	uint32_t from = (uint32_t)(p - (const uint8_t *)b->data); /* the target may be b itself: its block may move below */
+	if (offset + length > bytes->length)
+		As3Bytes_set_length(bytes, offset + length);
+	/* memmove: b.readBytes(b, ...) copies within one block; p read again after the growth (code scan KS-44) */
+	memmove(bytes->data + offset, b->data + from, length);
+}
+
+void As3Bytes_writeBoolean(As3Bytes *b, bool value) { uint8_t v = value ? 1 : 0; put(b, &v, 1); }
+void As3Bytes_writeByte(As3Bytes *b, int32_t value) { uint8_t v = (uint8_t)value; put(b, &v, 1); }
+void As3Bytes_writeShort(As3Bytes *b, int32_t value) { write_uint(b, (uint32_t)value, 2); }
+void As3Bytes_writeInt(As3Bytes *b, int32_t value) { write_uint(b, (uint32_t)value, 4); }
+void As3Bytes_writeUnsignedInt(As3Bytes *b, uint32_t value) { write_uint(b, value, 4); }
+
+void As3Bytes_writeFloat(As3Bytes *b, Number value)
+{
+	float f = (float)value;
+	uint32_t v;
+	memcpy(&v, &f, 4);
+	write_uint(b, v, 4);
+}
+
+void As3Bytes_writeDouble(As3Bytes *b, Number value)
+{
+	uint64_t v;
+	memcpy(&v, &value, 8);
+	if (little(b)) {
+		write_uint(b, (uint32_t)v, 4);
+		write_uint(b, (uint32_t)(v >> 32), 4);
+	} else {
+		write_uint(b, (uint32_t)(v >> 32), 4);
+		write_uint(b, (uint32_t)v, 4);
+	}
+}
+
+void As3Bytes_writeUTFBytes(As3Bytes *b, const char *value)
+{
+	put(b, value ? value : "", (uint32_t)strlen(value ? value : ""));
+}
+
+void As3Bytes_writeUTF(As3Bytes *b, const char *value)
+{
+	uint32_t n = (uint32_t)strlen(value ? value : "");
+	if (n > 65535) {
+		as3_throw(as3_make_error("RangeError", "Error #2006: The supplied index is out of bounds.", 2006));
+		return;
+	}
+	write_uint(b, n, 2);
+	put(b, value ? value : "", n);
+}
+
+void As3Bytes_writeMultiByte(As3Bytes *b, const char *value, const char *charSet)
+{
+	(void)charSet;
+	As3Bytes_writeUTFBytes(b, value);
+}
+
+void As3Bytes_writeBytes(As3Bytes *b, As3Bytes *bytes, uint32_t offset, uint32_t length)
+{
+	if (offset > bytes->length)
+		return;
+	if (length == 0 || length > bytes->length - offset) /* (offset + length could wrap around) */
+		length = bytes->length - offset;
+	char *copy = as3_alloc(length + 1); /* b and bytes may be the same */
+	memcpy(copy, bytes->data + offset, length);
+	put(b, copy, length);
+}
+
+void As3Bytes_clear(As3Bytes *b)
+{
+	As3Bytes_init(b);
+	b->length = 0;
+	b->position = 0;
+	b->data[0] = 0;
+	b->refs = NULL;
+}
+
+const char *As3Bytes_toString(As3Bytes *b)
+{
+	As3Bytes_init(b);
+	const char *s = b->data;
+	/* a UTF-8 byte order mark is not part of the text (Flash) */
+	if (b->length >= 3 && (uint8_t)s[0] == 0xEF && (uint8_t)s[1] == 0xBB && (uint8_t)s[2] == 0xBF)
+		s += 3;
+	char *out = as3_alloc(b->length + 1);
+	size_t n = strlen(s); /* up to the first NUL, as Flash's toString */
+	memcpy(out, s, n);
+	out[n] = 0;
+	return out;
+}
+
+/* ---- writeObject / readObject: AMF3 --------------------------------------------------------- */
+/* Flash's AMF3 (objectEncoding 3, the default), so the bytes are the ones Flash writes and a
+   readObject of Flash's bytes works: undefined 00, null 01, false 02, true 03, integer 04 (U29, an
+   integral Number in [-2^28, 2^28)), double 05, string 06, XML 0B (its text), Array 09 (dense part;
+   the associative part is written empty), Object 0A (traits inline; an anonymous object: dynamic, its
+   properties; an object of a class: its public variables as sealed members, read back as an Object, as
+   Flash does for a class without registerClassAlias), ByteArray 0C. Strings and objects use AMF3's
+   reference tables (a shared or cyclic object is written once). A function, a class or an engine value
+   is written as undefined (Flash leaves functions out). Before 2026-11-22 this was a format of this
+   runtime only, and an object of a class was kept by reference (no copy).
+   U+0000 (kept as C0 80 in a C string) is the byte 00 in AMF. */
+
+enum {
+	AMF_UNDEF = 0x00, AMF_NULL = 0x01, AMF_FALSE = 0x02, AMF_TRUE = 0x03, AMF_INT = 0x04, AMF_DOUBLE = 0x05,
+	AMF_STRING = 0x06, AMF_XMLDOC = 0x07, AMF_DATE = 0x08, AMF_ARRAY = 0x09, AMF_OBJECT = 0x0A, AMF_XML = 0x0B,
+	AMF_BYTES = 0x0C
+};
+
+typedef struct AmfWriter {
+	As3Bytes *b;
+	As3List *strings; /* the strings written (any_str), in order: their index is the reference */
+	As3List *objects; /* the objects written (pointers as raw values) */
+} AmfWriter;
+
+static void amf_u8(As3Bytes *b, uint32_t v)
+{
+	uint8_t c = (uint8_t)v;
+	put(b, &c, 1);
+}
+
+static void amf_u29(As3Bytes *b, uint32_t v)
+{
+	v &= 0x1FFFFFFFu;
+	if (v < 0x80) {
+		amf_u8(b, v);
+	} else if (v < 0x4000) {
+		amf_u8(b, (v >> 7) | 0x80);
+		amf_u8(b, v & 0x7F);
+	} else if (v < 0x200000) {
+		amf_u8(b, (v >> 14) | 0x80);
+		amf_u8(b, ((v >> 7) & 0x7F) | 0x80);
+		amf_u8(b, v & 0x7F);
+	} else {
+		amf_u8(b, (v >> 22) | 0x80);
+		amf_u8(b, ((v >> 15) & 0x7F) | 0x80);
+		amf_u8(b, ((v >> 8) & 0x7F) | 0x80);
+		amf_u8(b, v & 0xFF);
+	}
+}
+
+static uint32_t amf_read_u29(As3Bytes *b)
+{
+	uint32_t v = 0;
+	for (int i = 0; i < 3; i++) {
+		uint8_t c = *take(b, 1);
+		if (!(c & 0x80))
+			return (v << 7) | c;
+		v = (v << 7) | (c & 0x7F);
+	}
+	return (v << 8) | *take(b, 1);
+}
+
+static void amf_double(As3Bytes *b, Number d)
+{
+	uint64_t bits;
+	memcpy(&bits, &d, 8);
+	uint8_t o[8];
+	for (int i = 0; i < 8; i++)
+		o[i] = (uint8_t)(bits >> (56 - 8 * i));
+	put(b, o, 8);
+}
+
+static Number amf_read_double(As3Bytes *b)
+{
+	const uint8_t *p = take(b, 8);
+	uint64_t bits = 0;
+	for (int i = 0; i < 8; i++)
+		bits = (bits << 8) | p[i];
+	Number d;
+	memcpy(&d, &bits, 8);
+	return d;
+}
+
+static int32_t amf_index_of(const As3List *l, Any v)
+{
+	for (uint32_t i = 0; l != NULL && i < l->length; i++)
+		if (LIST_AT(l, i).u.p == v.u.p && LIST_AT(l, i).tag == v.tag)
+			return (int32_t)i;
+	return -1;
+}
+
+/* a string without its marker (UTF-8-vr): a reference, or its length << 1 | 1 and its bytes */
+static void amf_string(AmfWriter *w, const char *s)
+{
+	if (s[0] == 0) {
+		amf_u8(w->b, 0x01); /* "" is never a reference */
+		return;
+	}
+	for (uint32_t i = 0; i < w->strings->length; i++)
+		if (strcmp(LIST_AT(w->strings, i).u.s, s) == 0) {
+			amf_u29(w->b, i << 1);
+			return;
+		}
+	List_push(w->strings, any_str(s));
+	/* C0 80 (U+0000 here) is the byte 00 in AMF */
+	size_t n = strlen(s), out = 0;
+	for (size_t i = 0; i < n; i++, out++)
+		if ((unsigned char)s[i] == 0xC0 && i + 1 < n && (unsigned char)s[i + 1] == 0x80)
+			i++; /* two bytes here, one in AMF */
+	amf_u29(w->b, ((uint32_t)out << 1) | 1);
+	for (size_t i = 0; i < n; i++) {
+		if ((unsigned char)s[i] == 0xC0 && i + 1 < n && (unsigned char)s[i + 1] == 0x80) {
+			amf_u8(w->b, 0);
+			i++;
+		} else
+			amf_u8(w->b, (unsigned char)s[i]);
+	}
+}
+
+static void amf_value(AmfWriter *w, Any v, int depth);
+
+/* an object already written: its reference; else it is added to the table. true: written as a reference */
+static bool amf_object_ref(AmfWriter *w, Any v)
+{
+	int32_t at = amf_index_of(w->objects, v);
+	if (at >= 0) {
+		amf_u29(w->b, (uint32_t)at << 1);
+		return true;
+	}
+	List_push(w->objects, v);
+	return false;
+}
+
+const As3ClassInfo *as3_class_info(const As3Class *klass); /* as3rt.c */
+
+static void amf_class_object(AmfWriter *w, Any v, const As3Class *klass, int depth)
+{
+	/* the public variables of the class and its parents: sealed members, in that order */
+	const char *names[256];
+	uint32_t count = 0;
+	for (const As3Class *k = klass; k != NULL; k = k->super) {
+		const As3ClassInfo *ci = as3_class_info(k);
+		for (uint32_t i = 0; ci != NULL && i < ci->fieldCount && count < 256; i++) {
+			const As3FieldInfo *f = &ci->fields[i];
+			if (f->access == 0 && f->address == NULL)
+				names[count++] = f->name;
+		}
+	}
+	amf_u29(w->b, 0x03 | (count << 4)); /* inline object, inline traits, not externalizable, sealed */
+	amf_string(w, "");                    /* no class alias: read back as an Object */
+	for (uint32_t i = 0; i < count; i++)
+		amf_string(w, names[i]);
+	for (uint32_t i = 0; i < count; i++)
+		amf_value(w, dyn_get(v, names[i]), depth + 1);
+}
+
+static void amf_value(AmfWriter *w, Any v, int depth)
+{
+	As3Bytes *b = w->b;
+	switch (v.tag) {
+	case ANY_T_UNDEF: amf_u8(b, AMF_UNDEF); return;
+	case ANY_T_NULL: amf_u8(b, AMF_NULL); return;
+	case ANY_T_BOOL: amf_u8(b, any_to_bool(v) ? AMF_TRUE : AMF_FALSE); return;
+	case ANY_T_NUM: {
+		Number d = v.u.n;
+		if (d == floor(d) && d >= -268435456.0 && d <= 268435455.0 && !(d == 0 && signbit(d))) {
+			amf_u8(b, AMF_INT);
+			amf_u29(b, (uint32_t)(int32_t)d);
+		} else {
+			amf_u8(b, AMF_DOUBLE);
+			amf_double(b, d);
+		}
+		return;
+	}
+	case ANY_T_STR: amf_u8(b, AMF_STRING); amf_string(w, v.u.s); return;
+	case ANY_T_POINT: case ANY_T_RECT: {
+		/* flash.geom.Point / Rectangle: their x, y (width, height) */
+		amf_u8(b, AMF_OBJECT);
+		if (amf_object_ref(w, v))
+			return;
+		bool rect = v.tag == ANY_T_RECT;
+		const Number *n = v.u.p;
+		amf_u29(b, 0x03 | ((rect ? 4u : 2u) << 4));
+		amf_string(w, "");
+		static const char *const keys[] = {"x", "y", "width", "height"};
+		for (int i = 0; i < (rect ? 4 : 2); i++)
+			amf_string(w, keys[i]);
+		for (int i = 0; i < (rect ? 4 : 2); i++)
+			amf_value(w, any_num(n[i]), depth + 1);
+		return;
+	}
+	case ANY_T_OBJ: break;
+	default: amf_u8(b, AMF_UNDEF); return; /* a class, a function, an engine value */
+	}
+	if (depth > 256) {
+		amf_u8(b, AMF_NULL);
+		return;
+	}
+	const As3Class *k = ((As3Object *)v.u.p)->klass;
+	if (k == &As3Xml_class) {
+		amf_u8(b, AMF_XML);
+		if (amf_object_ref(w, v))
+			return;
+		const char *text = Xml_toXMLString(v.u.p);
+		uint32_t n = (uint32_t)strlen(text);
+		amf_u29(b, (n << 1) | 1);
+		put(b, text, n);
+		return;
+	}
+	if (k == &As3List_class) {
+		amf_u8(b, AMF_ARRAY);
+		if (amf_object_ref(w, v))
+			return;
+		const As3List *l = v.u.p;
+		amf_u29(b, (l->length << 1) | 1);
+		amf_u8(b, 0x01); /* no associative part */
+		for (uint32_t i = 0; i < l->length; i++)
+			amf_value(w, LIST_AT(l, i), depth + 1);
+		return;
+	}
+	if (k == &As3Dict_class) {
+		amf_u8(b, AMF_OBJECT);
+		if (amf_object_ref(w, v))
+			return;
+		const As3Dict *d = v.u.p;
+		amf_u29(b, 0x0B); /* inline object, inline traits, dynamic, no sealed members */
+		amf_string(w, "");
+		for (uint32_t i = 0; i < d->length; i++)
+			if (d->keys[i] != NULL && d->keys[i][0] != 0 && d->values[i].tag != ANY_T_CLASS) {
+				amf_string(w, d->keys[i]);
+				amf_value(w, d->values[i], depth + 1);
+			}
+		amf_u8(b, 0x01); /* the end of the dynamic members */
+		return;
+	}
+	if (as3_is_bytes_class(k)) {
+		amf_u8(b, AMF_BYTES);
+		if (amf_object_ref(w, v))
+			return;
+		const As3Bytes *src = v.u.p;
+		amf_u29(b, (src->length << 1) | 1);
+		put(b, src->data, src->length);
+		return;
+	}
+	amf_u8(b, AMF_OBJECT);
+	if (amf_object_ref(w, v))
+		return;
+	amf_class_object(w, v, k, depth);
+}
+
+typedef struct AmfReader {
+	As3Bytes *b;
+	As3List *strings, *objects, *traits; /* traits: a List [dynamic, name, name...] each */
+	int depth; /* values being read inside each other (amf_read_value) */
+} AmfReader;
+
+/* ADAPTATION: AMF values nested deeper than this are refused (#2006). The reader called itself once a level:
+   a damaged or hostile save of a few kilobytes overflowed the C stack (code scan KS-47; the 3DS stack is
+   small). Saves nest a few levels. */
+#define AMF_MAX_DEPTH 200
+
+static const char *amf_read_string(AmfReader *r)
+{
+	uint32_t h = amf_read_u29(r->b);
+	if (!(h & 1)) {
+		uint32_t at = h >> 1;
+		if (at >= r->strings->length)
+			as3_throw(as3_make_error("RangeError", "Error #2006: The supplied index is out of bounds.", 2006));
+		return LIST_AT(r->strings, at).u.s;
+	}
+	uint32_t n = h >> 1;
+	const uint8_t *p = take(r->b, n);
+	uint32_t zeros = 0;
+	for (uint32_t i = 0; i < n; i++)
+		zeros += p[i] == 0;
+	char *s = as3_alloc_atomic(n + zeros + 1), *q = s;
+	for (uint32_t i = 0; i < n; i++) {
+		if (p[i] == 0) {
+			*q++ = (char)0xC0;
+			*q++ = (char)0x80;
+		} else
+			*q++ = (char)p[i];
+	}
+	*q = 0;
+	if (n > 0)
+		List_push(r->strings, any_str(s));
+	return s;
+}
+
+static Any amf_read_value(AmfReader *r);
+
+static Any amf_read_object(AmfReader *r)
+{
+	uint32_t h = amf_read_u29(r->b);
+	if (!(h & 1)) {
+		uint32_t at = h >> 1;
+		return at < r->objects->length ? LIST_AT(r->objects, at) : ANY_UNDEF;
+	}
+	As3List *traits;
+	if (!(h & 2)) {
+		uint32_t at = h >> 2;
+		if (at >= r->traits->length)
+			as3_throw(as3_make_error("RangeError", "Error #2006: The supplied index is out of bounds.", 2006));
+		traits = LIST_AT(r->traits, at).u.p;
+	} else {
+		if (h & 4) /* externalizable: needs the class's readExternal */
+			as3_throw(as3_make_error("Error", "Error #2006: readObject: an externalizable object is not supported.", 2006));
+		traits = List_new();
+		List_push(traits, any_bool((h & 8) != 0));
+		(void)amf_read_string(r); /* the class alias: the object is read as an Object */
+		uint32_t sealed = h >> 4;
+		for (uint32_t i = 0; i < sealed; i++)
+			List_push(traits, any_str(amf_read_string(r)));
+		List_push(r->traits, any_obj(traits));
+	}
+	As3Dict *d = Dict_new();
+	List_push(r->objects, any_obj(d));
+	for (uint32_t i = 1; i < traits->length; i++)
+		Dict_set(d, LIST_AT(traits, i), amf_read_value(r));
+	if (any_to_bool(LIST_AT(traits, 0)))
+		for (;;) {
+			const char *key = amf_read_string(r);
+			if (key[0] == 0)
+				break;
+			Dict_set(d, any_str(key), amf_read_value(r));
+		}
+	return any_obj(d);
+}
+
+static Any amf_read_value_in(AmfReader *r);
+
+static Any amf_read_value(AmfReader *r)
+{
+	if (r->depth >= AMF_MAX_DEPTH)
+		as3_throw(as3_make_error("Error", "Error #2006: readObject: AMF values nested too deeply.", 2006));
+	r->depth++;
+	Any v = amf_read_value_in(r);
+	r->depth--;
+	return v;
+}
+
+static Any amf_read_value_in(AmfReader *r)
+{
+	As3Bytes *b = r->b;
+	uint8_t marker = *take(b, 1);
+	switch (marker) {
+	case AMF_UNDEF: return ANY_UNDEF;
+	case AMF_NULL: return ANY_NULL;
+	case AMF_FALSE: return any_bool(false);
+	case AMF_TRUE: return any_bool(true);
+	case AMF_INT: {
+		uint32_t v = amf_read_u29(b);
+		return any_num((Number)((v & 0x10000000u) ? (int32_t)(v | 0xE0000000u) : (int32_t)v));
+	}
+	case AMF_DOUBLE: return any_num(amf_read_double(b));
+	case AMF_STRING: return any_str(amf_read_string(r));
+	case AMF_XML: case AMF_XMLDOC: {
+		uint32_t h = amf_read_u29(b);
+		if (!(h & 1))
+			return (h >> 1) < r->objects->length ? LIST_AT(r->objects, h >> 1) : ANY_UNDEF;
+		uint32_t n = h >> 1;
+		char *s = as3_alloc_atomic(n + 1);
+		memcpy(s, take(b, n), n);
+		s[n] = 0;
+		Any x = any_obj(Xml_parse(s));
+		List_push(r->objects, x);
+		return x;
+	}
+	case AMF_DATE: {
+		uint32_t h = amf_read_u29(b);
+		if (!(h & 1))
+			return (h >> 1) < r->objects->length ? LIST_AT(r->objects, h >> 1) : ANY_UNDEF;
+		Any t = any_num(amf_read_double(b));
+		List_push(r->objects, t); /* ADAPTATION: the time in milliseconds (Date is a class of the program) */
+		return t;
+	}
+	case AMF_ARRAY: {
+		uint32_t h = amf_read_u29(b);
+		if (!(h & 1))
+			return (h >> 1) < r->objects->length ? LIST_AT(r->objects, h >> 1) : ANY_UNDEF;
+		As3List *l = List_new();
+		List_push(r->objects, any_obj(l));
+		for (;;) { /* the associative part: name / value pairs up to "" (kept as Array properties: dropped) */
+			const char *key = amf_read_string(r);
+			if (key[0] == 0)
+				break;
+			(void)amf_read_value(r);
+		}
+		for (uint32_t i = 0; i < (h >> 1); i++)
+			List_push(l, amf_read_value(r));
+		return any_obj(l);
+	}
+	case AMF_OBJECT: return amf_read_object(r);
+	case AMF_BYTES: {
+		uint32_t h = amf_read_u29(b);
+		if (!(h & 1))
+			return (h >> 1) < r->objects->length ? LIST_AT(r->objects, h >> 1) : ANY_UNDEF;
+		As3Bytes *out = As3Bytes_new();
+		List_push(r->objects, any_obj(out));
+		uint32_t n = h >> 1;
+		const uint8_t *p = take(b, n);
+		put(out, p, n);
+		out->position = 0;
+		return any_obj(out);
+	}
+	}
+	as3_throw(as3_make_error("Error", "Error #2006: readObject: not AMF3 data.", 2006));
+	return ANY_UNDEF;
+}
+
+/* objectEncoding = 0 (AMF0): ADAPTATION, not supported; an error that says so instead of AMF3 bytes
+   under the AMF0 name (audit F3DS-06, 2026-11-25). Every ByteArray starts at 3 (As3Bytes_init); no
+   ported game sets 0 (Kingdom's Mochi code sets AMF3). */
+static void amf0_refused(const As3Bytes *b)
+{
+	if (b->objectEncoding == 0)
+		as3_throw(as3_make_error("Error", "Error #2006: ByteArray.objectEncoding 0 (AMF0) is not supported here (ADAPTATION: AMF3 only).", 2006));
+}
+
+void As3Bytes_writeObject(As3Bytes *b, Any object)
+{
+	amf0_refused(b);
+	AmfWriter w = {b, List_new(), List_new()};
+	amf_value(&w, object, 0);
+}
+
+Any As3Bytes_readObject(As3Bytes *b)
+{
+	amf0_refused(b);
+	AmfReader r = {b, List_new(), List_new(), List_new()};
+	return amf_read_value(&r);
+}
+
+/* ---- compression ----------------------------------------------------------------------------- */
+
+/* inflate (RFC 1951). Table-driven: a code of up to FAST_BITS bits is one table look-up, longer ones are
+   decoded canonically from there; bits come from a 32-bit buffer. The first version read one bit per
+   step of the code tree and grew its output a byte at a time: fine for a ByteArray, too slow to unpack
+   the deflated picture files of translated games (tools/port.py, 2026-11-23) on the 3DS's CPU.
+   Output: a block of the collector that doubles (ByteArray), or a fixed buffer of a known size. */
+#define FAST_BITS 10
+typedef struct Huff {
+	uint16_t fast[1 << FAST_BITS]; /* by the next FAST_BITS bits: symbol | length << 9, 0 = longer code */
+	uint16_t counts[16];
+	uint16_t symbols[320];
+} Huff;
+
+typedef struct Inflate {
+	const uint8_t *in;
+	uint32_t inLen, inPos;
+	uint32_t bitBuf;
+	int bitCount;
+	uint8_t *out;
+	uint32_t outLen, outCap;
+	bool fixed; /* out is the caller's buffer of outCap bytes: more output is an error */
+	bool error;
+} Inflate;
+
+static inline void refill(Inflate *s)
+{
+	while (s->bitCount <= 24) {
+		if (s->inPos < s->inLen)
+			s->bitBuf |= (uint32_t)s->in[s->inPos] << s->bitCount;
+		else if (s->inPos >= s->inLen + 4) { /* read well past the end: the data is cut */
+			s->error = true;
+			return;
+		}
+		s->inPos++; /* past the end: zero bits (a code may peek past the last byte) */
+		s->bitCount += 8;
+	}
+}
+
+static int bits(Inflate *s, int n)
+{
+	if (n == 0)
+		return 0;
+	if (s->bitCount < n)
+		refill(s);
+	int v = (int)(s->bitBuf & ((1u << n) - 1));
+	s->bitBuf >>= n;
+	s->bitCount -= n;
+	return v;
+}
+
+static bool out_room(Inflate *s, uint32_t n)
+{
+	if (s->outLen + n <= s->outCap)
+		return true;
+	if (s->fixed || n > BYTES_MAX - s->outLen) {
+		/* past the largest ByteArray: an error (#2058). The doubling wrapped to 0 past 2 GB and looped
+		   for ever (a compressed bomb: code scan KS-45) */
+		s->error = true;
+		return false;
+	}
+	uint32_t cap = s->outCap ? s->outCap : 1024;
+	while (cap < s->outLen + n)
+		cap *= 2;
+	uint8_t *o = as3_alloc(cap);
+	if (s->outLen)
+		memcpy(o, s->out, s->outLen);
+	s->out = o;
+	s->outCap = cap;
+	return true;
+}
+
+static uint32_t reverse_bits(uint32_t v, int n)
+{
+	uint32_t r = 0;
+	for (int i = 0; i < n; i++, v >>= 1)
+		r = (r << 1) | (v & 1);
+	return r;
+}
+
+static void huff_build(Huff *h, const uint8_t *lengths, int n)
+{
+	uint16_t offs[16], next[16];
+	memset(h->counts, 0, sizeof h->counts);
+	memset(h->fast, 0, sizeof h->fast);
+	for (int i = 0; i < n; i++)
+		h->counts[lengths[i]]++;
+	h->counts[0] = 0;
+	offs[1] = 0;
+	for (int i = 1; i < 15; i++)
+		offs[i + 1] = offs[i] + h->counts[i];
+	for (int i = 0; i < n; i++)
+		if (lengths[i])
+			h->symbols[offs[lengths[i]]++] = (uint16_t)i;
+	/* the canonical codes (RFC 1951 3.2.2), stored bit-reversed: the stream gives a code's first bit first */
+	uint32_t code = 0;
+	for (int len = 1; len < 16; len++) {
+		next[len] = (uint16_t)code;
+		code = (code + h->counts[len]) << 1;
+	}
+	for (int i = 0; i < n; i++) {
+		int len = lengths[i];
+		if (len == 0 || len > FAST_BITS)
+			continue;
+		uint32_t r = reverse_bits(next[len]++, len);
+		for (uint32_t k = r; k < (1u << FAST_BITS); k += 1u << len)
+			h->fast[k] = (uint16_t)(i | len << 9);
+	}
+}
+
+static int huff_decode(Inflate *s, const Huff *h)
+{
+	if (s->bitCount < 16)
+		refill(s);
+	uint16_t e = h->fast[s->bitBuf & ((1u << FAST_BITS) - 1)];
+	if (e != 0) {
+		int len = e >> 9;
+		s->bitBuf >>= len;
+		s->bitCount -= len;
+		return e & 511;
+	}
+	/* a longer code: canonically, a bit at a time */
+	int code = 0, first = 0, index = 0;
+	for (int len = 1; len < 16; len++) {
+		code |= (int)(s->bitBuf & 1);
+		s->bitBuf >>= 1;
+		s->bitCount--;
+		int count = h->counts[len];
+		if (code - count < first)
+			return h->symbols[index + (code - first)];
+		index += count;
+		first += count;
+		first <<= 1;
+		code <<= 1;
+	}
+	s->error = true;
+	return -1;
+}
+
+static const uint16_t LEN_BASE[] = {3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258};
+static const uint8_t LEN_EXTRA[] = {0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0};
+static const uint16_t DIST_BASE[] = {1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073,
+	4097, 6145, 8193, 12289, 16385, 24577};
+static const uint8_t DIST_EXTRA[] = {0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13};
+
+static void inflate_block(Inflate *s, const Huff *lit, const Huff *dist)
+{
+	for (;;) {
+		int sym = huff_decode(s, lit);
+		if (s->error || sym == 256)
+			return;
+		if (sym < 256) {
+			if (s->outLen == s->outCap && !out_room(s, 1))
+				return;
+			s->out[s->outLen++] = (uint8_t)sym;
+			continue;
+		}
+		sym -= 257;
+		if (sym >= 29) {
+			s->error = true;
+			return;
+		}
+		int len = LEN_BASE[sym] + bits(s, LEN_EXTRA[sym]);
+		int ds = huff_decode(s, dist);
+		if (s->error || ds < 0 || ds >= 30) {
+			s->error = true;
+			return;
+		}
+		uint32_t d = DIST_BASE[ds] + (uint32_t)bits(s, DIST_EXTRA[ds]);
+		if (d > s->outLen || !out_room(s, (uint32_t)len)) {
+			s->error = true;
+			return;
+		}
+		uint8_t *o = s->out + s->outLen;
+		const uint8_t *from = o - d;
+		for (int i = 0; i < len; i++) /* byte by byte: a copy may overlap what it makes (a run) */
+			o[i] = from[i];
+		s->outLen += (uint32_t)len;
+	}
+}
+
+static bool inflate_raw(Inflate *s)
+{
+	int last;
+	do {
+		last = bits(s, 1);
+		int type = bits(s, 2);
+		if (type == 0) {
+			/* stored: to the next byte; the bytes already in the bit buffer go back */
+			uint32_t unread = (uint32_t)(s->bitCount / 8);
+			s->inPos -= unread;
+			s->bitBuf = 0, s->bitCount = 0;
+			if (s->inPos + 4 > s->inLen)
+				return false;
+			uint32_t len = s->in[s->inPos] | (uint32_t)s->in[s->inPos + 1] << 8;
+			s->inPos += 4;
+			if (s->inPos + len > s->inLen || !out_room(s, len))
+				return false;
+			memcpy(s->out + s->outLen, s->in + s->inPos, len);
+			s->outLen += len;
+			s->inPos += len;
+		} else if (type == 1 || type == 2) {
+			static Huff lit, dist; /* large: not on the stack (the 3DS main thread's is small) */
+			uint8_t lengths[320];
+			if (type == 1) {
+				int i = 0;
+				for (; i < 144; i++) lengths[i] = 8;
+				for (; i < 256; i++) lengths[i] = 9;
+				for (; i < 280; i++) lengths[i] = 7;
+				for (; i < 288; i++) lengths[i] = 8;
+				huff_build(&lit, lengths, 288);
+				for (i = 0; i < 30; i++) lengths[i] = 5;
+				huff_build(&dist, lengths, 30);
+			} else {
+				int hlit = bits(s, 5) + 257, hdist = bits(s, 5) + 1, hclen = bits(s, 4) + 4;
+				static const uint8_t order[19] = {16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15};
+				uint8_t cl[19] = {0};
+				for (int i = 0; i < hclen; i++)
+					cl[order[i]] = (uint8_t)bits(s, 3);
+				static Huff clh;
+				huff_build(&clh, cl, 19);
+				int n = 0;
+				while (n < hlit + hdist && !s->error) {
+					int sym = huff_decode(s, &clh);
+					if (sym < 0)
+						return false;
+					if (sym < 16)
+						lengths[n++] = (uint8_t)sym;
+					else {
+						int rep = 0;
+						uint8_t val = 0;
+						if (sym == 16) {
+							if (n == 0) return false;
+							val = lengths[n - 1];
+							rep = 3 + bits(s, 2);
+						} else if (sym == 17)
+							rep = 3 + bits(s, 3);
+						else
+							rep = 11 + bits(s, 7);
+						while (rep-- && n < hlit + hdist)
+							lengths[n++] = val;
+					}
+				}
+				huff_build(&lit, lengths, hlit);
+				huff_build(&dist, lengths + hlit, hdist);
+			}
+			inflate_block(s, &lit, &dist);
+		} else
+			return false;
+		if (s->error)
+			return false;
+	} while (!last);
+	return true;
+}
+
+/* raw deflate data -> exactly outLen bytes at out (as3.h). false: bad data, or not that many bytes */
+bool as3_inflate_into(const uint8_t *in, size_t inLen, uint8_t *out, size_t outLen)
+{
+	Inflate s = {0};
+	s.in = in;
+	s.inLen = (uint32_t)inLen;
+	s.out = out;
+	s.outCap = (uint32_t)outLen;
+	s.fixed = true;
+	return inflate_raw(&s) && s.outLen == outLen;
+}
+
+static void replace_data(As3Bytes *b, const uint8_t *data, uint32_t n)
+{
+	As3Bytes_set_length(b, 0);
+	reserve(b, n);
+	memcpy(b->data, data, n);
+	b->length = n;
+	b->data[n] = 0;
+	b->position = 0;
+}
+
+static void decompress(As3Bytes *b, bool zlib)
+{
+	As3Bytes_init(b);
+	Inflate s = {0};
+	s.in = (const uint8_t *)b->data;
+	s.inLen = b->length;
+	if (zlib)
+		s.inPos = 2; /* CMF, FLG */
+	if (!inflate_raw(&s)) {
+		as3_throw(as3_make_error("IOError", "Error #2058: There was an error decompressing the data.", 2058));
+		return;
+	}
+	replace_data(b, s.out ? s.out : (const uint8_t *)"", s.outLen);
+}
+
+static void compress_stored(As3Bytes *b, bool zlib)
+{
+	As3Bytes_init(b);
+	uint32_t n = b->length;
+	uint8_t *out = as3_alloc(n + n / 65535 * 5 + 16);
+	uint32_t o = 0;
+	if (zlib) {
+		out[o++] = 0x78;
+		out[o++] = 0x01;
+	}
+	uint32_t pos = 0;
+	do {
+		uint32_t len = n - pos > 65535 ? 65535 : n - pos;
+		out[o++] = pos + len >= n ? 1 : 0;
+		out[o++] = (uint8_t)len, out[o++] = (uint8_t)(len >> 8);
+		out[o++] = (uint8_t)~len, out[o++] = (uint8_t)(~len >> 8);
+		memcpy(out + o, b->data + pos, len);
+		o += len;
+		pos += len;
+	} while (pos < n);
+	if (zlib) {
+		uint32_t a = 1, c = 0;
+		for (uint32_t i = 0; i < n; i++) {
+			a = (a + (uint8_t)b->data[i]) % 65521;
+			c = (c + a) % 65521;
+		}
+		uint32_t adler = c << 16 | a;
+		out[o++] = (uint8_t)(adler >> 24), out[o++] = (uint8_t)(adler >> 16), out[o++] = (uint8_t)(adler >> 8), out[o++] = (uint8_t)adler;
+	}
+	replace_data(b, out, o);
+	b->position = b->length;
+}
+
+void As3Bytes_compress(As3Bytes *b, const char *algorithm)
+{
+	compress_stored(b, !(algorithm && !strcmp(algorithm, "deflate")));
+}
+
+void As3Bytes_uncompress(As3Bytes *b, const char *algorithm)
+{
+	decompress(b, !(algorithm && !strcmp(algorithm, "deflate")));
+}
+
+void As3Bytes_deflate(As3Bytes *b) { compress_stored(b, false); }
+void As3Bytes_inflate(As3Bytes *b) { decompress(b, false); }
+
+/* ---- by name (dyn_callv on an untyped value) ------------------------------------------------- */
+
+Any As3Bytes_dyncall(As3Bytes *b, const char *name, int argc, const Any *argv, bool *handled)
+{
+	*handled = true;
+	Any a0 = argc > 0 ? argv[0] : ANY_UNDEF;
+	if (!strcmp(name, "writeObject")) { As3Bytes_writeObject(b, a0); return ANY_UNDEF; }
+	if (!strcmp(name, "readObject")) return As3Bytes_readObject(b);
+	if (!strcmp(name, "clear")) { As3Bytes_clear(b); return ANY_UNDEF; }
+	if (!strcmp(name, "toString")) return any_str(As3Bytes_toString(b));
+	if (!strcmp(name, "readUTFBytes")) return any_str(As3Bytes_readUTFBytes(b, (uint32_t)any_to_num(a0)));
+	if (!strcmp(name, "readUTF")) return any_str(As3Bytes_readUTF(b));
+	if (!strcmp(name, "readInt")) return any_num(As3Bytes_readInt(b));
+	if (!strcmp(name, "readUnsignedInt")) return any_num(As3Bytes_readUnsignedInt(b));
+	if (!strcmp(name, "readByte")) return any_num(As3Bytes_readByte(b));
+	if (!strcmp(name, "readUnsignedByte")) return any_num(As3Bytes_readUnsignedByte(b));
+	if (!strcmp(name, "readShort")) return any_num(As3Bytes_readShort(b));
+	if (!strcmp(name, "readUnsignedShort")) return any_num(As3Bytes_readUnsignedShort(b));
+	if (!strcmp(name, "readBoolean")) return any_bool(As3Bytes_readBoolean(b));
+	if (!strcmp(name, "readDouble")) return any_num(As3Bytes_readDouble(b));
+	if (!strcmp(name, "readFloat")) return any_num(As3Bytes_readFloat(b));
+	if (!strcmp(name, "writeUTFBytes")) { As3Bytes_writeUTFBytes(b, any_to_str(a0)); return ANY_UNDEF; }
+	if (!strcmp(name, "writeUTF")) { As3Bytes_writeUTF(b, any_to_str(a0)); return ANY_UNDEF; }
+	if (!strcmp(name, "writeInt")) { As3Bytes_writeInt(b, AS3_INT(any_to_num(a0))); return ANY_UNDEF; }
+	if (!strcmp(name, "writeUnsignedInt")) { As3Bytes_writeUnsignedInt(b, AS3_UINT(any_to_num(a0))); return ANY_UNDEF; }
+	if (!strcmp(name, "writeByte")) { As3Bytes_writeByte(b, AS3_INT(any_to_num(a0))); return ANY_UNDEF; }
+	if (!strcmp(name, "writeShort")) { As3Bytes_writeShort(b, AS3_INT(any_to_num(a0))); return ANY_UNDEF; }
+	if (!strcmp(name, "writeBoolean")) { As3Bytes_writeBoolean(b, any_to_bool(a0)); return ANY_UNDEF; }
+	if (!strcmp(name, "writeDouble")) { As3Bytes_writeDouble(b, any_to_num(a0)); return ANY_UNDEF; }
+	if (!strcmp(name, "writeFloat")) { As3Bytes_writeFloat(b, any_to_num(a0)); return ANY_UNDEF; }
+	if (!strcmp(name, "uncompress")) { As3Bytes_uncompress(b, argc > 0 ? any_to_str(a0) : NULL); return ANY_UNDEF; }
+	if (!strcmp(name, "compress")) { As3Bytes_compress(b, argc > 0 ? any_to_str(a0) : NULL); return ANY_UNDEF; }
+	*handled = false;
+	return ANY_UNDEF;
+}

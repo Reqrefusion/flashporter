@@ -1,0 +1,10 @@
+2 3 0 1 -1
+1,2,1,2,3,4,5,6 4 4
+2 0
+1null2
+a-b
+null /a /a
+readBytes offset true
+readBytes past end 2030
+length 0xFFFFFFFF 0
+length 0x80000000 0

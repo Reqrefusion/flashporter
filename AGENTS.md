@@ -1,0 +1,68 @@
+# Instructions for AI agents working in this folder
+
+This is **FlashPorter** (folder `flashporter`): the ActionScript 3 -> C translator `as2c`
+(`tools/as2c`) and the runtime it runs on (the AS3 language
+runtime `as3/`, the Flash layer `flash/` + `tools/as2c/lib`, the platform code `platform/`), for
+Flash games on the Nintendo 3DS. A game is translated line by line WITH ITS OWN Flixel (or other
+library) sources: no hand-written game code, no game-specific rules.
+
+It was split out of `../flixel-3ds` (2026-11-27, first named as2c). flixel-3ds keeps the hand ports (its C Flixel) and
+is left as it is: do not change it from here.
+
+Read `docs/PORTING_GUIDE.md` and `docs/AS2C_GENERAL_PLAN.md`.
+
+## Hard rules
+
+1. Never edit generated code (`translated/` of a game). Fix the translator (`tools/as2c`), the
+   runtime (`as3/`), the Flash layer (`flash/`, `tools/as2c/lib`, `lib_native`) or the platform
+   (`platform/`), for every game at once. Never a rule for one game in the tools. The one place for
+   a single game's change is its own `port/` folder: whole generated functions replaced for the 3DS
+   and/or PC build (guide section 7.1, tools/port_override.py), only when the change is not right
+   for every game, and small.
+2. A translator bug gets a test in `tools/as2c/tests/cases` first (it fails before the fix).
+3. After an engine change: `python tools/as2c/tests/run_tests.py` (all must pass) and
+   `python tools/all_games.py check build deploy` (every game must pass).
+4. A deviation from Flash needs an `ADAPTATION:` comment with the reason.
+5. No mouse pointer: buttons and the lower touch screen replace the mouse (guide section 3).
+6. Speed is checked, not assumed: `runtime.log` must show the frame rate (guide section 5).
+7. Report honestly: say what you looked at (PC pictures, emulator picture, speed log) and what
+   you did not verify. Real hardware is not verified unless a person did it.
+8. Never close an Azahar emulator window you did not start. Do not commit or push unless the
+   user asks.
+9. Shell here-documents swallow backslashes: do not generate C source through them. Write the
+   file with an editor tool. A hook (.claude/hooks/no_heredoc_backslash.py) refuses such commands.
+10. The games' own folders (`../<name>-3ds`): only `translated/`, `build/translated/` and
+    `release/<name>-tr.3dsx` are written by a build from here. A game's hand port and its engine
+    copy belong to flixel-3ds: never change them from here. `port/` (the game's function
+    overrides) is written by people; from here only `port.py override-accept` writes in it (the
+    as2c-base hashes), and only when asked.
+
+## Commands (run in this folder)
+
+```
+python tools/port.py --game ../<name>-3ds gen|check|build|deploy|azahar
+python tools/port.py --game ../<name>-3ds override-accept   port/ overrides looked at again: new hashes
+python tools/all_games.py check build deploy          every game next to flashporter
+python tools/all_games.py --only kingdomgen check     some games only
+python tools/as2c/tests/run_tests.py                  translator tests (all must pass)
+```
+
+(`--mode translated` is accepted everywhere and is the only mode.)
+
+A player's bug in a game: replay their recording (`play_record.txt`, guide mistake 18) instead of
+guessing. Back up their save folder first and put it back afterwards.
+
+## No C Flixel here
+
+as2c translates a game's own Flixel: there is no `flixel/` folder, no native mode, no `sync-engine`,
+and the runtime has no C Flixel types (no As3VTable / CALL, no FlixelExt). The tests translate Flixel
+2.55 (`tools/flixel_src`) like a game's own and set up FlxG without a FlxGame
+(`tools/as2c/tests/cases/FlxTestSetUp.as`). Flixel's font is
+`tools/flixel_src/2.55/org/flixel/data/nokiafc22.ttf`.
+
+What `tools/port.py` still reads of a game's hand port is data, only when port.json has none of its
+own: its control table and top-screen window (`game/port.c`; port.json `"translated": {"keys",
+"focus"}` replaces them) and its approved pictures (`tests/golden`, the scenario check).
+
+`audit/` holds the dated audit records (copied from flixel-3ds at the split); paths in them are
+those of that time.

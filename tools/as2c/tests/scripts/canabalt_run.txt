@@ -1,0 +1,9 @@
+# Canabalt translated: X starts, X jumps
+60 btn A down
+64 btn A up
+200 btn A down
+215 btn A up
+320 btn A down
+335 btn A up
+440 btn A down
+455 btn A up

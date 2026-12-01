@@ -1,0 +1,18 @@
+push 1009
+push2 1009
+unshift 1009
+pop 1009
+shift 1009
+reverse 1009
+splice 1009
+slice 1009
+join 1009
+indexOf 1009
+concat 1009
+sort 1009
+length 1009
+field length 1009
+vector push 1009
+vector length 1009
+not null no error
+2

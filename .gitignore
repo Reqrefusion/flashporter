@@ -1,0 +1,13 @@
+# generated: rebuilt by tools/port.py
+romfs/
+build/
+out/
+release/
+__pycache__/
+*.pyc
+*.o
+*.obj
+*.elf
+*.smdh
+*.exe
+*.log

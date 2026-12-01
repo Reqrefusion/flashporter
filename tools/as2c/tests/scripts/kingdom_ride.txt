@@ -1,0 +1,5 @@
+# Kingdom, translated Flixel: click the title, then ride right
+30 touch 160 150
+33 touch up
+90 btn RIGHT down
+500 btn RIGHT up

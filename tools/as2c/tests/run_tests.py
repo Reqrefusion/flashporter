@@ -1,0 +1,1582 @@
+#!/usr/bin/env python3
+"""as2c regression tests: small ActionScript classes with the output Flash Player prints.
+
+    python tools/as2c/tests/run_tests.py            all tests
+    python tools/as2c/tests/run_tests.py T_Arrays   only these
+    python tools/as2c/tests/run_tests.py --3ds      the same tests on the 3DS, in the Azahar emulator
+    python tools/as2c/tests/run_tests.py --no-asan  PC: without the address sanitizer (faster build)
+
+Every test is checked four ways, a test passes only if all of them are clean:
+  PC, address sanitizer   any read/write outside a block or into freed memory stops the test
+                          with the place in the C code (MSVC /fsanitize=address, gcc -fsanitize=address)
+  PC, collector stress    the same run again with the memory collector on, collecting at EVERY
+                          allocation: an object that C code keeps where the collector does not
+                          look is freed while in use (shows as a sanitizer error or wrong output)
+  PC, incremental         the collection spread over the program (as3.h as3_gc_incremental): a marking
+                          step at every allocation, each collection checked against a full marking
+                          (AS3_GC_VERIFY): a pointer stored without the write barrier stops the test
+  3DS (--3ds)             the output on the console, AND Azahar's own log: a NULL pointer or a
+                          write past an array only gives "unmapped Read/Write" there and the
+                          program goes on, while a real 3DS crashes. Such a line fails the test that
+                          caused it (found by running the tests one by one) with its C function.
+
+What it does:
+  1. translates tests/cases/ with as2c, with Flixel 2.55 (tools/flixel_src) translated as a game's own,
+  2. compiles the result with the engine (as3/, flash/, platform/) for the PC (Visual Studio or gcc),
+  3. runs every class T_<Name>: its static run() prints with trace(),
+  4. compares with cases/T_<Name>.expected, line by line.
+
+A test that fails shows the lines that differ. Fix the TOOL or the runtime (as3/as3rt.c), never
+the expected file, unless you are sure Flash prints something else (write down why in the .as).
+
+To add a test: cases/T_Something.as (package-less class with `public static function run():void`)
+and cases/T_Something.expected. Helper classes without T_ in front are allowed.
+--3ds: compiles with devkitARM (main_3ds.c), copies as2c_tests.3dsx to Azahar's SD card, runs it with
+tools/azahar_shot.ps1 (it never touches an Azahar it did not start) and reads the output files
+from sdmc/3ds/as2c_tests/. The 3DS is a 32-bit ARM: struct layouts, pointer sizes and the C
+library differ from the PC, so a test can pass on one and fail on the other.
+Exit code 0 = all passed.
+"""
+import os
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+
+HERE = pathlib.Path(__file__).resolve().parent
+ENGINE = HERE.parents[2]
+CASES = HERE / "cases"
+WORK = HERE / "build"
+# the Flixel the tests are translated with, as a game's own
+FLIXEL = ENGINE / "tools" / "flixel_src" / "2.55" / "org" / "flixel"
+FILES = WORK / "files"  # the embedded files as the game reads them (pictures converted like port.py assets)
+ASAN = True  # --no-asan switches it off
+for _s in (sys.stdout, sys.stderr):
+    try:
+        _s.reconfigure(errors="replace")
+    except Exception:
+        pass
+
+
+def vcvars():
+    vswhere = pathlib.Path(r"C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe")
+    if not vswhere.exists():
+        return None
+    out = subprocess.run([str(vswhere), "-all", "-products", "*", "-property", "installationPath"],
+                         capture_output=True, text=True).stdout.split("\n")
+    for line in out:
+        p = pathlib.Path(line.strip()) / "VC/Auxiliary/Build/vcvars64.bat"
+        if line.strip() and p.is_file():
+            return p
+    return None
+
+
+def embed_files():
+    """cases/pics -> build/files/pics with every .png also as .png.argb (what BitmapData loading reads; the
+    engine never reads a .png): without it a test that DRAWS an embedded picture gets an empty one"""
+    sys.path.insert(0, str(ENGINE / "tools"))
+    from port import convert_png, convert_font
+    shutil.copytree(CASES / "pics", FILES / "pics")
+    for png in sorted((FILES / "pics").rglob("*.png")):
+        convert_png(png, png.with_name(png.name + ".argb"), rle=True, palette=True, deflate=True)  # as a translated game's (port.py)
+    # Flixel's font (nokiafc22) as the engine reads it: TextField tests measure and draw with it
+    for size in (8, 16):
+        convert_font(FLIXEL / "data" / "nokiafc22.ttf", "system", size, FILES / "fonts")
+
+
+def translate():
+    # everything of the last test build goes, but not build/translated: translated_survey / translated_check
+    # keep the games' generated code there (audit AUD-009: a test run deleted it)
+    for old in (WORK.iterdir() if WORK.exists() else ()):
+        if old.name == "translated":
+            continue
+        if old.is_dir():
+            shutil.rmtree(old)
+        else:
+            old.unlink()
+    for d in ("as3", "flash", "vendor", "platform"):
+        shutil.copytree(ENGINE / d, WORK / d)
+    embed_files()
+    gen = WORK / "game" / "gen"
+    r = subprocess.run([sys.executable, str(HERE.parent / "as2c.py"), "--src", str(CASES), "--flixel", str(FLIXEL),
+                        "--out", str(gen), "--engine", str(ENGINE)],
+                       capture_output=True, text=True)
+    print(r.stdout.strip().splitlines()[-1] if r.stdout.strip() else "", r.stderr.strip())
+    if r.returncode != 0:
+        sys.exit("as2c failed")
+    report = (gen / "gen_report.txt").read_text(encoding="utf-8")
+    (WORK / "game" / "game.h").write_text(
+        "/* as2c tests */\n#ifndef GAME_H\n#define GAME_H\n#include \"../as3/as3rt.h\"\n#include \"../flash/flash.h\"\n"
+        "#include \"../flash/text.h\"\n#include \"../flash/filters.h\"\n#include \"../flash/sound_backend.h\"\n"
+        "#include \"gen/gen.h\"\n#endif\n", encoding="utf-8")
+    return report
+
+
+def write_main(tests):
+    lines = ['#include "game/game.h"', '#include "flash/gpu.h"', '#include "flash/filters.h"', "#include <stdio.h>", "#include <string.h>",
+             "#include <math.h>", "#include <stdlib.h>", "void Game_static_init(void);",
+             "void host_gc_roots(void); /* platform/host/gcroots.c */", "",
+             "/* @pack_dead: bitmaps with pixels (in flash.c's pack list), then dropped. After a collection they are",
+             "   dead, but the pool is swept lazily: their finalizers have not run, their pixels (large blocks) are",
+             "   dead already. packIdle must skip them (as3_gc_doomed); it read the freed pixels (2026-11-23). */",
+             "static void pack_dead_make(int n)", "{",
+             "\tfor (int i = 0; i < n; i++) {",
+             "\t\tBitmapData *b = BitmapData_new(128, 128, true, 0xFF00FF00u);",
+             "\t\tBitmapData_pixelsNow(b);", "\t\tb->pixels[i] = 0xFFFF0000u;", "\t}", "}", "",
+             "#if defined(_MSC_VER)", "#define TEST_NOINLINE __declspec(noinline)", "#else",
+             "#define TEST_NOINLINE __attribute__((noinline))", "#endif",
+             "/* @gc_young_marking (as3gc.c deadIndexed, 2026-11-27): a minor collection frees a big young block while a",
+             "   major marking goes on. The marking's address index still lists it, and find() reads its header: its memory",
+             "   must stay until the marking ends. Given back at once, a stale word (a number that looks like its address,",
+             "   here in staleRoot) made find() read freed memory: canabalt and anodyne crashed there under collector",
+             "   stress. The block's address is kept hidden (xor) so that nothing keeps it alive. */",
+             "#define STALE_MASK ((uintptr_t)0x5A5A5A5Au)", "static uintptr_t staleRoot[4];", "static void **markingChain;",
+             "/* @final_full (code scan KS-49): finalizers that ran */", "static int finalsRun;",
+             "static void count_final(void *p) { (void)p; finalsRun++; }",
+             "/* the stack below the caller zeroed: pointers a returned function left there (the scan is conservative) */",
+             "static TEST_NOINLINE void scrub_stack(void) { volatile char pad[32768]; for (int i = 0; i < (int)sizeof pad; i++) pad[i] = 0; }",
+             "/* @bake_idle (code scan KS-59): a frame that bakes one layer (a draw with a clip); the layer's address, hidden */", "static TEST_NOINLINE uintptr_t bake_one_hidden(void)", "{", "	BitmapData *screen = BitmapData_new(8, 8, true, 0xFF000000u);", "	BitmapData_pixelsNow(screen);", "	BitmapData *src = BitmapData_new(4, 4, true, 0xFF808080u);", "	BitmapData_pixelsNow(src);", "	BitmapData_setPixel32(src, 0, 0, 0xFF123456u);", "	Gpu_beginFrame(screen);", "	Gpu_recording = true;", "	Rectangle clip = Rectangle_new(0, 0, 2, 2);", "	BitmapData_draw(screen, src, NULL, NULL, NULL, &clip, false);", "	uintptr_t layer = Gpu_list.count > 0 && Gpu_list.cmds[Gpu_list.count - 1].src != src ? (uintptr_t)Gpu_list.cmds[Gpu_list.count - 1].src ^ STALE_MASK : 0;", "	Gpu_recording = false;", "	Gpu_playSoftware(&Gpu_list, screen, false);", "	Gpu_beginFrame(screen); /* the list lets go of it */", "	return layer;", "}",
+             "static TEST_NOINLINE void make_finals(int from, int to)", "{",
+             "	for (int i = from; i < to; i++) { void *b = as3_gc_alloc(32, 0); as3_gc_set_finalizer(b, count_final); }", "}",
+             "static TEST_NOINLINE uintptr_t big_young_hidden(void)", "{",
+             "\tuint32_t *b = as3_gc_alloc(8192, AS3_GC_ATOMIC | AS3_GC_NEW);", "\tb[0] = 7;",
+             "\treturn (uintptr_t)b ^ STALE_MASK;", "}", "",
+             "/* @gc_young_final (as3gc.c youngFinal, 2026-11-27): a young pool block with a finalizer (a BitmapData) that",
+             "   points to a big young block (its pixels) dies in a minor collection. Its finalizer must run in that minor,",
+             "   before the big block is freed: run later by the lazy sweep of the nursery chunks, it found the pixels freed",
+             "   (mode crashed in pack_now). The finalizer checks that the pixels are still alive. */",
+             "static int youngFinalBad, youngFinalRan;",
+             "static void young_final(void *p)", "{",
+             "\tuint32_t *pix = ((void **)p)[0];", "\tyoungFinalRan++;",
+             "\tif (!as3_gc_is_live(pix) || pix[0] != 0xC0FFEEu) youngFinalBad++;", "}",
+             "static TEST_NOINLINE void young_final_make(int n)", "{",
+             "\tfor (int i = 0; i < n; i++) {",
+             "\t\tvoid **o = as3_gc_alloc(2 * sizeof(void *), AS3_GC_NEW);",
+             "\t\tuint32_t *pix = as3_gc_alloc(8192, AS3_GC_ATOMIC | AS3_GC_NEW);",
+             "\t\tpix[0] = 0xC0FFEEu;", "\t\to[0] = pix; /* a young block: no barrier needed */",
+             "\t\tas3_gc_set_finalizer(o, young_final);", "\t}", "}", "",
+             "/* @gfx_gradient (flash/raster.c gradient_rect, flash/gpu.c Gpu_gradientStrip, 2026-11-27): a linear gradient over",
+             "   a rectangle, turned 90 degrees as Utils.gradientOverlay's createGradientBox turns it (cos(pi/2) is not 0 in",
+             "   doubles), recorded as ONE strip command must show the pixels the CPU fills (within 3 a channel: the GPU",
+             "   blend rounds otherwise). Translucent stops over a green background test the blend too. */",
+             "static As3List *num_list(const double *v, int n)", "{",
+             "\tAs3List *l = List_new();", "\tfor (int i = 0; i < n; i++) List_push(l, any_num(v[i]));", "\treturn l;", "}",
+             "static void gradient_into(BitmapData *bd, int w, int h)", "{",
+             "\tconst double pts[10] = {0, 0, w, 0, w, h, 0, h, 0, 0}, mm[6] = {1, 0, 0, 1, 0, 0}, ct[8] = {1, 1, 1, 1, 0, 0, 0, 0};",
+             "\tconst double colors[3] = {0xFF0000, 0x00FF00, 0x0000FF}, alphas[3] = {0.4, 1, 0.7}, ratios[3] = {0, 100, 255};",
+             "\tdouble r = 3.14159265358979323846 / 2; /* createGradientBox(w, h, 90 degrees) */",
+             "\tconst double gm[6] = {cos(r) * w / 1638.4, sin(r) * h / 1638.4, -sin(r) * w / 1638.4, cos(r) * h / 1638.4, w / 2.0, h / 2.0};",
+             "\tAs3List *fill = List_new();",
+             "\tList_push(fill, any_str(\"linear\"));", "\tList_push(fill, any_obj(num_list(colors, 3)));",
+             "\tList_push(fill, any_obj(num_list(alphas, 3)));", "\tList_push(fill, any_obj(num_list(ratios, 3)));",
+             "\tList_push(fill, any_obj(num_list(gm, 6)));",
+             "\tGraphicsRaster_fillPolygon(bd, num_list(pts, 10), fill, num_list(mm, 6), num_list(ct, 8));", "}", "",
+             "/* @inflate <dir>: <dir>/<k>.z (raw deflate, tools/as2c/tests/run_tests.py inflate_cases) must give",
+             "   <dir>/<k>.raw exactly; a cut stream and a wrong length must fail */",
+             "static unsigned char *read_all(const char *path, size_t *n)", "{",
+             "\tFILE *f = fopen(path, \"rb\");", "\tif (!f) return NULL;", "\tfseek(f, 0, SEEK_END);", "\tlong len = ftell(f);",
+             "\tfseek(f, 0, SEEK_SET);", "\tunsigned char *b = malloc((size_t)len + 1);",
+             "\t*n = fread(b, 1, (size_t)len, f);", "\tfclose(f);", "\treturn b;", "}",
+             "static int inflate_check(const char *dir)", "{",
+             "\tint bad = 0, k;", "\tfor (k = 0;; k++) {", "\t\tchar p[600];", "\t\tsize_t zn, rn;",
+             "\t\tsnprintf(p, sizeof p, \"%s/%d.z\", dir, k);", "\t\tunsigned char *z = read_all(p, &zn);", "\t\tif (!z) break;",
+             "\t\tsnprintf(p, sizeof p, \"%s/%d.raw\", dir, k);", "\t\tunsigned char *r = read_all(p, &rn);",
+             "\t\tunsigned char *out = malloc(rn + 16);",
+             "\t\tif (!as3_inflate_into(z, zn, out, rn) || memcmp(out, r, rn) != 0) { printf(\"case %d: wrong\\n\", k); bad++; }",
+             "\t\tif (zn > 8 && as3_inflate_into(z, zn / 2, out, rn)) { printf(\"case %d: a cut stream passed\\n\", k); bad++; }",
+             "\t\tif (as3_inflate_into(z, zn, out, rn + 1)) { printf(\"case %d: a wrong length passed\\n\", k); bad++; }",
+             "\t\tfree(z); free(r); free(out);", "\t}",
+             "\tprintf(\"%d cases, %d bad\\n\", k, bad);", "\tif (bad == 0 && k > 0) printf(\"ok\\n\");", "\treturn bad != 0 || k == 0;", "}", "",
+             "/* @gc_paced: a chain kept alive, and lots of free memory (as in Kingdom on the 3DS: ~75 MB) */",
+             "static void *pacedChain;", "static uint32_t paced_free_kb(void) { return 80u * 1024u; }", "",
+             "int main(int argc, char **argv)", "{", "\tvolatile char stackBase = 0;", "\tif (argc < 2) return 2;",
+             "\tif (argc > 2 && strcmp(argv[2], \"gc\") == 0) { /* collector stress: collect at EVERY allocation */",
+             "\t\tas3_gc_set_stack_base((const char *)&stackBase + 256);", "\t\thost_gc_roots();",
+             "\t\tas3_gc_enabled = true;", "\t\tas3_gc_stress = 1;", "\t}",
+             "\tif (argc > 2 && strcmp(argv[2], \"inc\") == 0) { /* incremental collections (as3.h): a marking step at EVERY",
+             "\t\t   allocation, each one checked against a full marking (a missing write barrier stops the test) */",
+             "\t\tas3_gc_set_stack_base((const char *)&stackBase + 256);", "\t\thost_gc_roots();",
+             "\t\tas3_gc_enabled = true;", "\t\tas3_gc_incremental = true;", "\t\tas3_gc_verify = true;", "\t\tas3_gc_stress = 1;", "\t}",
+             "\tif (argc > 2 && strcmp(argv[2], \"nur\") == 0) { /* the nursery (as3gc.c): a minor collection at every 41st allocation (at every one,",
+             "\t\t   only the block made last would be young, and the stack keeps it); each one checked against a full marking (a store not noted stops the test). One more after the test\n"
+             "\t\t   (write_main): one that makes fewer than 41 objects (T_Numbers: 16) had none; before the split from flixel-3ds\n"
+             "\t\t   (2026-11-27) the C Flixel's start-up made them. Every 7th: T_BlockSizes 214 s with the sanitizer */",
+             "\t\tas3_gc_set_stack_base((const char *)&stackBase + 256);", "\t\thost_gc_roots();",
+             "\t\tas3_gc_enabled = true;", "\t\tas3_gc_incremental = true;", "\t\tas3_gc_verify = true;",
+             "\t\tas3_gc_nursery = as3_gc_remembering = true;", "\t\tas3_gc_minorStress = 41;", "\t}",
+             "\tif (argc > 2 && strcmp(argv[2], \"nurm\") == 0) { /* the same with a step of a major (incremental) marking at every",
+             "\t\t   97th allocation: minor collections while a marking goes on (its barrier marks what is stored, so a store",
+             "\t\t   not noted shows in [nursery] only) */",
+             "\t\tas3_gc_set_stack_base((const char *)&stackBase + 256);",
+             "\t\thost_gc_roots();",
+             "\t\tas3_gc_enabled = true;",
+             "\t\tas3_gc_incremental = true;",
+             "\t\tas3_gc_verify = true;",
+             "\t\tas3_gc_nursery = as3_gc_remembering = true;",
+             "\t\tas3_gc_minorStress = 41;",
+             "\t\tas3_gc_stress = 97;",
+             "\t}",
+             "\tAs3_traceOn = true;",
+             "\tBitmapData_lazyPixels = true; /* as in a translated game (platform/flash): pixels made when first used */",
+             "\tBitmapData_packing = true; /* as in a translated game: palette images loaded packed (port.py) */",
+             "\tEmbed_root = \"%s\"; /* embedded files: build/files (embed_files) */" % FILES.as_posix(),
+             "\t{ extern const char *As3_dataRoot; As3_dataRoot = \"%s\"; } /* SharedObject files (data_dir) */" % data_dir().as_posix(),
+             "	{ extern const char *TextField_fontRoot; TextField_fontRoot = \"%s/fonts\"; }" % FILES.as_posix(),
+             "\tGame_static_init();",
+             "\tFlxTestSetUp_static_init();", "\tFlxTestSetUp_setUp(); /* FlxG.init without a FlxGame (cases/FlxTestSetUp.as) */"]
+    # runtime checks that are not AS3 tests (run_pool_checks: a build WITH the collector's pool)
+    lines += ["\tif (strcmp(argv[1], \"@inflate\") == 0 && argc > 2) { /* as3_inflate_into against Python's zlib */",
+              "\t\treturn inflate_check(argv[2]);", "\t}"]
+    # LSCAN-07: an emptied list's block (scanned whole by the collector) must not keep its old items
+    lines += ["\tif (strcmp(argv[1], \"@list_tail\") == 0) { /* pop / shift / splice / length = 0 empty the slots */",
+              "\t\tint bad = 0;",
+              "\t\tfor (int way = 0; way < 4; way++) {",
+              "\t\t\tAs3List *l = List_new();",
+              "\t\t\tfor (int i = 0; i < 8; i++) List_push(l, any_obj(List_new()));",
+              "\t\t\tif (way == 0) while (l->length) List_pop(l);",
+              "\t\t\tif (way == 1) while (l->length) List_shift(l);",
+              "\t\t\tif (way == 2) List_splice(l, 0, 8, NULL);",
+              "\t\t\tif (way == 3) List_setLength(l, 0, ANY_UNDEF);",
+              "\t\t\tfor (uint32_t i = 0; i < l->capacity; i++)",
+              "\t\t\t\tif (l->items[i].v != 0) { /* all zero bits: undefined */ printf(\"way %d: slot %u still holds a value\\n\", way, (unsigned)i); bad++; break; }",
+              "\t\t}",
+              "\t\tif (!bad) printf(\"ok\\n\");", "\t\treturn bad != 0;", "\t}"]
+    lines += ["\tif (strcmp(argv[1], \"@pack_dead\") == 0) { /* dead bitmaps in the pack list (flash.c packIdle) */",
+              "\t\tas3_gc_set_stack_base((const char *)&stackBase + 256);", "\t\thost_gc_roots();",
+              "\t\tas3_gc_enabled = true;", "\t\tpack_dead_make(64);", "\t\tas3_gc_collect();",
+              "\t\tfor (int i = 0; i < 200; i++) { BitmapData_packIdle(); as3_gc_safe_point(); }",
+              "\t\tprintf(\"ok\\n\");", "\t\treturn 0;", "\t}"]
+    # Kingdom's horse (2026-11-25): its framePixels, idle while it stood, was packed; the next calcFrame made
+    # it a view of another frame but kept the packed block, which every draw used: the first frame for ever
+    lines += ["\tif (strcmp(argv[1], \"@pack_view\") == 0) { /* a packed bitmap made a view (flash.c copy_as_view) */",
+              "\t\tas3_gc_set_stack_base((const char *)&stackBase + 256);", "\t\thost_gc_roots();",
+              "\t\tas3_gc_enabled = true;",
+              "\t\tBitmapData *sheet = BitmapData_new(128, 64, true, 0);",
+              "\t\tBitmapData_fillRect(sheet, Rectangle_new(0, 0, 64, 64), 0xFFFF0000u);",
+              "\t\tBitmapData_fillRect(sheet, Rectangle_new(64, 0, 64, 64), 0xFF0000FFu);",
+              "\t\tBitmapData *frame = BitmapData_new(64, 64, true, 0);",
+              "\t\tBitmapData_copyPixels(frame, sheet, Rectangle_new(0, 0, 64, 64), Point_new(0, 0), false);",
+              "\t\tBitmapData_pixelsNow(frame); /* drawn: its pixels made */",
+              "\t\tfor (int i = 0; i < 5000 && frame->packed == NULL; i++) BitmapData_packIdle();",
+              "\t\tif (frame->packed == NULL) { printf(\"the frame was never packed\\n\"); return 1; }",
+              "\t\tBitmapData_copyPixels(frame, sheet, Rectangle_new(64, 0, 64, 64), Point_new(0, 0), false);",
+              "\t\tuint32_t seen = BitmapData_pixelsNow(frame)[0];",
+              "\t\tif (seen != 0xFF0000FFu) { printf(\"the frame shows %08x, not the second frame (ff0000ff)\\n\", (unsigned)seen); return 1; }",
+              "\t\tprintf(\"ok\\n\");", "\t\treturn 0;", "\t}"]
+    # audit 2026-11-26: packIdle goes over 64 listed bitmaps a frame; a bitmap listed in the middle of a round
+    # got the frames of a whole round at its first visit and was packed at once. It must wait PACK_IDLE (30).
+    lines += ["\tif (strcmp(argv[1], \"@pack_age\") == 0) { /* flash.c packIdle: a new bitmap's idle frames */",
+              "\t\tfor (int i = 0; i < 1900; i++) { BitmapData *b = BitmapData_new(64, 64, true, 0xFF00FF00u); BitmapData_pixelsNow(b); }",
+              "\t\tfor (int i = 0; i < 7; i++) BitmapData_packIdle(); /* in the middle of a round of 30 frames */",
+              "\t\tBitmapData *fresh = BitmapData_new(64, 64, true, 0xFF0000FFu);",
+              "\t\tBitmapData_pixelsNow(fresh);",
+              "\t\tint frames = 0;",
+              "\t\twhile (frames < 400 && fresh->packed == NULL) { BitmapData_packIdle(); frames++; }",
+              "\t\tprintf(\"packed after %d frames\\n\", frames);",
+              "\t\tif (fresh->packed == NULL || frames < 30) return 1;",
+              "\t\tprintf(\"ok\\n\");", "\t\treturn 0;", "\t}"]
+    # audit GFX-02: a recorded copy must show its source as it was when recorded, not as written after
+    lines += ["\tif (strcmp(argv[1], \"@gfx02\") == 0) { /* flash/gpu.c Gpu_sourceWritten */",
+              "\t\tBitmapData *screen = BitmapData_new(3, 1, true, 0);",
+              "\t\tBitmapData *source = BitmapData_new(1, 1, true, 0xFFFF0000u);",
+              "\t\tBitmapData_setPixel32(source, 0, 0, 0xFFFF0000u);",
+              "\t\tRectangle one = Rectangle_new(0, 0, 1, 1);",
+              "\t\tGpu_beginFrame(screen);",
+              "\t\tGpu_autoSurfaces = true;",
+              "\t\tGpu_recording = true;",
+              "\t\tBitmapData_copyPixels(screen, source, one, Point_new(0, 0), false);",
+              "\t\tBitmapData_setPixel32(source, 0, 0, 0xFF00FF00u);",
+              "\t\tBitmapData_copyPixels(screen, source, one, Point_new(1, 0), false);",
+              "\t\tGpu_recording = false;",
+              "\t\tint commands = Gpu_list.count;",
+              "\t\tGpu_playSoftware(&Gpu_list, screen, false);",
+              "\t\tuint32_t a = BitmapData_getPixel32(screen, 0, 0), b = BitmapData_getPixel32(screen, 1, 0);",
+              "\t\tprintf(\"%d commands: %08x %08x\\n\", commands, (unsigned)a, (unsigned)b);",
+              "\t\tif (commands != 2 || a != 0xFFFF0000u || b != 0xFF00FF00u) return 1;",
+              "\t\tprintf(\"ok\\n\");", "\t\treturn 0;", "\t}"]
+    lines += ["\tif (strcmp(argv[1], \"@save_old\") == 0) { /* as3rt.c NativeFile_writeData keeps the last good save (DS-01) */",
+              "\t\tconst char *before = NativeFile_readData(\"as2c_ds01\");",
+              "\t\tbool wrote = NativeFile_writeData(\"as2c_ds01\", \"new\");",
+              "\t\tconst char *after = NativeFile_readData(\"as2c_ds01\");",
+              "\t\tprintf(\"before %s, write %d, after %s\\n\", before ? before : \"(none)\", (int)wrote, after ? after : \"(none)\");",
+              "\t\tif (before == NULL || strcmp(before, \"kept\") != 0 || wrote || after == NULL || strcmp(after, \"kept\") != 0) return 1;",
+              "\t\tprintf(\"ok\\n\");", "\t\treturn 0;", "\t}"]
+    # Kingdom's GC pauses (PF-07/PF-08, 2026-11-26): an incremental collection paced by the free memory only
+    # (lots of it) reached the in-frame limit first, and the rest of its marking (1.2-1.8 M words) took 44-62 ms
+    # in one frame. A big live chain, ~200 KB of garbage a frame: every collection must end paced.
+    lines += ["\tif (strcmp(argv[1], \"@gc_paced\") == 0) { /* as3gc.c as3_gc_safe_point: ended before in_frame_limit() */",
+              "\t\tas3_gc_set_stack_base((const char *)&stackBase + 256);", "\t\thost_gc_roots();",
+              "\t\tas3_gc_add_root(&pacedChain, sizeof pacedChain);",
+              "\t\tas3_gc_enabled = true;", "\t\tas3_gc_incremental = true;", "\t\tas3_gc_free_kb = paced_free_kb;",
+              "\t\tfor (int i = 0; i < 120000; i++) { void **b = as3_gc_alloc(64, 0); b[0] = pacedChain; pacedChain = b; }",
+              "\t\tuint32_t runs0 = as3_gc_runs, seen = as3_gc_runs; int atOnce = 0;",
+              "\t\tfor (int frame = 0; frame < 800 && as3_gc_runs - runs0 < 4; frame++) {",
+              "\t\t\tfor (int k = 0; k < 800; k++) as3_gc_alloc(256, 0);",
+              "\t\t\tas3_gc_safe_point();",
+              "\t\t\tif (as3_gc_runs != seen) {",
+              "\t\t\t\tseen = as3_gc_runs;",
+              "\t\t\t\tprintf(\"collection %u at frame %d: live %u KB, cause '%s'\\n\", (unsigned)(seen - runs0), frame, (unsigned)as3_gc_lastLiveKB, as3_gc_cause);",
+              "\t\t\t\tif (as3_gc_cause[0] != 0) atOnce++;",
+              "\t\t\t}",
+              "\t\t}",
+              "\t\tif (as3_gc_runs - runs0 < 4) { printf(\"only %u collections\\n\", (unsigned)(as3_gc_runs - runs0)); return 1; }",
+              "\t\tif (atOnce) { printf(\"%d collections ended at once, not paced\\n\", atOnce); return 1; }",
+              "\t\tprintf(\"ok\\n\");", "\t\treturn 0;", "\t}"]
+    lines += ["\tif (strcmp(argv[1], \"@gc_young_marking\") == 0) { /* as3gc.c minor_collect: deadIndexed */",
+              "\t\tas3_gc_set_stack_base((const char *)&stackBase + 256);", "\t\thost_gc_roots();",
+              "\t\tas3_gc_add_root(staleRoot, sizeof staleRoot);", "\t\tas3_gc_add_root(&markingChain, sizeof markingChain);",
+              "\t\tas3_gc_enabled = true;", "\t\tas3_gc_incremental = true;", "\t\tas3_gc_nursery = as3_gc_remembering = true;",
+              "\t\tfor (int i = 0; i < 100000; i++) { void **b = as3_gc_alloc(64, 0); b[0] = markingChain; markingChain = b; }",
+              "\t\tas3_gc_minor_at_safe_point(); /* the chain is old now */",
+              "\t\tuintptr_t hidden[32];",
+              "\t\tfor (int i = 0; i < 32; i++) hidden[i] = big_young_hidden(); /* young: made before the marking (nursery_note) */",
+              "\t\tas3_gc_request(); /* an incremental marking begins: its index lists them */",
+              "\t\tif (!as3_gc_marking) { printf(\"no marking began\\n\"); return 1; }",
+              "\t\tas3_gc_minor_at_safe_point(); /* frees them: nothing points to them */",
+              "\t\tint freed = 0, rounds = 0;",
+              "\t\tfor (int i = 0; i < 32; i++) if (!as3_gc_is_live((void *)(hidden[i] ^ STALE_MASK))) freed++;",
+              "\t\tfor (int i = 0; i < 3 && as3_gc_marking; i++) as3_gc_safe_point(); /* the dead back to malloc, steps of the marking */",
+              "\t\tfor (int i = 0; i < 4; i++) staleRoot[i] = hidden[i * 8] ^ STALE_MASK; /* stale words: the next scans look them up (find) */",
+              "\t\tif (!as3_gc_marking) { printf(\"the marking ended too soon\\n\"); return 1; }",
+              "\t\twhile (as3_gc_marking && rounds < 400) {",
+              "\t\t\tas3_gc_minor_at_safe_point();",
+              "\t\t\tas3_gc_safe_point();",
+              "\t\t\trounds++;",
+              "\t\t}",
+              "\t\tas3_gc_collect();", "\t\tas3_gc_minor_at_safe_point();", "\t\tas3_gc_safe_point();",
+              "\t\tprintf(\"%d big young blocks freed while marking, in %d rounds\\n\", freed, rounds);",
+              "\t\tif (freed < 16) return 1; /* the scene was not made: the test proves nothing */",
+              "\t\tprintf(\"ok\\n\");", "\t\treturn 0;", "\t}"]
+    lines += ["	if (strcmp(argv[1], \"@find_nopage\") == 0) { /* as3gc.c find() without the page index (code scan KS-01) */",
+              "		as3_gc_set_stack_base((const char *)&stackBase + 256);",
+              "		host_gc_roots();",
+              "		as3_gc_add_root(&markingChain, sizeof markingChain);",
+              "		as3_gc_enabled = true;",
+              "		as3_gc_incremental = true;",
+              "		as3_gc_noPageIndex = true;",
+              "		for (int i = 0; i < 64; i++) { void **b = as3_gc_alloc(16384, 0); b[0] = markingChain; markingChain = b; }",
+              "		as3_gc_request(); /* a marking begins: its index lists 64 blocks */",
+              "		if (!as3_gc_marking) { printf(\"no marking began\\n\"); return 1; }",
+              "		/* made while it marks: blockCount grows past the index (find searched up to blockCount) */",
+              "		for (int i = 0; i < 64; i++) { void **b = as3_gc_alloc(16384, 0); b[0] = markingChain; markingChain = b; }",
+              "		int rounds = 0;",
+              "		while (as3_gc_marking && rounds < 4000) { as3_gc_safe_point(); rounds++; }",
+              "		as3_gc_collect();",
+              "		int kept = 0;",
+              "		for (void **b = markingChain; b != NULL; b = b[0]) {",
+              "			if (!as3_gc_is_live(b)) { printf(\"a reachable block was freed\\n\"); return 1; }",
+              "			kept++;",
+              "		}",
+              "		printf(\"%d blocks kept, %d rounds\\n\", kept, rounds);",
+              "		if (kept != 128) return 1;",
+              "		printf(\"ok\\n\");",
+              "		return 0;",
+              "	}",
+              "	if (strcmp(argv[1], \"@dstack\") == 0) { /* as3rt.c as3_dstack_push / pop: any depth (code scan KS-43) */",
+              "		as3_gc_set_stack_base((const char *)&stackBase + 256);",
+              "		host_gc_roots();",
+              "		as3_gc_enabled = true;",
+              "		for (int round = 0; round < 3; round++) {",
+              "			for (int i = 0; i < 100; i++)",
+              "				as3_dstack_push(any_str(AS3_CAT(\"v\", as3_num_str(i))));",
+              "			as3_gc_collect(); /* the values are kept by the stack */",
+              "			for (int i = 99; i >= 0; i--) {",
+              "				Any v = as3_dstack_pop();",
+              "				if (v.tag != ANY_T_STR || strcmp(v.u.s, AS3_CAT(\"v\", as3_num_str(i))) != 0) { printf(\"item %d lost\\n\", i); return 1; }",
+              "			}",
+              "			if (as3_dstack_pop().tag != ANY_T_UNDEF) { printf(\"the empty stack gave a value\\n\"); return 1; }",
+              "		}",
+              "		printf(\"ok\\n\");",
+              "		return 0;",
+              "	}",
+              "	if (strcmp(argv[1], \"@bytes_self\") == 0) { /* bytes.c As3Bytes_readBytes into itself (code scan KS-44) */",
+              "		As3Bytes *b = As3Bytes_new();",
+              "		As3Bytes_writeUTFBytes(b, \"abcd\");",
+              "		b->position = 0;",
+              "		As3Bytes_readBytes(b, b, 3, 4); /* overlapping ranges, and the block grows */",
+              "		if (b->length != 7 || memcmp(b->data, \"abcabcd\", 7) != 0) { printf(\"got %.*s\\n\", (int)b->length, (const char *)b->data); return 1; }",
+              "		As3Bytes *c = As3Bytes_new();",
+              "		for (int i = 0; i < 1000; i++) As3Bytes_writeUTFBytes(c, i % 2 ? \"y\" : \"x\");",
+              "		c->position = 0;",
+              "		As3Bytes_readBytes(c, c, 200000, 1000); /* a growth that moves the block: the source read after it */",
+              "		if (c->length != 201000 || c->data[200000] != 'x' || c->data[200999] != 'y') { printf(\"the moved copy is wrong\\n\"); return 1; }",
+              "		printf(\"ok\\n\");",
+              "		return 0;",
+              "	}"]
+    lines += ["	if (strcmp(argv[1], \"@list_source\") == 0) { /* as3rt.c List_setLength on a view of an engine array (code scan KS-37) */",
+              "		As3Array a = {0};",
+              "		As3Array_push(&a, List_new());",
+              "		As3Array_push(&a, List_new());",
+              "		As3List *l = List_fromArray(&a);",
+              "		List_setLength(l, 1, ANY_UNDEF);",
+              "		if (a.length != 1) { printf(\"shortened: the engine array has %u items\\n\", (unsigned)a.length); return 1; }",
+              "		List_setLength(l, 0, ANY_UNDEF);",
+              "		if (a.length != 0) { printf(\"emptied: the engine array has %u items\\n\", (unsigned)a.length); return 1; }",
+              "		printf(\"ok\\n\");",
+              "		return 0;",
+              "	}"]
+    lines += ["	if (strcmp(argv[1], \"@weak_full\") == 0) { /* as3gc.c weak_add when its list cannot grow (code scan KS-48) */",
+              "		as3_gc_set_stack_base((const char *)&stackBase + 256);",
+              "		host_gc_roots();",
+              "		as3_gc_add_root(&markingChain, sizeof markingChain);",
+              "		as3_gc_enabled = true;",
+              "		as3_gc_failTables = true;",
+              "		enum { N = 1000 };",
+              "		void **cells = as3_gc_alloc(N * sizeof(void *), 0);",
+              "		markingChain = (void *)cells;",
+              "		for (int i = 0; i < N; i++) {",
+              "			void **cell = as3_gc_alloc(sizeof(void *), AS3_GC_WEAK);",
+              "			uint32_t *target = as3_gc_alloc(64, AS3_GC_ATOMIC); /* only the weak cell points to it */",
+              "			target[0] = 7;",
+              "			cell[0] = target;",
+              "			cells[i] = cell;",
+              "		}",
+              "		as3_gc_collect();",
+              "		as3_gc_collect();",
+              "		int cleared = 0, kept = 0;",
+              "		for (int i = 0; i < N; i++) {",
+              "			void **cell = cells[i];",
+              "			if (cell[0] == NULL) { cleared++; continue; }",
+              "			if (!as3_gc_is_live(cell[0])) { printf(\"cell %d points to a freed block\\n\", i); return 1; }",
+              "			kept++;",
+              "		}",
+              "		printf(\"%d cleared, %d kept\\n\", cleared, kept);",
+              "		printf(\"ok\\n\");",
+              "		return 0;",
+              "	}",
+              "	if (strcmp(argv[1], \"@final_full\") == 0) { /* as3gc.c final_put when its table cannot grow (code scan KS-49) */",
+              "		as3_gc_set_stack_base((const char *)&stackBase + 256);",
+              "		host_gc_roots();",
+              "		/* 800 blocks with a finalizer, made while the collector is off (a collection on the way would empty",
+              "		   the table): the first table (1024) passes three quarters at 768 and would grow */",
+              "		make_finals(0, 700); /* (in a function: no pointer to them stays on this stack) */",
+              "		as3_gc_failTables = true;",
+              "		make_finals(700, 800);",
+              "		finalsRun = 0;",
+              "		scrub_stack(); /* the pointers make_finals left on the stack */",
+              "		as3_gc_enabled = true;",
+              "		as3_gc_collect();",
+              "		as3_gc_collect(); /* finishes the lazy sweep of the first one (mark_begin): the finalizers run there */",
+              "		printf(\"%d finalizers ran\\n\", finalsRun);",
+              "		if (finalsRun < 790) return 1; /* 800 made; one may still be on the stack (the scan is conservative). Dropped entries: about 33 */",
+              "		printf(\"ok\\n\");",
+              "		return 0;",
+              "	}",
+              "	if (strcmp(argv[1], \"@gc_grow_twice\") == 0) { /* as3gc.c nursery_moved: a block twice in freshOld (code scan KS-50) */",
+              "		as3_gc_set_stack_base((const char *)&stackBase + 256);",
+              "		host_gc_roots();",
+              "		as3_gc_add_root(&markingChain, sizeof markingChain);",
+              "		as3_gc_enabled = true;",
+              "		as3_gc_nursery = as3_gc_remembering = true;",
+              "		void **b = as3_gc_alloc(16384, 0);",
+              "		markingChain = (void *)b;",
+              "		as3_gc_minor_at_safe_point(); /* b is old now */",
+              "		as3_gc_remember_block(b);",
+              "		as3_gc_remember_block(b); /* twice in the list */",
+              "		b = as3_gc_grow(b, 65536); /* moves it (realloc) */",
+              "		markingChain = (void *)b;",
+              "		void **y = as3_gc_alloc(64, AS3_GC_NEW);",
+              "		y[0] = NULL;",
+              "		b[1] = y; /* written without the barrier: the block is remembered */",
+              "		as3_gc_minor_at_safe_point(); /* read the freed old place through the second entry (ASan) */",
+              "		if (!as3_gc_is_live(b[1])) { printf(\"the young block was freed\\n\"); return 1; }",
+              "		printf(\"ok\\n\");",
+              "		return 0;",
+              "	}"]
+    lines += ["	if (strcmp(argv[1], \"@gfx_tint_settle\") == 0) { /* flash.c BitmapData_settleNow during a recorded frame (code scan KS-52) */",
+              "		BitmapData *screen = BitmapData_new(4, 4, true, 0xFF000000u);",
+              "		BitmapData_pixelsNow(screen);",
+              "		BitmapData *src = BitmapData_new(2, 2, true, 0xFFFFFFFFu);",
+              "		BitmapData_pixelsNow(src);",
+              "		BitmapData_setPixel32(src, 0, 0, 0xFFFFFFFEu); /* not one colour (a fill) */",
+              "		Gpu_beginFrame(screen);",
+              "		Gpu_recording = true;",
+              "		ColorTransform half = ColorTransform_new(0.5, 0.5, 0.5, 1, 0, 0, 0, 0);",
+              "		BitmapData_colorTransform(src, Rectangle_new(0, 0, 2, 2), &half); /* kept as a tint (ctPending) */",
+              "		bool pending = src->ctPending;",
+              "		BitmapData_copyPixels(screen, src, Rectangle_new(0, 0, 2, 2), Point_new(0, 0), false); /* recorded, tinted */",
+              "		int recorded = Gpu_list.count;",
+              "		BitmapData_setPixel32(src, 1, 1, 0xFF00FF00u); /* a CPU write: the tint goes into the pixels */",
+              "		Gpu_recording = false;",
+              "		Gpu_playSoftware(&Gpu_list, screen, false);",
+              "		uint32_t got = BitmapData_getPixel32(screen, 1, 0), later = BitmapData_getPixel32(screen, 1, 1);",
+              "		printf(\"pending %d, %d commands; drawn %08x and %08x (about ff7f7f7f wanted: the draw before the write)\\n\",",
+              "			(int)pending, recorded, (unsigned)got, (unsigned)later);",
+              "		if (!pending || recorded < 1) { printf(\"the scene was not made: the test proves nothing\\n\"); return 1; }",
+              "		unsigned r = (got >> 16) & 255, r2 = (later >> 16) & 255, g2 = (later >> 8) & 255;",
+              "		if (r < 0x7E || r > 0x81 || r2 < 0x7E || r2 > 0x81 || g2 < 0x7E || g2 > 0x81) return 1;",
+              "		printf(\"ok\\n\");",
+              "		return 0;",
+              "	}"]
+    lines += ["	if (strcmp(argv[1], \"@embed_damaged\") == 0) { /* flash.c embedded .argb with a damaged size (code scan KS-61) */",
+              "		char path[600];",
+              "		snprintf(path, sizeof path, \"%s/ks61_damaged.argb\", Embed_root);",
+              "		FILE *f = fopen(path, \"wb\");",
+              "		if (f == NULL) { printf(\"cannot write %s\\n\", path); return 1; }",
+              "		uint32_t header[2] = {2u, 0x80000002u}; /* width 2, height with bit 31: width * height wraps in 32 bits */",
+              "		uint32_t px[4] = {0xFFFF0000u, 0xFFFF0000u, 0xFFFF0000u, 0xFFFF0000u};",
+              "		fwrite(header, sizeof header, 1, f);",
+              "		fwrite(px, sizeof px, 1, f);",
+              "		fclose(f);",
+              "		BitmapData *bd = Embed_bitmapData(\"ks61_damaged\");",
+              "		int w = bd != NULL ? (int)bd->width : -1, h = bd != NULL ? (int)bd->height : -1;",
+              "		remove(path);",
+              "		printf(\"damaged image: %s (%d x %d)\\n\", bd == NULL ? \"none\" : \"made\", w, h);",
+              "		if (bd != NULL && (w <= 0 || h <= 0 || h > 16384)) return 1;",
+              "		printf(\"ok\\n\");",
+              "		return 0;",
+              "	}"]
+    lines += ["	if (strcmp(argv[1], \"@view_tint\") == 0) { /* flash.c getPixel32 of a view with a pending tint (code scan KS-62) */",
+              "		as3_gc_set_stack_base((const char *)&stackBase + 256);",
+              "		host_gc_roots();",
+              "		as3_gc_enabled = true; /* views need the collector (copy_as_view) */",
+              "		BitmapData_lazyPixels = true;",
+              "		BitmapData *sheet = BitmapData_new(4, 2, true, 0xFFFFFFFFu);",
+              "		BitmapData_setPixel32(sheet, 3, 1, 0xFF123456u);",
+              "		BitmapData *view = BitmapData_new(2, 2, true, 0);",
+              "		BitmapData_copyPixels(view, sheet, Rectangle_new(0, 0, 2, 2), Point_new(0, 0), false);",
+              "		bool isView = view->pixels == NULL && view->viewPixels != NULL;",
+              "		BitmapData *screen = BitmapData_new(4, 4, true, 0xFF000000u);",
+              "		BitmapData_pixelsNow(screen);",
+              "		Gpu_beginFrame(screen);",
+              "		Gpu_recording = true;",
+              "		ColorTransform half = ColorTransform_new(0.5, 0.5, 0.5, 1, 0, 0, 0, 0);",
+              "		BitmapData_colorTransform(view, Rectangle_new(0, 0, 2, 2), &half);",
+              "		bool pending = view->ctPending;",
+              "		uint32_t got = BitmapData_getPixel32(view, 0, 0);",
+              "		Gpu_recording = false;",
+              "		printf(\"view %d, pending %d; read %08x (about ff7f7f7f wanted)\\n\", (int)isView, (int)pending, (unsigned)got);",
+              "		if (!isView || !pending) { printf(\"the scene was not made: the test proves nothing\\n\"); return 1; }",
+              "		unsigned r = (got >> 16) & 255;",
+              "		if (r < 0x7E || r > 0x81) return 1;",
+              "		printf(\"ok\\n\");",
+              "		return 0;",
+              "	}"]
+    lines += ["	if (strcmp(argv[1], \"@bake_idle\") == 0) { /* flash/gpu.c bakePool: a layer unused for 60 frames goes (code scan KS-59) */",
+              "		as3_gc_set_stack_base((const char *)&stackBase + 256);",
+              "		host_gc_roots();",
+              "		as3_gc_enabled = true;",
+              "		uintptr_t layer = bake_one_hidden();",
+              "		if (layer == 0) { printf(\"no layer was made: the test proves nothing\\n\"); return 1; }",
+              "		bool liveSoon = as3_gc_is_live((void *)(layer ^ STALE_MASK));",
+              "		BitmapData *screen = BitmapData_new(8, 8, true, 0xFF000000u);",
+              "		for (int i = 0; i < 70; i++) Gpu_beginFrame(screen);",
+              "		scrub_stack();",
+              "		as3_gc_collect();",
+              "		as3_gc_collect();",
+              "		bool liveLater = as3_gc_is_live((void *)(layer ^ STALE_MASK));",
+              "		printf(\"the layer: alive after its frame %d, after 70 frames without one %d (0 wanted)\\n\", (int)liveSoon, (int)liveLater);",
+              "		if (!liveSoon || liveLater) return 1;",
+              "		printf(\"ok\\n\");",
+              "		return 0;",
+              "	}"]
+    lines += ["	if (strcmp(argv[1], \"@ripple_five\") == 0) { /* flash/gpu.c ripple_of: places of surfaces no longer rippled (code scan KS-58) */",
+              "		BitmapData *screen = BitmapData_new(8, 8, true, 0xFF000000u);",
+              "		BitmapData *map = BitmapData_new(8, 8, false, 0xFF808080u);",
+              "		BitmapData *s[5];",
+              "		for (int i = 0; i < 5; i++) { s[i] = BitmapData_new(8, 8, true, 0); s[i]->gpuSurface = true; }",
+              "		Gpu_beginFrame(screen);",
+              "		Gpu_recording = true;",
+              "		int first = 0;",
+              "		for (int i = 0; i < 4; i++) first += Gpu_skipDisplacement(s[i], map, Point_new(0, 0), 1, 1, 8, 8);",
+              "		Gpu_recording = false;",
+              "		Gpu_beginFrame(screen); /* a frame without them */",
+              "		Gpu_beginFrame(screen);",
+              "		Gpu_recording = true;",
+              "		bool fifth = Gpu_skipDisplacement(s[4], map, Point_new(0, 0), 1, 1, 8, 8);",
+              "		Gpu_recording = false;",
+              "		printf(\"%d of 4 surfaces rippled, then a fifth one: %d (1 wanted)\\n\", first, (int)fifth);",
+              "		if (first != 4 || !fifth) return 1;",
+              "		printf(\"ok\\n\");",
+              "		return 0;",
+              "	}"]
+    # flash/gpu.c ripple_strips (2026-11-28): a rippled surface drawn in several parts a frame (KingdomGen's port/
+    # draws its water in bands, one right-eye shift each). The strip cache held one call: every band missed it
+    # every frame (5 bands, 4.5 ms a frame on the 3DS). Each part of the last frame is taken again; a part whose
+    # right-eye shift changed is not (its strips carry the shift).
+    lines += ["	if (strcmp(argv[1], \"@ripple_bands\") == 0) { /* flash/gpu.c ripple_strips: the strip cache, several parts a frame */",
+              "		BitmapData *screen = BitmapData_new(32, 16, true, 0xFF000000u);",
+              "		BitmapData *map = BitmapData_new(32, 16, false, 0xFF808080u);",
+              "		BitmapData *s = BitmapData_new(32, 16, true, 0xFF00FF00u);",
+              "		s->gpuSurface = true;",
+              "		uint32_t made[4];",
+              "		int16_t lastDx = 0;",
+              "		for (int f = 0; f < 4; f++) {",
+              "			Gpu_beginFrame(screen);",
+              "			Gpu_recording = true;",
+              "			Gpu_skipDisplacement(s, map, Point_new(0, 0), 1, 2, 8, 8);",
+              "			uint32_t before = Gpu_stripsMade;",
+              "			for (int b = 0; b < 4; b++) {",
+              "				int32_t was = Stereo_dx;",
+              "				Stereo_dx = (f == 3 && b == 2) ? -5 : -b; /* frame 3: one band's shift changes */",
+              "				Gpu_copyPixels(screen, s, Rectangle_new(0, b * 4, 32, 4), Point_new(0, b * 4), true);",
+              "				Stereo_dx = was;",
+              "			}",
+              "			Gpu_recording = false;",
+              "			made[f] = Gpu_stripsMade - before;",
+              "			const GpuCmd *c = &Gpu_list.cmds[Gpu_list.count - 2];",
+              "			lastDx = c->segN > 0 ? Gpu_list.segs[c->seg0].dx : 99;",
+              "		}",
+              "		printf(\"strips made: %u %u %u %u (frame 1, 2: none; frame 3: one band's); band 2's shift %d (-5 wanted)\\n\",",
+              "			(unsigned)made[0], (unsigned)made[1], (unsigned)made[2], (unsigned)made[3], (int)lastDx);",
+              "		if (made[0] == 0 || made[1] != 0 || made[2] != 0 || made[3] == 0 || made[3] >= made[0] || lastDx != -5) return 1;",
+              "		printf(\"ok\\n\");",
+              "		return 0;",
+              "	}"]
+    lines += ["	if (strcmp(argv[1], \"@gfx_copymask\") == 0) { /* flash.c copyPixels with an alpha bitmap while a GPU frame is recorded (code scan KS-57) */",
+              "		BitmapData *screen = BitmapData_new(4, 4, true, 0xFF000000u);",
+              "		BitmapData_pixelsNow(screen);",
+              "		BitmapData *src = BitmapData_new(2, 2, true, 0xFFFF0000u);",
+              "		BitmapData_pixelsNow(src);",
+              "		BitmapData *mask = BitmapData_new(2, 2, true, 0xFF000000u);",
+              "		BitmapData_pixelsNow(mask);",
+              "		BitmapData_setPixel32(mask, 1, 0, 0x00000000u); /* this pixel is not copied */",
+              "		Gpu_beginFrame(screen);",
+              "		Gpu_recording = true;",
+              "		BitmapData_copyPixelsMasked(screen, src, Rectangle_new(0, 0, 2, 2), Point_new(0, 0), mask, Point_new(0, 0), true);",
+              "		int recorded = Gpu_list.count;",
+              "		uint32_t cpuNow = BitmapData_getPixel32(screen, 0, 0); /* the screen's CPU pixels before the frame is played */",
+              "		Gpu_recording = false;",
+              "		Gpu_playSoftware(&Gpu_list, screen, false);",
+              "		uint32_t on = BitmapData_getPixel32(screen, 0, 0), off = BitmapData_getPixel32(screen, 1, 0);",
+              "		printf(\"%d commands, CPU pixel before playing %08x; drawn %08x (ffff0000 wanted), masked %08x (ff000000 wanted)\\n\",",
+              "			recorded, (unsigned)cpuNow, (unsigned)on, (unsigned)off);",
+              "		if (recorded < 1 || on != 0xFFFF0000u || off != 0xFF000000u) return 1;",
+              "		printf(\"ok\\n\");",
+              "		return 0;",
+              "	}"]
+    # a sprite's frame (Flixel calcFrame: framePixels.copyPixels(sheet, frameRect)) drawn into a GPU-recorded
+    # picture every frame: it is a view of the sheet and must be drawn from the sheet's texture, without
+    # pixels of its own (made, they were copied on the CPU again at each frame and uploaded: Mode's 650 title
+    # particles, 14-24 fps in Azahar, 2026-11-28)
+    lines += ["	if (strcmp(argv[1], \"@gfx_frame_view\") == 0) { /* flash.c copyPixels of a view while a GPU frame is recorded */",
+              "		as3_gc_set_stack_base((const char *)&stackBase + 256);",
+              "		host_gc_roots();",
+              "		as3_gc_enabled = true; /* views need the collector (copy_as_view) */",
+              "		BitmapData_lazyPixels = true;",
+              "		BitmapData *sheet = BitmapData_new(48, 16, true, 0);",
+              "		BitmapData_fillRect(sheet, Rectangle_new(0, 0, 16, 16), 0xFFFF0000u);",
+              "		BitmapData_fillRect(sheet, Rectangle_new(16, 0, 16, 16), 0xFF0000FFu);",
+              "		BitmapData_fillRect(sheet, Rectangle_new(32, 0, 16, 16), 0xFF00FF00u);",
+              "		BitmapData_pixelsNow(sheet);",
+              "		BitmapData *frame = BitmapData_new(16, 16, true, 0);",
+              "		BitmapData *screen = BitmapData_new(32, 32, true, 0xFF000000u);",
+              "		BitmapData_pixelsNow(screen);",
+              "		const uint32_t want[3] = {0xFFFF0000u, 0xFF0000FFu, 0xFF00FF00u};",
+              "		for (int k = 0; k < 6; k++) {",
+              "			Gpu_beginFrame(screen);",
+              "			Gpu_recording = true;",
+              "			BitmapData_copyPixels(frame, sheet, Rectangle_new(16 * (k % 3), 0, 16, 16), Point_new(0, 0), false);",
+              "			BitmapData_copyPixels(screen, frame, Rectangle_new(0, 0, 16, 16), Point_new(8, 8), true);",
+              "			Gpu_recording = false;",
+              "			const BitmapData *src = Gpu_list.count > 0 ? Gpu_list.cmds[Gpu_list.count - 1].src : NULL;",
+              "			Gpu_playSoftware(&Gpu_list, screen, false);",
+              "			uint32_t seen = BitmapData_getPixel32(screen, 10, 10);",
+              "			if (seen != want[k % 3]) { printf(\"frame %d drew %08x, not %08x\\n\", k, (unsigned)seen, (unsigned)want[k % 3]); return 1; }",
+              "			if (frame->pixels != NULL || src != sheet) {",
+              "				printf(\"frame %d: the frame has pixels of its own (%d) or was drawn from %s, not from the sheet\\n\", k,",
+              "					frame->pixels != NULL, src == frame ? \"itself\" : \"elsewhere\");",
+              "				return 1;",
+              "			}",
+              "		}",
+              "		/* the sheet written after the view was made: the view keeps the old pixels, and is drawn as itself */",
+              "		BitmapData_copyPixels(frame, sheet, Rectangle_new(0, 0, 16, 16), Point_new(0, 0), false);",
+              "		BitmapData_fillRect(sheet, Rectangle_new(0, 0, 16, 16), 0xFFFFFF00u);",
+              "		Gpu_beginFrame(screen);",
+              "		Gpu_recording = true;",
+              "		BitmapData_copyPixels(screen, frame, Rectangle_new(0, 0, 16, 16), Point_new(8, 8), true);",
+              "		Gpu_recording = false;",
+              "		Gpu_playSoftware(&Gpu_list, screen, false);",
+              "		uint32_t old = BitmapData_getPixel32(screen, 10, 10);",
+              "		if (old != 0xFFFF0000u) { printf(\"after the sheet changed the frame drew %08x, not its own ffff0000\\n\", (unsigned)old); return 1; }",
+              "		printf(\"ok\\n\");",
+              "		return 0;",
+              "	}"]
+    # a whole copy of a GPU surface into a bitmap of the CPU (Flixel's stamp: camera.screen.drawFrame copies the
+    # camera buffer into framePixels, then draws that scaled): drawn from the surface itself, no second surface
+    # (FlxBloom: a second 640x480 surface found no video memory and went between the CPU and the GPU every
+    # frame, 1.2 MB uploaded a frame, 24 fps on the 3DS, 2026-11-28)
+    lines += ["	if (strcmp(argv[1], \"@gfx_surface_alias\") == 0) { /* flash.c a whole copy of a GPU surface */",
+              "		BitmapData *screen = BitmapData_new(16, 16, true, 0xFF000000u);",
+              "		BitmapData_pixelsNow(screen);",
+              "		Gpu_autoSurfaces = true; /* as in a translated game (platform/flash) */",
+              "		BitmapData *canvas = BitmapData_new(64, 64, true, 0);",
+              "		canvas->gpuSurface = true;",
+              "		BitmapData *copy = BitmapData_new(64, 64, true, 0);",
+              "		BitmapData *small = BitmapData_new(16, 16, true, 0);",
+              "		small->gpuSurface = true;",
+              "		Gpu_beginFrame(screen);",
+              "		Gpu_recording = true;",
+              "		BitmapData_fillRect(canvas, Rectangle_new(0, 0, 64, 64), 0xFFFF0000u);",
+              "		BitmapData_copyPixels(copy, canvas, Rectangle_new(0, 0, 64, 64), Point_new(0, 0), false);",
+              "		Matrix quarter = {0.25, 0, 0, 0.25, 0, 0};",
+              "		BitmapData_draw(small, copy, &quarter, NULL, NULL, NULL, true);",
+              "		BitmapData_copyPixels(screen, small, Rectangle_new(0, 0, 16, 16), Point_new(0, 0), false);",
+              "		Gpu_recording = false;",
+              "		bool fromCanvas = false;",
+              "		for (int i = 0; i < Gpu_list.count; i++)",
+              "			if (Gpu_list.cmds[i].target == small && Gpu_list.cmds[i].src == canvas) fromCanvas = true;",
+              "		Gpu_playSoftwareView(&Gpu_list, screen, NULL, false, true);",
+              "		uint32_t seen = BitmapData_getPixel32(screen, 8, 8);",
+              "		printf(\"copy a GPU surface: %d, drawn from the canvas: %d, picture %08x (ffff0000 wanted)\\n\",",
+              "			copy->gpuSurface, fromCanvas, (unsigned)seen);",
+              "		if (copy->gpuSurface || !fromCanvas || seen != 0xFFFF0000u) {",
+              "			for (int i = 0; i < Gpu_list.count; i++)",
+              "				printf(\"  command %d: op %d target %s src %s color %08x\\n\", i, Gpu_list.cmds[i].op,",
+              "					Gpu_list.cmds[i].target == canvas ? \"canvas\" : Gpu_list.cmds[i].target == small ? \"small\" : Gpu_list.cmds[i].target == NULL ? \"screen\" : \"?\",",
+              "					Gpu_list.cmds[i].src == canvas ? \"canvas\" : Gpu_list.cmds[i].src == small ? \"small\" : Gpu_list.cmds[i].src == NULL ? \"none\" : \"?\", (unsigned)Gpu_list.cmds[i].color);",
+              "			return 1;",
+              "		}",
+              "		printf(\"ok\\n\");",
+              "		return 0;",
+              "	}"]
+    lines += ["\tif (strcmp(argv[1], \"@gfx_gradient\") == 0) { /* flash/raster.c gradient_rect + Gpu_gradientStrip */",
+              "\t\tconst int w = 24, h = 40;",
+              "\t\tBitmapData *cpu = BitmapData_new(w, h, true, 0xFF00FF00u), *gpu = BitmapData_new(w, h, true, 0xFF00FF00u);",
+              "\t\tBitmapData_pixelsNow(cpu);", "\t\tBitmapData_pixelsNow(gpu);",
+              "\t\tgradient_into(cpu, w, h); /* not recorded: the scan lines */",
+              "\t\tGpu_beginFrame(gpu);", "\t\tGpu_recording = true;",
+              "\t\tgradient_into(gpu, w, h);",
+              "\t\tGpu_recording = false;",
+              "\t\tint commands = Gpu_list.count;",
+              "\t\tbool strip = commands == 1 && Gpu_list.cmds[0].op == GPUCMD_IMAGE && Gpu_list.cmds[0].src != NULL && Gpu_list.cmds[0].src->height == h;",
+              "\t\tGpu_playSoftware(&Gpu_list, gpu, false);",
+              "\t\tint worst = 0;",
+              "\t\tfor (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {",
+              "\t\t\tuint32_t a = BitmapData_getPixel32(cpu, x, y), b = BitmapData_getPixel32(gpu, x, y);",
+              "\t\t\tfor (int k = 0; k < 32; k += 8) { int d = abs((int)((a >> k) & 255) - (int)((b >> k) & 255)); if (d > worst) worst = d; }",
+              "\t\t}",
+              "\t\tprintf(\"%d commands (one strip: %d), largest channel difference %d; top %08x bottom %08x\\n\", commands, (int)strip, worst,",
+              "\t\t\t(unsigned)BitmapData_getPixel32(cpu, 3, 0), (unsigned)BitmapData_getPixel32(cpu, 3, h - 1));",
+              "\t\tif (!strip || worst > 3) return 1;",
+              "\t\tprintf(\"ok\\n\");", "\t\treturn 0;", "\t}"]
+    # flash/gpu.c Gpu_gradientStrip (2026-11-27): the strip bitmaps of a frame are used again in the next one. The PC
+    # player's copy of a strip (play_image) made a VIEW of it (flash.h, copy on write: pixelsShared). The next frame
+    # took the strip's pixel pointer and THEN marked it written, which gave the strip a copy of its own: the new
+    # colours went into the old block, the view's. Kingdom's sky was drawn with the haze colours of the frame before
+    # (its sky blinked between two colours after the start, PC pictures)
+    lines += ["\tif (strcmp(argv[1], \"@gfx_strip_shared\") == 0) { /* flash/gpu.c Gpu_gradientStrip: a shared strip */",
+              "\t\tas3_gc_set_stack_base((const char *)&stackBase + 256);", "\t\thost_gc_roots();",
+              "\t\tas3_gc_enabled = true;",
+              "\t\tconst int h = 16;",
+              "\t\tuint32_t red[16], blue[16];",
+              "\t\tfor (int i = 0; i < h; i++) red[i] = 0xFFFF0000u, blue[i] = 0xFF0000FFu;",
+              "\t\tBitmapData *screen = BitmapData_new(4, h, true, 0xFF000000u);",
+              "\t\tBitmapData_pixelsNow(screen);",
+              "\t\tGpu_beginFrame(screen);", "\t\tGpu_recording = true;",
+              "\t\tbool rec1 = Gpu_gradientStrip(screen, 0, 0, 4, h, red, true);",
+              "\t\tGpu_recording = false;",
+              "\t\tBitmapData *strip = Gpu_list.count == 1 ? Gpu_list.cmds[0].src : NULL;",
+              "\t\tGpu_playSoftware(&Gpu_list, screen, false);",
+              "\t\tif (!rec1 || strip == NULL) { printf(\"no strip recorded\\n\"); return 1; }",
+              "\t\t/* a view of the strip, as the PC player's copy of it makes one */",
+              "\t\tBitmapData *view = BitmapData_new(1, h, true, 0);",
+              "\t\tBitmapData_copyPixels(view, strip, Rectangle_new(0, 0, 1, h), Point_new(0, 0), false);",
+              "\t\tbool shared = strip->pixelsShared;",
+              "\t\tGpu_beginFrame(screen);", "\t\tGpu_recording = true;",
+              "\t\tbool rec2 = Gpu_gradientStrip(screen, 0, 0, 4, h, blue, true);",
+              "\t\tGpu_recording = false;",
+              "\t\tbool same = Gpu_list.count == 1 && Gpu_list.cmds[0].src == strip;",
+              "\t\tGpu_playSoftware(&Gpu_list, screen, false);",
+              "\t\tuint32_t got = BitmapData_getPixel32(screen, 2, h / 2), old = BitmapData_getPixel32(view, 0, h / 2);",
+              "\t\tprintf(\"strip shared by a view: %d, the same strip again: %d; drawn %08x (blue wanted), the view %08x (red wanted)\\n\",",
+              "\t\t\t(int)shared, (int)same, (unsigned)got, (unsigned)old);",
+              "\t\tif (!rec2 || got != 0xFF0000FFu || old != 0xFFFF0000u) return 1;",
+              "\t\tprintf(\"ok\\n\");", "\t\treturn 0;", "\t}"]
+    # flash/gpu.c ripple_strips (2026-11-27): a DisplacementMapFilter applied to a GPU surface is drawn when the
+    # surface is drawn, as strips of 8 pixels: ONE command (GpuCmd segN). Each strip reads the horizontal move at both
+    # of its ends and stretches its piece of the source between them. A map whose move is the same along each row:
+    # the CPU filter's picture (Flash's per-pixel definition) exactly. A map whose move changes along the row (a
+    # ramp, 4 px of move per strip): every pixel's source column within 1 of the CPU filter's; one move a strip (the
+    # steps before) was up to 3 off.
+    lines += ["\tif (strcmp(argv[1], \"@gfx_ripple\") == 0) { /* flash/gpu.c ripple_strips: DisplacementMapFilter on a surface */",
+              "\t\tconst int W = 64, H = 24;",
+              "\t\tint fails = 0;",
+              "\t\tfor (int mode = 0; mode < 2; mode++) {",
+              "\t\tBitmapData *ref = BitmapData_new(W, H, true, 0), *surf = BitmapData_new(W, H, true, 0);",
+              "\t\tBitmapData *screen = BitmapData_new(W, H, true, 0xFF000000u), *map = BitmapData_new(W, H, true, 0xFF808080u);",
+              "\t\tBitmapData_pixelsNow(ref);", "\t\tBitmapData_pixelsNow(surf);", "\t\tBitmapData_pixelsNow(screen);", "\t\tBitmapData_pixelsNow(map);",
+              "\t\tfor (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {",
+              "\t\t\tint inner = y >= 2 && y < H - 2; /* the outer rows: no move (no clamp at the top and bottom) */",
+              "\t\t\tint d = 0, e = 0; /* the moves: d * 2 px across, e * 2 px down (scale 32) */",
+              "\t\t\tif (mode == 0 && inner) d = y % 5 - 2, e = y % 3 - 1; /* the same along the row */",
+              "\t\t\tint red = mode == 0 ? 128 + d * 16 : 128 + ((x < 16 ? 16 : x > 48 ? 48 : x) - 32) * 4; /* mode 1: (x - 32) / 2 px */",
+              "\t\t\tif (mode == 1 && !inner) red = 128;",
+              "\t\t\tBitmapData_setPixel32(map, x, y, 0xFF000000u | (uint32_t)red << 16 | (uint32_t)(128 + e * 16) << 8 | 128u);",
+              "\t\t\tBitmapData_setPixel32(ref, x, y, 0xFF000000u | (uint32_t)(x * 4) << 16 | (uint32_t)(y * 10) << 8 | (uint32_t)((x * 7 + y * 13) & 255));",
+              "\t\t}",
+              "\t\tNativeDisplacementMapFilter f = {map, {0, 0}, 1, 2, 32, 32, \"color\", 0, 0}; /* red moves x, green moves y; outside: transparent, as the GPU strips draw it (they do not wrap: ADAPTATION; the CPU filter wraps since code scan KS-56) */",
+              "\t\tRectangle all = Rectangle_new(0, 0, W, H);",
+              "\t\tGpu_beginFrame(screen);", "\t\tGpu_recording = true;",
+              "\t\tsurf->gpuSurface = true;",
+              "\t\tfor (int y = 0; y < H; y++) for (int x = 0; x < W; x++) /* the surface's picture: recorded fills */",
+              "\t\t\tBitmapData_fillRect(surf, Rectangle_new(x, y, 1, 1), BitmapData_getPixel32(ref, x, y));",
+              "\t\tBitmapData_applyDisplacementFilter(surf, surf, all, Point_new(0, 0), &f); /* captured for the GPU */",
+              "\t\tBitmapData_copyPixels(screen, surf, all, Point_new(0, 0), false);",
+              "\t\tGpu_recording = false;",
+              "\t\tint withStrips = 0, strips = 0, others = 0;",
+              "\t\tfor (int i = 0; i < Gpu_list.count; i++) {",
+              "\t\t\tconst GpuCmd *c = &Gpu_list.cmds[i];",
+              "\t\t\tif (c->target != NULL) continue; /* the fills into the surface */",
+              "\t\t\tif (c->op == GPUCMD_IMAGE && c->segN > 0) withStrips++, strips += c->segN; else others++;",              "\t\t}",
+              "\t\tGpu_playSoftware(&Gpu_list, screen, false);",
+              "\t\tBitmapData_applyDisplacementFilter(ref, ref, all, Point_new(0, 0), &f); /* the CPU filter */",
+              "\t\tint differ = 0, worst = 0;",
+              "\t\tfor (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {",
+              "\t\t\tuint32_t g = BitmapData_getPixel32(screen, x, y), c = BitmapData_getPixel32(ref, x, y);",
+              "\t\t\tif ((c >> 24) == 0) c = 0xFF000000u; /* moved in from outside the surface: nothing, the black screen shows */",              "\t\t\tint off = abs((int)((g >> 16) & 255) / 4 - (int)((c >> 16) & 255) / 4); /* source columns (red = x * 4) */",
+              "\t\t\tif (off > worst) worst = off;",
+              "\t\t\tif (g != c && differ++ < 2 && mode == 0) printf(\"(%d, %d): gpu %08x cpu %08x\\n\", x, y, (unsigned)g, (unsigned)c);",              "\t\t}",
+              "\t\tprintf(\"map %d: %d command with %d strips, %d other commands; %d pixels differ from the CPU filter, source column %d off at most\\n\",",
+              "\t\t\tmode, withStrips, strips, others, differ, worst);",
+              "\t\tif (withStrips != 1 || others != 0 || strips < 16 || (mode == 0 && differ != 0) || (mode == 1 && worst > 1)) fails++;",
+              "\t\t}",
+              "\t\tif (fails) return 1;",
+              "\t\tprintf(\"ok\\n\");", "\t\treturn 0;", "\t}"]
+    # Kingdom's light beams (2026-11-27): a frame copied whole from a PACKED source again, unchanged, was unpacked and
+    # copied every time (the part is a new bitmap: the same-copy check never matched). It must be skipped, and a
+    # change of the source must still come through.
+    lines += ["\tif (strcmp(argv[1], \"@pack_same\") == 0) { /* flash.c copyPixels: a packed source's whole copy again */",
+              "\t\tas3_gc_set_stack_base((const char *)&stackBase + 256);", "\t\thost_gc_roots();",
+              "\t\tas3_gc_enabled = true;",
+              "\t\tBitmapData *sheet = BitmapData_new(64, 64, true, 0);",
+              "\t\tBitmapData_fillRect(sheet, Rectangle_new(0, 0, 32, 64), 0xFFFF0000u);",
+              "\t\tBitmapData_fillRect(sheet, Rectangle_new(32, 0, 32, 64), 0xFF0000FFu);",
+              "\t\tBitmapData_pixelsNow(sheet);",
+              "\t\tfor (int i = 0; i < 5000 && sheet->packed == NULL; i++) BitmapData_packIdle();",
+              "\t\tif (sheet->packed == NULL) { printf(\"the sheet was never packed\\n\"); return 1; }",
+              "\t\tBitmapData *frame = BitmapData_new(64, 64, true, 0);",
+              "\t\tBitmapData_pixelsNow(frame)[0] = 0xFF00FF00u; /* pixels of its own: a real copy, not a view */",
+              "\t\tRectangle all = Rectangle_new(0, 0, 64, 64);",
+              "\t\tBitmapData_copyPixels(frame, sheet, all, Point_new(0, 0), false);",
+              "\t\tuint32_t g1 = frame->gen;",
+              "\t\tBitmapData_copyPixels(frame, sheet, all, Point_new(0, 0), false);",
+              "\t\tbool skipped = frame->gen == g1;",
+              "\t\tuint32_t left = BitmapData_getPixel32(frame, 0, 0), right = BitmapData_getPixel32(frame, 40, 0);",
+              "\t\tBitmapData_setPixel32(sheet, 5, 5, 0xFF123456u); /* the source changes */",
+              "\t\tBitmapData_copyPixels(frame, sheet, all, Point_new(0, 0), false);",
+              "\t\tuint32_t changed = BitmapData_getPixel32(frame, 5, 5);",
+              "\t\tprintf(\"second copy skipped %d; pixels %08x %08x; after the change %08x\\n\", (int)skipped, (unsigned)left, (unsigned)right, (unsigned)changed);",
+              "\t\tif (!skipped || left != 0xFFFF0000u || right != 0xFF0000FFu || changed != 0xFF123456u) return 1;",
+              "\t\tprintf(\"ok\\n\");", "\t\treturn 0;", "\t}"]
+    # flash.c BitmapData_colorTransform_impl (2026-11-27): fewer pixels than table entries are computed one by one;
+    # they must match the table exactly
+    lines += ["\tif (strcmp(argv[1], \"@ct_small\") == 0) { /* the small path of colorTransform against the table */",
+              "\t\tint bad = 0;", "\t\tuint32_t seed = 12345;",
+              "\t\tfor (int round = 0; round < 200 && bad < 5; round++) {",
+              "\t\t\tseed = seed * 1103515245u + 12345u; uint32_t p = seed;",
+              "\t\t\tseed = seed * 1103515245u + 12345u;",
+              "\t\t\tNumber m1 = (seed % 300) / 100.0, m2 = ((seed >> 9) % 300) / 100.0, o1 = (Number)((int)((seed >> 18) % 300) - 150);",
+              "\t\t\tColorTransform t = ColorTransform_new(m1, m2, 0.5, m2 / 3, o1, -o1 / 2, 7.5, o1 / 3);",
+              "\t\t\tBitmapData *one = BitmapData_new(1, 1, true, 0), *big = BitmapData_new(16, 16, true, 0);",
+              "\t\t\tBitmapData_setPixel32(one, 0, 0, p);",
+              "\t\t\tBitmapData_fillRect(big, Rectangle_new(0, 0, 16, 16), p);",
+              "\t\t\tBitmapData_setPixel32(big, 1, 1, p ^ 0x00FFFFFFu); /* pixels, not one colour */",
+              "\t\t\tBitmapData_colorTransform(one, Rectangle_new(0, 0, 1, 1), &t);",
+              "\t\t\tBitmapData_colorTransform(big, Rectangle_new(0, 0, 16, 16), &t);",
+              "\t\t\tuint32_t a = BitmapData_getPixel32(one, 0, 0), b = BitmapData_getPixel32(big, 0, 0);",
+              "\t\t\tif (a != b) { printf(\"pixel %08x: one pixel %08x, table %08x\\n\", (unsigned)p, (unsigned)a, (unsigned)b); bad++; }",
+              "\t\t}",
+              "\t\tif (bad) return 1;", "\t\tprintf(\"ok\\n\");", "\t\treturn 0;", "\t}"]
+    # flash.c over() (2026-11-27): its divisions by oa are multiplications by a table; exact for every value
+    lines += ["\tif (strcmp(argv[1], \"@blend_div\") == 0) { /* flash.c Flash_divSmall against the divide */",
+              "\t\tlong bad = 0;",
+              "\t\tfor (uint32_t d = 1; d < 256; d++) for (uint32_t x = 0; x < 131588u; x++)",
+              "\t\t\tif (Flash_divSmall(x, d) != x / d) { if (bad++ < 3) printf(\"%u / %u: %u, not %u\\n\", (unsigned)x, (unsigned)d, (unsigned)Flash_divSmall(x, d), (unsigned)(x / d)); }",
+              "\t\t/* flash.h Flash_ifloor against (int32_t)floor: whole numbers, halves, the doubles next to them, both signs */",
+              "\t\tfor (int32_t n = -70000; n <= 70000; n++) {",
+              "\t\t\tdouble vs[6] = {n, n + 0.5, n - 0.5, nextafter((double)n, -1e300), nextafter((double)n, 1e300), n * 0.37};",
+              "\t\t\tfor (int k = 0; k < 6; k++)",
+              "\t\t\t\tif (Flash_ifloor(vs[k]) != (int32_t)floor(vs[k])) { if (bad++ < 3) printf(\"floor(%.17g): %d, not %d\\n\", vs[k], (int)Flash_ifloor(vs[k]), (int)floor(vs[k])); }",
+              "\t\t}",
+              "\t\tif (Flash_ifloor(-0.0) != 0 || Flash_ifloor(2147483646.5) != 2147483646 || Flash_ifloor(-2147483647.5) != -2147483647 - 1) bad++;",
+              "\t\tif (bad) return 1;", "\t\tprintf(\"ok\\n\");", "\t\treturn 0;", "\t}"]
+    lines += ["\tif (strcmp(argv[1], \"@gc_young_final\") == 0) { /* as3gc.c minor_collect: youngFinal */",
+              "\t\tas3_gc_set_stack_base((const char *)&stackBase + 256);", "\t\thost_gc_roots();",
+              "\t\tas3_gc_enabled = true;", "\t\tas3_gc_nursery = as3_gc_remembering = true;",
+              "\t\tyoung_final_make(64);",
+              "\t\tas3_gc_minor_at_safe_point(); /* they die */",
+              "\t\tas3_gc_collect(); /* finishes the lazy sweeps first (mark_begin), before any dead block is given back */",
+              "\t\tfor (int i = 0; i < 40; i++) as3_gc_safe_point();",
+              "\t\tprintf(\"%d finalizers ran, %d found their pixels freed\\n\", youngFinalRan, youngFinalBad);",
+              "\t\tif (youngFinalRan < 32 || youngFinalBad != 0) return 1;",
+              "\t\tprintf(\"ok\\n\");", "\t\treturn 0;", "\t}"]
+    # a class is set up at its first use, as in Flash (translated mode: Game_static_init runs none of them);
+    # code of the program gets a guard (X_inited) where it reaches a class, this C caller calls it itself
+    gen_h = (WORK / "game" / "gen" / "gen.h").read_text(encoding="utf-8")
+    for t in tests:
+        init = "%s_static_init(); " % t if ("void %s_static_init(void);" % t) in gen_h else ""
+        lines.append('\tif (strcmp(argv[1], "%s") == 0) { %s%s_run(); fflush(stdout); '
+                     'if (as3_gc_minorStress) as3_gc_minor_at_safe_point(); /* what the test left: checked too */ '
+                     'if (as3_gc_stress || as3_gc_minorStress) fprintf(stderr, "collections: %%u\\n", (unsigned)(as3_gc_runs + as3_gc_minors)); return 0; }' % (t, init, t))
+    lines += ["\treturn 3;", "}"]
+    (WORK / "test_main.c").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def build(asan=None, name="as2c_tests"):
+    asan = ASAN if asan is None else asan
+    files = []
+    for d in ("as3", "flash", "game/gen"):
+        files += sorted((WORK / d).glob("*.c"))
+    files.append(WORK / "platform" / "host" / "media.c")  # the PC sound back end (flash/media.h)
+    files.append(WORK / "platform" / "host" / "gcroots.c")  # the collector's roots (collector stress)
+    files.append(WORK / "test_main.c")
+    exe = WORK / (name + ".exe")
+    if os.name == "nt" and vcvars() is not None:
+        flags = '/nologo /std:c11 /Od /Zi /W0 /D_CRT_SECURE_NO_WARNINGS /I"%s" /I"%s"' % (WORK / "vendor", WORK)
+        if asan:
+            flags += " /fsanitize=address"
+        bat = WORK / (name + "_build.bat")
+        objs = WORK / ("obj" if name == "as2c_tests" else "obj_" + name)
+        objs.mkdir()
+        # the sanitizer's DLL next to the .exe, so the tests run without the Visual Studio environment
+        copy_dll = ('for /f "delims=" %%%%i in (\'where clang_rt.asan_dynamic-x86_64.dll\') do copy /y "%%%%i" "%s" >nul\n' % WORK) if asan else ""
+        # the file list in a response file: on one command line it passed cmd's 8191 characters when the
+        # folder's path grew (as2c -> flashporter, 2026-11-27) and the rest of the line was cut off
+        rsp = WORK / (name + "_files.rsp")
+        rsp.write_text("\n".join('"%s"' % f for f in files), encoding="utf-8")
+        bat.write_text("@echo off\ncall \"%s\" >nul\ncl %s /c @\"%s\" /Fo\"%s\\\\\" >\"%s\" 2>&1 || exit /b 1\n"
+                       "link /nologo \"%s\\*.obj\" /OUT:\"%s\" >>\"%s\" 2>&1 || exit /b 1\n%s"
+                       % (vcvars(), flags, rsp, objs, WORK / "build.log", objs, exe, WORK / "build.log", copy_dll),
+                       encoding="utf-8")
+        r = subprocess.run([str(bat)], cwd=WORK)
+    else:
+        cc = shutil.which("gcc") or shutil.which("clang")
+        san = ["-fsanitize=address", "-fno-omit-frame-pointer"] if asan else []
+        r = subprocess.run([cc, "-std=gnu11", "-fwrapv", "-g", "-w", *san, "-I", str(WORK / "vendor"), "-I", str(WORK), "-o", str(exe)]
+                           + [str(f) for f in files] + ["-lm"], cwd=WORK)
+    if r.returncode != 0:
+        log = (WORK / "build.log").read_text(errors="replace") if (WORK / "build.log").exists() else ""
+        errs = [l for l in log.splitlines() if "error" in l.lower()]
+        print("\n".join(errs[:40]))
+        sys.exit("BUILD FAILED: the generated C does not compile (see %s)" % (WORK / "build.log"))
+    return exe
+
+
+def inflate_cases():
+    """raw deflate streams made by Python's zlib (stored, fixed and dynamic Huffman blocks, long codes,
+    long matches, runs), each with what it must give: for @inflate (as3/bytes.c as3_inflate_into)"""
+    import random
+    import zlib
+    d = WORK / "inflate_cases"
+    if d.exists():
+        shutil.rmtree(d)
+    d.mkdir(parents=True)
+    rnd = random.Random(7)
+    datas = [b"", b"a", b"abc" * 1000, bytes(range(256)) * 40, bytes(rnd.getrandbits(8) for _ in range(70000)),
+             bytes(rnd.choice(b"aaaaaaaabbbbccd") for _ in range(100000)),  # skewed: long Huffman codes
+             bytes(rnd.choice(range(200)) for _ in range(5000)) * 6,          # long distances
+             bytes([0] * 200000 + [1, 2, 3] + [0] * 1000)]                     # runs (a palette picture)
+    k = 0
+    for data in datas:
+        for level, strategy in ((0, zlib.Z_DEFAULT_STRATEGY), (1, zlib.Z_DEFAULT_STRATEGY), (6, zlib.Z_DEFAULT_STRATEGY),
+                                (9, zlib.Z_DEFAULT_STRATEGY), (9, zlib.Z_FIXED), (9, zlib.Z_HUFFMAN_ONLY), (9, zlib.Z_RLE)):
+            c = zlib.compressobj(level, zlib.DEFLATED, -15, 9, strategy)
+            (d / ("%d.z" % k)).write_bytes(c.compress(data) + c.flush())
+            (d / ("%d.raw" % k)).write_bytes(data)
+            k += 1
+    return d
+
+
+def run_pool_checks():
+    """runtime checks in a build WITHOUT the address sanitizer: under it the collector's small-block pool is
+    off (as3gc.c GC_POOL), and so is its lazy sweep, so bugs of the pool's timing never show in the other
+    runs. Returns a list of problems."""
+    exe = build(asan=False, name="as2c_pool") if ASAN else WORK / "as2c_tests.exe"
+    problems = []
+    env = dict(os.environ, FLASH_PACK_CHECK="1")
+    cases = inflate_cases()
+    runs = [(exe, ["@pack_dead"]), (exe, ["@pack_view"]), (exe, ["@pack_age"]), (exe, ["@gfx02"]), (exe, ["@gc_paced"]), (exe, ["@save_old"]), (exe, ["@inflate", str(cases)]), (exe, ["@list_tail"]),
+            (exe, ["@gc_young_marking"]), (exe, ["@gc_young_final"]), (exe, ["@gfx_gradient"]), (exe, ["@gfx_strip_shared"]), (exe, ["@gfx_ripple"]), (exe, ["@blend_div"]), (exe, ["@pack_same"]),
+            (exe, ["@ct_small"]), (exe, ["@find_nopage"]), (exe, ["@dstack"]), (exe, ["@bytes_self"]), (exe, ["@list_source"]), (exe, ["@weak_full"]), (exe, ["@final_full"]), (exe, ["@gc_grow_twice"]), (exe, ["@gfx_tint_settle"]), (exe, ["@embed_damaged"]), (exe, ["@view_tint"]), (exe, ["@bake_idle"]), (exe, ["@ripple_five"]), (exe, ["@ripple_bands"]), (exe, ["@gfx_copymask"]), (exe, ["@gfx_frame_view"]), (exe, ["@gfx_surface_alias"])]
+    if ASAN:  # the decoder under the address sanitizer too; and the read of a freed big block (only it sees that)
+        runs.append((WORK / "as2c_tests.exe", ["@inflate", str(cases)]))
+        runs.append((WORK / "as2c_tests.exe", ["@gc_young_marking"]))
+        runs.append((WORK / "as2c_tests.exe", ["@find_nopage"]))  # find() reading past the index (KS-01)
+        runs.append((WORK / "as2c_tests.exe", ["@bytes_self"]))  # memcpy of overlapping ranges (KS-44)
+        runs.append((WORK / "as2c_tests.exe", ["@weak_full"]))  # a weak cell's freed target (KS-48)
+        runs.append((WORK / "as2c_tests.exe", ["@gc_grow_twice"]))  # the freed old place of a moved block (KS-50)
+        runs.append((WORK / "as2c_tests.exe", ["@embed_damaged"]))  # pixels past their block (KS-61)
+    for exe_, argv in runs:
+        check = " ".join(argv[:1]) + (" (asan)" if exe_ != exe else "")
+        try:
+            r = subprocess.run([str(exe_)] + argv, capture_output=True, timeout=120, env=env)
+            out = r.stdout.decode("utf-8", errors="replace") + r.stderr.decode("utf-8", errors="replace")
+            if r.returncode != 0 or "ok" not in out:
+                problems.append("%s: exit %d %s" % (check, r.returncode, out.strip()[-400:]))
+        except subprocess.TimeoutExpired:
+            problems.append("%s: timeout" % check)
+    return problems
+
+
+def data_dir(base=None):
+    """the SharedObject folder of the test runs. It holds a FOLDER where the save "as2c_flushfail" writes
+    first (its file name escapes "_", SharedObject.fileName; the new text goes to <file>.sol.new): its
+    flush must fail (T_SortSaveMask)"""
+    d = (base or WORK) / "data"
+    (d / "as2c_005fflushfail.sol.new").mkdir(parents=True, exist_ok=True)
+    # @save_old (audit DS-01): the only save is <name>.sol.old, and the new one cannot take the name
+    # (a FOLDER is there): the old one must stay
+    (d / "as2c_ds01.sol").mkdir(parents=True, exist_ok=True)
+    (d / "as2c_ds01.sol.old").write_text("kept", encoding="utf-8")
+    return d
+
+
+def run_host(tests):
+    write_main(tests)
+    exe = build()
+    results = {}
+    for t in tests:
+        for mode, extra in (("", []), (" [collector stress]", ["gc"]), (" [incremental]", ["inc"]), (" [nursery]", ["nur"]), (" [nursery+marking]", ["nurm"])):
+            try:
+                # the stress runs collect very often: T_BlockSizes [collector stress] with the sanitizer took 59 s
+                r = subprocess.run([str(exe), t] + extra, capture_output=True, timeout=120 if extra else 60)
+                out = r.stdout.decode("utf-8", errors="replace").replace("\r\n", "\n").splitlines()
+                err = r.stderr.decode("utf-8", errors="replace").strip()
+                code = r.returncode
+                if "ERROR: AddressSanitizer" in err:  # keep the part that names the place
+                    err = err[err.index("ERROR: AddressSanitizer"):][:1500]
+                elif extra:
+                    # the stress run must really have collected, or it proves nothing
+                    m = re.search(r"collections: (\d+)", err)
+                    if code == 0 and (m is None or int(m.group(1)) == 0):
+                        err, code = "the collector never ran in the stress run", -1
+                    elif m:
+                        err = err.replace(m.group(0), "").strip()
+                results[t + mode] = (out, err, code)
+            except subprocess.TimeoutExpired:
+                results[t + mode] = ([], "timeout", -1)
+    return results
+
+
+def devkitpro():
+    for p in (os.environ.get("DEVKITPRO"), "C:/devkitPro", "/opt/devkitpro"):
+        if p and pathlib.Path(p, "devkitARM").exists():
+            return pathlib.Path(p)
+    sys.exit("devkitPro not found (set DEVKITPRO)")
+
+
+def build_3ds(tests):
+    s = devkitpro()
+    cc = s / "devkitARM" / "bin" / ("arm-none-eabi-gcc" + (".exe" if os.name == "nt" else ""))
+    shutil.copy2(HERE / "main_3ds.c", WORK / "main_3ds.c")
+    # each test's class set up first, as the PC main does (write_main)
+    gen_h = (WORK / "game" / "gen" / "gen.h").read_text(encoding="utf-8")
+    (WORK / "tests_3ds.h").write_text(
+        "".join("static void run_%s(void) { %s%s_run(); }\n" % (t, ("%s_static_init(); " % t) if ("void %s_static_init(void);" % t) in gen_h else "", t)
+                for t in tests) +
+        "static const struct { const char *name; void (*run)(void); } TESTS[] = {\n" +
+        "".join('\t{"%s", run_%s},\n' % (t, t) for t in tests) + "};\n", encoding="utf-8")
+    files = []
+    for d in ("as3", "flash", "game/gen"):
+        files += sorted((WORK / d).glob("*.c"))
+    files += [WORK / "platform" / "3ds" / "media.c", WORK / "main_3ds.c"]
+    arch = ["-march=armv6k", "-mtune=mpcore", "-mfloat-abi=hard", "-mtp=soft"]
+    flags = arch + ["-O2", "-g", "-w", "-D__3DS__", "-std=gnu11", "-fwrapv", '-DPORT_DATA_ROOT="sdmc:/3ds/as2c_tests"',
+                    "-I%s" % (WORK / "vendor"), "-I%s" % WORK, "-I%s" % (s / "libctru" / "include"),
+                    "-I%s" % (s / "portlibs" / "3ds" / "include")] + os.environ.get("PORT_CFLAGS", "").split()
+    objs = []
+    with open(WORK / "build_3ds.log", "w") as log:
+        for f in files:
+            o = WORK / "obj3ds" / (f.stem + "_" + f.parent.name + ".o")
+            o.parent.mkdir(exist_ok=True)
+            if subprocess.run([str(cc), *flags, "-c", str(f), "-o", str(o)], stdout=log, stderr=log).returncode != 0:
+                sys.exit("3DS BUILD FAILED: %s (see %s)" % (f.name, WORK / "build_3ds.log"))
+            objs.append(o)
+        elf = WORK / "as2c_tests.elf"
+        r = subprocess.run([str(cc), *arch, "-specs=3dsx.specs", *map(str, objs), "-L%s" % (s / "portlibs" / "3ds" / "lib"),
+                            "-L%s" % (s / "libctru" / "lib"), "-lcitro2d", "-lcitro3d", "-lctru", "-lm", "-o", str(elf)],
+                           stdout=log, stderr=log)
+    if r.returncode != 0:
+        print("\n".join(l for l in (WORK / "build_3ds.log").read_text(errors="replace").splitlines() if "undefined" in l or "error" in l)[:3000])
+        sys.exit("3DS LINK FAILED (see %s)" % (WORK / "build_3ds.log"))
+    out = WORK / "as2c_tests.3dsx"
+    # the embedded files go inside the .3dsx (main_3ds.c reads romfs:), so the .3dsx alone runs on a real 3DS
+    romfs = WORK / "romfs3ds"
+    if romfs.exists():
+        shutil.rmtree(romfs)
+    shutil.copytree(FILES / "pics", romfs / "pics")
+    shutil.copytree(FILES / "fonts", romfs / "fonts")
+    # 3dsxtool embeds a romfs only together with an SMDH (title + icon for the Homebrew Launcher)
+    from PIL import Image
+    icon, smdh = WORK / "icon.png", WORK / "as2c_tests.smdh"
+    Image.open(ENGINE / "tools" / "icon.png").convert("RGB").resize((48, 48), Image.NEAREST).save(icon)
+    subprocess.run([str(s / "tools" / "bin" / "smdhtool"), "--create", "as2c tests", "as2c translator tests",
+                    "as2c", str(icon), str(smdh)], check=True, capture_output=True)
+    subprocess.run([str(s / "tools" / "bin" / "3dsxtool"), str(elf), str(out), "--smdh=%s" % smdh, "--romfs=%s" % romfs],
+                   check=True, capture_output=True)
+    return out
+
+
+def gcc_check():
+    """the engine and the generated code through the 3DS compiler (devkitARM GCC, syntax only): what MSVC
+    lets pass, GCC may refuse (as3rt.h named `struct As3List` first in a parameter list: another type to
+    GCC; every 3DS build failed, the PC tests passed, 2026-11-23). Returns the problems ([] = fine); None
+    without devkitPro."""
+    base = None
+    for p in (os.environ.get("DEVKITPRO"), "C:/devkitPro", "/opt/devkitpro"):
+        if p and pathlib.Path(p, "devkitARM").exists():
+            base = pathlib.Path(p)
+            break
+    if base is None:
+        return None
+    cc = base / "devkitARM" / "bin" / ("arm-none-eabi-gcc" + (".exe" if os.name == "nt" else ""))
+    files = []
+    for d in ("as3", "flash", "game/gen"):
+        files += sorted((WORK / d).glob("*.c"))
+    flags = ["-march=armv6k", "-mtune=mpcore", "-mfloat-abi=hard", "-mtp=soft", "-fsyntax-only", "-w", "-D__3DS__",
+             "-std=gnu11", "-fwrapv", '-DPORT_DATA_ROOT="sdmc:/3ds/as2c_tests"', "-I%s" % (WORK / "vendor"), "-I%s" % WORK,
+             "-I%s" % (base / "libctru" / "include"), "-I%s" % (base / "portlibs" / "3ds" / "include")]
+    import concurrent.futures
+
+    def one(f):
+        r = subprocess.run([str(cc), *flags, str(f)], capture_output=True, text=True, errors="replace")
+        return [l for l in (r.stdout + r.stderr).splitlines() if "error" in l][:5] if r.returncode != 0 else []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=os.cpu_count() or 4) as pool:
+        return [l for out in pool.map(one, files) for l in out]
+
+
+AZAHAR_LOG = pathlib.Path(os.path.expandvars(r"%APPDATA%\Azahar\log\azahar_log.txt"))
+UNMAPPED = re.compile(r"unmapped (\w+) (?:0x[0-9A-Fa-f]+ )?@ (0x[0-9A-Fa-f]+) at PC (0x[0-9A-Fa-f]+)")
+
+
+def bad_accesses():
+    """[(kind, address, pc, function)] from Azahar's log of the last run: what a real 3DS crashes on"""
+    if not AZAHAR_LOG.exists():
+        return []
+    found = {}
+    for kind, addr, pc in UNMAPPED.findall(AZAHAR_LOG.read_text(errors="replace")):
+        found.setdefault((kind, pc), addr)
+    tool = devkitpro() / "devkitARM" / "bin" / "arm-none-eabi-addr2line"
+    out = []
+    for (kind, pc), addr in sorted(found.items()):
+        r = subprocess.run([str(tool), "-f", "-e", str(WORK / "as2c_tests.elf"), pc], capture_output=True, text=True).stdout.split("\n")
+        fn = "%s (%s)" % (r[0], r[1].replace("\\", "/").split("/")[-1]) if len(r) > 1 else "?"
+        out.append((kind, addr, pc, fn))
+    return out
+
+
+def azahar(data, start, count):
+    if data.exists():
+        shutil.rmtree(data)
+    data.mkdir(parents=True)
+    data_dir(data)  # main_3ds.c: As3_dataRoot = DIR "/data" (made after the folder is emptied: T_SortSaveMask)
+    script = WORK / "autotest_in.txt"
+    script.write_text("start %d\n%s" % (start, "count %d\n" % count if count else ""), encoding="ascii")
+    r = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(ENGINE / "tools" / "azahar_shot.ps1"),
+                        "-Product", "as2c_tests", "-Wait", "60", "-ScriptFile", str(script),
+                        "-DoneText", "TESTS FINISHED", "-StallSeconds", "10", "-Unthrottled",
+                        "-Out", str(WORK / ("azahar_%d.png" % start))], capture_output=True, text=True, errors="replace")
+    if r.returncode != 0:
+        sys.exit("Azahar run failed: " + (r.stdout + r.stderr).strip()[-600:])
+
+
+def run_3ds(tests):
+    exe = build_3ds(tests)
+    sd = pathlib.Path(os.path.expandvars(r"%APPDATA%\Azahar\sdmc\3ds"))
+    shutil.copy2(exe, sd / "as2c_tests.3dsx")
+    data = sd / "as2c_tests"
+    results = {}
+    start = 0
+    while start < len(tests):
+        azahar(data, start, 0)
+        bad = bad_accesses()
+        nxt = len(tests)
+        for i in range(start, len(tests)):
+            t = tests[i]
+            f = data / (t + ".out")
+            if not f.exists():
+                nxt = i  # never started: the previous one crashed or hung
+                break
+            lines = f.read_text(encoding="utf-8", errors="replace").splitlines()
+            if lines and lines[-1] == "#END":
+                results[t] = (lines[:-1], "", 0)
+            else:
+                results[t] = (lines, "crashed or hung on the 3DS (no #END)", -1)
+                nxt = i + 1
+                break
+        if nxt == start:
+            results[tests[start]] = ([], "did not start on the 3DS", -1)
+            nxt = start + 1
+        if bad:
+            # which test? run them one by one (only when something was found: slower)
+            for i in range(start, nxt):
+                azahar(data, i, 1)
+                mine = bad_accesses()
+                if mine:
+                    out, err, code = results.get(tests[i], ([], "", 0))
+                    msg = "Azahar logged a bad memory access (a real 3DS crashes here):\n" + "\n".join(
+                        "%s @ %s at PC %s in %s" % m for m in mine)
+                    results[tests[i]] = (out, (err + "\n" if err else "") + msg, -1)
+        start = nxt
+    return results
+
+
+def roots_check():
+    """as2c --roots (translated games: only what the document class reaches, as mxmlc links it) on
+    tests/roots_case: a `dynamic class` used by name and a class named in a string literal stay; a
+    class reached only by a name made at run time ("Lev" + "el1") is left out and its lookup is listed
+    in the report; naming it as a root (port.json "translated": {"keep"}) keeps it. -> list of problems"""
+    out = WORK / "roots_out"
+    if out.exists():
+        shutil.rmtree(out)
+    problems = []
+    for roots, want_level in ((["Main"], False), (["Main", "Level1"], True)):
+        r = subprocess.run([sys.executable, str(HERE.parent / "as2c.py"), "--src", str(HERE / "roots_case"),
+                            "--flixel", str(ENGINE / "tools/flixel_src/2.55/org/flixel"), "--out", str(out), "--roots"] + roots, capture_output=True, text=True)
+        if r.returncode != 0:
+            return ["as2c failed: " + (r.stderr or r.stdout)[-400:]]
+        report = (out / "gen_report.txt").read_text(encoding="utf-8")
+        for cls in ("DynBox", "Named", "Main"):
+            if not (out / (cls + ".c")).exists():
+                problems.append("--roots %s: %s was left out" % (" ".join(roots), cls))
+        if (out / "Level1.c").exists() != want_level:
+            problems.append("--roots %s: Level1 %s" % (" ".join(roots), "missing" if want_level else "kept"))
+        if "Main.as:14:" not in report:
+            problems.append("--roots %s: the computed getDefinitionByName (Main.as:14) is not in the report" % " ".join(roots))
+        shutil.rmtree(out)
+    return problems
+
+
+OVERRIDE_GEN = """/* Menu.as (translated by as2c: do not edit, fix the tool) */
+#include "../game.h"
+
+const char Menu_title[] = "a{b}c;";
+static int Menu_tbl[3] = {1, 2, 3};
+
+static Any Menu_fn1(void *env)
+{
+	return ANY_UNDEF; /* } in a comment */
+}
+
+void Menu_update(Menu *self)
+{
+	if (self != NULL) { self->n++; }
+}
+
+int32_t Menu_score(Menu *self, int32_t k)
+{
+	return k * 2;
+}
+"""
+
+
+def override_check():
+    """tools/port_override.py (port.py's per-game C function overrides): a function of the generated file
+    replaced by port/common or port/<platform> (the platform's first), helpers and includes added, every
+    other function as as2c wrote it; and each refused case an error. -> list of problems"""
+    sys.path.insert(0, str(ENGINE / "tools"))
+    import importlib
+    import port_override as po
+    importlib.reload(po)
+    problems = []
+    root = WORK / "override_case"
+    shutil.rmtree(root, ignore_errors=True)
+    gen = root / "game" / "gen"
+    gen.mkdir(parents=True)
+    (root / "game" / "game.h").write_text("/* game.h */\n", encoding="utf-8")
+    (gen / "Menu.c").write_text(OVERRIDE_GEN, encoding="utf-8")
+    items, _ = po.scan(OVERRIDE_GEN)
+    base = {it.name: it for it in items if it.kind == "func"}
+    if sorted(base) != ["Menu_fn1", "Menu_score", "Menu_update"]:
+        return ["the scanner found the functions %s" % sorted(base)]
+    h = {n: po.base_hash(it) for n, it in base.items()}
+
+    def port(files):
+        d = root / "port"
+        shutil.rmtree(d, ignore_errors=True)
+        for rel, text in files.items():
+            f = d / rel
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text(text, encoding="utf-8")
+        return d
+
+    def merged(platform):
+        out = root / "out" / platform
+        shutil.rmtree(out, ignore_errors=True)
+        mapping, _ = po.merge(gen, root / "port", platform, out)
+        f = out / "Menu.c"
+        return f.read_text(encoding="utf-8") if f.exists() else None
+
+    common = ("#include <string.h>\n/* as2c-base: %s */\nint32_t Menu_score(Menu *self,int32_t k)\n{\n\treturn k * 3; /* COMMON */\n}\n"
+              % h["Menu_score"])
+    plat = ("static int Menu_helper(int v) { return v + 1; }\n\n/* as2c-base: %s */\nvoid Menu_update(Menu *self)\n{\n"
+            "\tself->n = Menu_helper(self->n); /* 3DS */\n}\n" % h["Menu_update"])
+    both = "/* as2c-base: %s */\nvoid Menu_update(Menu *self)\n{\n\tself->n = 0; /* COMMON UPDATE */\n}\n" % h["Menu_update"]
+    port({"common/Menu.c": common + both, "3ds/Menu.c": plat})
+    m3, mpc = merged("3ds"), merged("pc")
+    for want, text, what in (("/* 3DS */", m3, "the 3DS override"), ("/* COMMON */", m3, "the common override in the 3DS build"),
+                             ("static int Menu_helper", m3, "the static helper"), ("#include <string.h>", m3, "the include"),
+                             ("/* COMMON */", mpc, "the common override in the PC build"), ("/* COMMON UPDATE */", mpc, "common's Menu_update on the PC"),
+                             ("} in a comment", m3, "the untouched Menu_fn1"), ('"a{b}c;"', m3, "the untouched string"),
+                             ("{1, 2, 3}", m3, "the untouched initializer"), ("#line", m3, "#line directives")):
+        if text is None or want not in text:
+            problems.append("merge: %s is missing" % what)
+    if m3 is not None:
+        if "/* COMMON UPDATE */" in m3:
+            problems.append("merge: common's Menu_update was used where port/3ds has its own")
+        if "return k * 2;" in m3:
+            problems.append("merge: the generated Menu_score stayed beside its override")
+        if m3.find("Menu_helper(int v)") > m3.find("void Menu_update"):
+            problems.append("merge: the helper comes after the function that uses it")
+        if "game/game.h" not in m3.replace("\\\\", "/"):
+            problems.append("merge: #include \"../game.h\" was not made absolute")
+    if (gen / "Menu.c").read_text(encoding="utf-8") != OVERRIDE_GEN:
+        problems.append("merge: the generated file was changed")
+
+    # a wrapper: the override calls <name>__base, the generated function kept under that name (static)
+    port({"3ds/Menu.c": "/* as2c-base: %s */\nint32_t Menu_score(Menu *self, int32_t k)\n{\n"
+                        "\treturn Menu_score__base(self, k) + 1; /* WRAP */\n}\n" % h["Menu_score"]})
+    mw = merged("3ds")
+    if mw is None or "/* WRAP */" not in mw:
+        problems.append("__base: the wrapping override is missing")
+    elif re.search(r"static\s+int32_t\s+Menu_score__base\s*\(\s*Menu \*self,\s*int32_t k\)\s*\{\s*return k \* 2;", mw) is None:
+        problems.append("__base: the generated Menu_score is not kept as static Menu_score__base")
+    elif mw.find("Menu_score__base(Menu") > mw.find("/* WRAP */"):
+        problems.append("__base: Menu_score__base comes after the override that calls it")
+    elif "Menu_update__base" in mw:
+        problems.append("__base: a function that no override wraps was kept as __base")
+
+    # variables shared between override files (one file defines it, another declares it extern): a name
+    # of their own, kept as written, before the first function
+    port({"3ds/Menu.c": "BitmapData *Port_sharedPicture;\nextern int Port_sharedCount, Port_sharedMore[4];\n\n"
+                        "/* as2c-base: %s */\nvoid Menu_update(Menu *self)\n{\n\tself->n = Port_sharedCount; /* SHARED */\n}\n"
+                        % h["Menu_update"]})
+    try:
+        ms = merged("3ds")
+        if ms is None or "BitmapData *Port_sharedPicture;" not in ms or "extern int Port_sharedCount" not in ms:
+            problems.append("shared: the shared variables are missing")
+        elif ms.find("Port_sharedPicture;") > ms.find("/* SHARED */"):
+            problems.append("shared: a shared variable comes after the function that uses it")
+    except po.OverrideError as e:
+        problems.append("shared: refused: %s" % str(e)[:200])
+
+    bad = {
+        "no generated file": ({"3ds/Nope.c": "static int x;\n"}, "there is no generated Nope.c"),
+        "unknown folder": ({"wiiu/Menu.c": "static int x;\n"}, "unknown folder"),
+        "not in the generated file": ({"3ds/Menu.c": "void Menu_other(Menu *self)\n{\n}\n"}, "is not a function of the generated"),
+        "signature": ({"3ds/Menu.c": "/* as2c-base: %s */\nvoid Menu_update(Menu *self, int x)\n{\n}\n" % h["Menu_update"]}, "signature of Menu_update differs"),
+        "twice": ({"3ds/Menu.c": ("/* as2c-base: %s */\nvoid Menu_update(Menu *self)\n{\n}\n" % h["Menu_update"]) * 2}, "defined twice"),
+        "no hash": ({"3ds/Menu.c": "void Menu_update(Menu *self)\n{\n}\n"}, "as2c-base: %s" % h["Menu_update"]),
+        "old hash": ({"3ds/Menu.c": "/* as2c-base: 000000000000 */\nvoid Menu_update(Menu *self)\n{\n}\n"}, "changed since this override"),
+        "define": ({"3ds/Menu.c": "#define X 1\n"}, "only #include lines"),
+        # a shared variable (not static) needs a name of its own: one of the generated program's (here a
+        # function's) would be a second, different thing of that name
+        "generated name": ({"3ds/Menu.c": "int Menu_fn1;\n"}, "name of the generated program"),
+        "generated name, extern": ({"3ds/Menu.c": "extern Number Menu_title;\n"}, "name of the generated program"),
+        "stale pc in a 3ds build": ({"pc/Menu.c": "void Menu_update(Menu *self)\n{\n}\n"}, "as2c-base"),
+    }
+    for what, (files, msg) in bad.items():
+        port(files)
+        try:
+            po.merge(gen, root / "port", "3ds", root / "out" / "bad")
+            problems.append("no error for %s" % what)
+        except po.OverrideError as e:
+            if msg not in str(e):
+                problems.append("%s: the error does not say %r: %s" % (what, msg, str(e)[:200]))
+
+    # override-accept writes the hash; then the merge goes through
+    port({"3ds/Menu.c": "void Menu_update(Menu *self)\n{\n\tself->n = 7;\n}\n"})
+    try:
+        changed = po.accept(gen, root / "port")
+        if len(changed) != 1 or merged("3ds") is None:
+            problems.append("accept: %s" % changed)
+    except po.OverrideError as e:
+        problems.append("accept: %s" % e)
+    # no port/ folder: nothing changes
+    shutil.rmtree(root / "port")
+    if po.merge(gen, root / "port", "3ds", root / "out" / "none")[0]:
+        problems.append("without port/ a file was merged")
+
+    # a real generated file of this build, its run() replaced: it must compile (devkitARM, as the 3DS build)
+    real = WORK / "game" / "gen" / "T_ScanText.c"
+    if real.exists():
+        ritems, _ = po.scan(real.read_text(encoding="utf-8"), str(real))
+        run_fn = next((it for it in ritems if it.kind == "func" and it.name == "T_ScanText_run"), None)
+        if run_fn is None:
+            problems.append("T_ScanText_run was not found in the generated T_ScanText.c")
+        else:
+            rgen = real.parent  # read only (the merge writes its copy under override_case)
+            rport = root / "real" / "port" / "3ds"
+            rport.mkdir(parents=True)
+            (rport / "T_ScanText.c").write_text(
+                '#include <stdio.h>\nstatic const char *T_ScanText_word(void) { return "overridden"; }\n\n'
+                "/* as2c-base: %s */\nvoid T_ScanText_run(void)\n{\n\tas3_trace(T_ScanText_word());\n}\n" % po.base_hash(run_fn),
+                encoding="utf-8")
+            mapping, _ = po.merge(rgen, root / "real" / "port", "3ds", root / "real" / "out")
+            out = root / "real" / "out" / "T_ScanText.c"
+            s = devkitpro()
+            cc = s / "devkitARM" / "bin" / ("arm-none-eabi-gcc" + (".exe" if os.name == "nt" else ""))
+            flags = ["-march=armv6k", "-mtune=mpcore", "-mfloat-abi=hard", "-mtp=soft", "-fsyntax-only", "-w", "-D__3DS__",
+                     "-std=gnu11", "-fwrapv", "-I%s" % (WORK / "vendor"), "-I%s" % WORK,
+                     "-I%s" % (s / "libctru" / "include"), "-I%s" % (s / "portlibs" / "3ds" / "include")]
+            r = subprocess.run([str(cc), *flags, str(out)], capture_output=True, text=True, errors="replace")
+            if r.returncode != 0:
+                problems.append("the merged T_ScanText.c does not compile: " + (r.stdout + r.stderr)[-400:])
+    sys.path.pop(0)
+    return problems
+
+
+def tools_check():
+    """the tools must say failure in their exit code (audit F3DS-03/04/05, 2026-11-25): as2c --strict
+    with a source that does not parse, translated_check.py with C that does not compile and with no C,
+    all_games.py --only with a name that is no game. -> list of problems"""
+    problems = []
+    tmp = WORK / "tools_case"
+    shutil.rmtree(tmp, ignore_errors=True)
+    shutil.copytree(HERE / "roots_case", tmp / "src")
+    (tmp / "src" / "Broken.as").write_text("package {\n  public class Broken {\n    public function f( {\n  }\n}\n", encoding="utf-8")
+    base = [sys.executable, str(HERE.parent / "as2c.py"), "--src", str(tmp / "src"),
+            "--flixel", str(ENGINE / "tools/flixel_src/2.55/org/flixel"), "--out", str(tmp / "out")]
+    r = subprocess.run(base + ["--strict"], capture_output=True, text=True)
+    if r.returncode == 0:
+        problems.append("as2c --strict returned 0 with a source that does not parse (Broken.as)")
+    r = subprocess.run(base, capture_output=True, text=True)
+    if r.returncode != 0:
+        problems.append("as2c without --strict (the survey) failed on a parse error: " + (r.stderr or r.stdout)[-300:])
+    # an [Embed] without a source file: the emitter crashed on it and the class was missing from classes.c
+    # (code scan KS-25). An error of the source: --strict fails and names it, the survey writes every class
+    (tmp / "src" / "Broken.as").unlink()
+    (tmp / "src" / "NoSource.as").write_text("package {\n  public class NoSource {\n    [Embed(mimeType=\"image/png\")]\n"
+                                             "    public static var Pic:Class;\n  }\n}\n", encoding="utf-8")
+    r = subprocess.run(base + ["--strict"], capture_output=True, text=True)
+    if r.returncode == 0 or "[Embed] without a source file" not in r.stderr:
+        problems.append("as2c --strict did not report an [Embed] without a source (exit %d): %s" % (r.returncode, (r.stderr or r.stdout)[-300:]))
+    shutil.rmtree(tmp / "out", ignore_errors=True)
+    r = subprocess.run(base, capture_output=True, text=True)
+    if r.returncode != 0 or "crashed: 0" not in r.stdout or "NoSource" not in (tmp / "out" / "classes.c").read_text(encoding="utf-8", errors="replace"):
+        problems.append("as2c without --strict crashed on an [Embed] without a source, or left its class out: " + (r.stderr or r.stdout)[-300:])
+    check = HERE / "translated_check.py"
+    for name, text, want in (("__tools_empty", None, 1), ("__tools_bad", "int f(void) { return undeclared_name; }\n", 1)):
+        d = WORK / "translated" / name
+        shutil.rmtree(d, ignore_errors=True)
+        d.mkdir(parents=True)
+        if text is not None:
+            if devkitpro() is None:
+                continue
+            (d / "Bad.c").write_text(text, encoding="utf-8")
+        r = subprocess.run([sys.executable, str(check), name], capture_output=True, text=True)
+        if r.returncode != want:
+            problems.append("translated_check.py %s returned %d, not %d" % (name, r.returncode, want))
+        shutil.rmtree(d, ignore_errors=True)
+        shutil.rmtree(WORK / "translated" / ("build_" + name), ignore_errors=True)
+    r = subprocess.run([sys.executable, str(ENGINE / "tools/all_games.py"), "--mode", "translated", "--only", "__no_such_game__", "check"],
+                       capture_output=True, text=True)
+    if r.returncode == 0:
+        problems.append("all_games.py --only __no_such_game__ returned 0 (no step ran)")
+    shutil.rmtree(tmp, ignore_errors=True)
+    return problems
+
+
+def main():
+    args = sys.argv[1:]
+    on_3ds = "--3ds" in args
+    global ASAN
+    ASAN = "--no-asan" not in args
+    wanted = [a for a in args if not a.startswith("--")]
+    tests = sorted(p.stem for p in CASES.glob("T_*.as") if not wanted or p.stem in wanted)
+    # build/translated (translated_survey / translated_check) must outlive the test build (AUD-009)
+    marker = WORK / "translated" / "run_tests_keeps_this"
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text("translate() must not delete build/translated\n", encoding="utf-8")
+    report = translate()
+    kept = marker.exists()
+    todos = [l.strip() for l in report.splitlines() if l.startswith("      ")]
+    results = run_3ds(tests) if on_3ds else run_host(tests)
+    failed = 0
+    keys = [k for t in tests for k in ([t] if on_3ds else [t, t + " [collector stress]", t + " [incremental]", t + " [nursery]", t + " [nursery+marking]"])]
+    for t in keys:
+        expected = (CASES / (t.split(" ")[0] + ".expected")).read_text(encoding="utf-8").splitlines()
+        out, err, code = results.get(t, ([], "no result", -1))
+        bad = [i for i in range(max(len(out), len(expected)))
+               if i >= len(out) or i >= len(expected) or out[i] != expected[i]]
+        if not bad and code == 0:
+            print("ok    %s (%d lines)" % (t, len(expected)))
+            continue
+        failed += 1
+        print("FAIL  %s%s" % (t, "" if code == 0 else "  (exit code %d: crashed?)" % code))
+        for i in bad[:12]:
+            print("      line %d: expected %-30r got %r" % (i + 1, expected[i] if i < len(expected) else "(nothing)",
+                                                          out[i] if i < len(out) else "(nothing)"))
+        if err:
+            print("      stderr: " + err.replace("\n", "\n              ")[:600])
+    keys.append("keeps translated")
+    if kept:
+        print("ok    keeps translated (the test build leaves build/translated alone)")
+    else:
+        failed += 1
+        print("FAIL  keeps translated (the test build deleted build/translated)")
+    if not on_3ds and (not wanted or "roots" in args):
+        keys.append("roots")
+        problems = roots_check()
+        if problems:
+            failed += 1
+            print("FAIL  roots (as2c --roots, tests/roots_case)")
+            for p in problems:
+                print("      " + p)
+        else:
+            print("ok    roots (as2c --roots keeps what is reached, lists computed class lookups)")
+    if not on_3ds and (not wanted or "tools" in args):
+        keys.append("tools")
+        problems = tools_check()
+        if problems:
+            failed += 1
+            print("FAIL  tools (exit codes of as2c --strict, translated_check.py, all_games.py --only)")
+            for p in problems:
+                print("      " + p)
+        else:
+            print("ok    tools (as2c --strict, translated_check.py and all_games.py --only report failure)")
+    if not on_3ds and (not wanted or "override" in args):
+        keys.append("override")
+        problems = override_check()
+        if problems:
+            failed += 1
+            print("FAIL  override (port.py's per-game C function overrides, tools/port_override.py)")
+            for p in problems:
+                print("      " + p)
+        else:
+            print("ok    override (port/ functions replace generated ones; every refused case is an error)")
+    if not on_3ds and (not wanted or "pool" in args):
+        keys.append("pool")
+        problems = run_pool_checks()
+        if problems:
+            failed += 1
+            print("FAIL  pool (runtime checks with the collector's pool: no sanitizer)")
+            for p in problems:
+                print("      " + p)
+        else:
+            print("ok    pool (runtime checks with the collector's pool and its lazy sweep)")
+    if not on_3ds and (not wanted or "dspadpcm" in args):
+        keys.append("dspadpcm")
+        r = subprocess.run([sys.executable, str(ENGINE / "tools/dspadpcm/test_dspenc.py")], capture_output=True, text=True)
+        if r.returncode != 0:
+            failed += 1
+            print("FAIL  dspadpcm (the .dsp sound encoder, tools/dspadpcm/test_dspenc.py)")
+            print("      " + "\n      ".join(l for l in (r.stdout + r.stderr).splitlines() if "vswhere" not in l and "batch file" not in l)[-1500:])
+        else:
+            print("ok    dspadpcm (the .dsp sound encoder: quality and saved decoder states)")
+    if not on_3ds:
+        problems = gcc_check()
+        if problems is None:
+            print("skip  3ds compile (no devkitPro)")
+        else:
+            keys.append("3ds compile")
+            if problems:
+                failed += 1
+                print("FAIL  3ds compile (devkitARM GCC refuses what MSVC took)")
+                for p in problems[:20]:
+                    print("      " + p)
+            else:
+                print("ok    3ds compile (the engine and the generated code through devkitARM GCC)")
+    if todos:
+        print("untranslated places in the test sources (AS2C_TODO):")
+        print("  " + "\n  ".join(todos[:20]))
+    print("%d of %d test runs passed%s" % (len(keys) - failed, len(keys),
+          " ON THE 3DS (Azahar, its log checked for bad memory accesses)" if on_3ds else
+          " (PC: %s + collector stress + incremental + nursery (+ marking))" % ("address sanitizer" if ASAN else "no sanitizer")))
+    sys.exit(1 if failed else 0)
+
+
+if __name__ == "__main__":
+    main()

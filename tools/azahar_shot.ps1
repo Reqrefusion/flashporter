@@ -1,0 +1,137 @@
+# Runs the game's .3dsx (already copied to the Azahar SD folder by "port.py deploy") in the
+# Azahar emulator with an autotest script, waits, captures the Azahar window and quits.
+# Called by:  python tools/port.py azahar --wait 20 --script tests/play.txt --out shot.png
+#
+# autotest.txt lines: see platform/common/script.h ("freeze N", "seed S", "slider V",
+# "<frame> btn A down", "<frame> touch X Y", ...).
+# The script temporarily switches Azahar to the plain top/bottom layout and restores
+# qt-config.ini afterwards. autotest.txt is deleted at the end so normal play is unaffected.
+# If another Azahar is already running the script stops: it never closes someone else's emulator.
+# -Wait is the LONGEST wait. With -DoneText the script stops as soon as runtime.log contains that
+# text (e.g. "CRAWL FINISHED"); with -StallSeconds N it stops when runtime.log has not grown for N
+# seconds (the game hung or crashed). Tests then take as long as the game needs, not the worst case.
+param(
+	[string]$Script = "",
+	[string]$ScriptFile = "",
+	[int]$Freeze = 0,
+	[int]$Wait = 45,
+	[switch]$Stereo, # side-by-side stereoscopic top screen (render_3d=1, 3D slider = factor_3d): both eyes in the shot
+	[string]$Out = "azahar_shot.png",
+	[string]$Product = "game",   # base name of the .3dsx installed in sdmc/3ds (port.json "name")
+	[string]$DataDir = "",                    # sdmc/3ds/<DataDir> holds saves/log/autotest.txt (default = Product)
+	[string]$Azahar = "",                     # path of azahar.exe (port.json "azahar_exe"); empty = search PATH and Downloads
+	[string]$DoneText = "",                   # stop early when runtime.log contains this text
+	[int]$StallSeconds = 0,                   # stop early when runtime.log has not grown for this many seconds (0 = off)
+	[switch]$GdbStub,                         # Azahar's GDB server on (port 24689): the emulator waits for a debugger to
+	                                          # connect before it runs (tools/azahar_profile.py samples the game with it)
+	[string]$SdRoot = "",                     # the Azahar SD folder (port.json "azahar_sdmc"); empty = %APPDATA%\Azahar\sdmc
+	[switch]$Unthrottled                      # no speed limit (frame_limit=0, no vsync): the emulator runs as fast as
+	                                          # the PC can. Time measured by the game itself (svcGetSystemTick: the
+	                                          # emulated console clock) stays right; only the wall-clock time shrinks.
+)
+$ErrorActionPreference = "Stop"
+if ($Azahar -eq "") {
+	$cmd = Get-Command azahar.exe -ErrorAction SilentlyContinue
+	if ($cmd) { $Azahar = $cmd.Source }
+	else {
+		$found = Get-ChildItem "$env:USERPROFILE\Downloads" -Recurse -Depth 2 -Filter azahar.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+		if ($found) { $Azahar = $found.FullName }
+	}
+}
+if (-not (Test-Path $Azahar)) { throw "azahar.exe not found: pass -Azahar <path> or set azahar_exe in port.json" }
+if ($DataDir -eq "") { $DataDir = $Product }
+if ($SdRoot -eq "") { $SdRoot = "$env:APPDATA\Azahar\sdmc" }
+# deploy, the .3dsx started here, autotest.txt and the saves all on the same SD folder (audit DER-10)
+$data = "$SdRoot\3ds\$DataDir"
+$game = "$SdRoot\3ds\$Product.3dsx"
+if (-not (Test-Path $game)) { throw "$game is missing: run  port.py deploy" }
+New-Item -ItemType Directory -Force $data | Out-Null   # the game creates it on its first run; the script may come first
+$cfg = "$env:APPDATA\Azahar\config\qt-config.ini"
+$bak = "$env:TEMP\${Product}_qt-config.ini.bak"
+
+$text = $Script
+if ($Freeze -gt 0) { $text = "freeze $Freeze`n" + $text }
+if ($ScriptFile -ne "") { $text = $text + "`n" + (Get-Content $ScriptFile -Raw) }
+# autotest.txt is written only after the checks below and removed in the finally block: a leftover file would put
+# the game into frozen autotest mode on its next normal start.
+
+# Only touch Azahar processes of this tool (their command line names this game's .3dsx). Another piece of work may
+# be using the same emulator and SD card: then stop instead of killing it or capturing its window.
+$mine = @(Get-CimInstance Win32_Process -Filter "Name='azahar.exe'" | Where-Object { $_.CommandLine -like "*$Product.3dsx*" })
+$others = @(Get-CimInstance Win32_Process -Filter "Name='azahar.exe'" | Where-Object { $_.CommandLine -notlike "*$Product.3dsx*" })
+if ($others.Count -gt 0) { throw "Another Azahar is running (pid $($others[0].ProcessId)): not touching it. Close it or wait, then retry." }
+# the same game in an emulator this script did not start (a person playing it) is not ours either: it was
+# stopped before (audit DER-07, 2026-11-25). This script stops only the process it starts ($proc).
+if ($mine.Count -gt 0) { throw "This game is already running in Azahar (pid $($mine[0].ProcessId)), not started by this run: not touching it. Close it, then retry." }
+Copy-Item $cfg $bak -Force
+# an autotest.txt that was there before is put back afterwards (audit DER-08); one this run wrote is removed
+$autotest = "$data\autotest.txt"
+$autotestBak = $null
+if (Test-Path $autotest) { $autotestBak = "$env:TEMP\${Product}_autotest.txt.bak"; Copy-Item $autotest $autotestBak -Force }
+$done = $false
+try {
+	Set-Content $autotest $text -Encoding ascii
+	$mode3d = if ($Stereo) { 'render_3d=1' } else { 'render_3d=0' }
+	$lines = (Get-Content $bak) -replace '^render_3d=\d$', $mode3d -replace '^layout_option=4$', 'layout_option=0'
+	if ($Unthrottled) {
+		$lines = $lines -replace '^frame_limit\\default=true$', 'frame_limit\default=false' -replace '^frame_limit=\d+$', 'frame_limit=0' `
+			-replace '^use_vsync\\default=true$', 'use_vsync\default=false' -replace '^use_vsync=true$', 'use_vsync=false'
+	}
+	if ($GdbStub) {
+		$lines = $lines -replace '^use_gdbstub\\default=true$', 'use_gdbstub\default=false' -replace '^use_gdbstub=false$', 'use_gdbstub=true'
+	}
+	$lines | Set-Content $cfg -Encoding utf8
+	# the previous run's log must not answer -DoneText / -StallSeconds of this run: before this,
+	# a run after a finished one stopped within a second ("FROZEN at frame" was still in the old log)
+	Remove-Item "$data\runtime.log" -ErrorAction SilentlyContinue
+	$proc = Start-Process $Azahar -ArgumentList "`"$game`"" -PassThru
+	if ($DoneText -eq "" -and $StallSeconds -le 0) {
+		Start-Sleep $Wait
+	} else {
+		# poll runtime.log (opened shared: the game is writing it)
+		$log = "$data\runtime.log"
+		$start = Get-Date; $lastSize = -1; $lastGrow = Get-Date
+		while (((Get-Date) - $start).TotalSeconds -lt $Wait -and -not $proc.HasExited) {
+			Start-Sleep -Milliseconds 500
+			if (-not (Test-Path $log)) { $lastGrow = Get-Date; continue }
+			try {
+				$fs = [System.IO.File]::Open($log, 'Open', 'Read', 'ReadWrite')
+				$size = $fs.Length
+				$text = ""
+				if ($DoneText -ne "") { $text = (New-Object System.IO.StreamReader($fs)).ReadToEnd() }
+				$fs.Close()
+			} catch { continue }
+			if ($DoneText -ne "" -and $text.Contains($DoneText)) { $done = $true; Start-Sleep 1; break }
+			if ($size -ne $lastSize) { $lastSize = $size; $lastGrow = Get-Date }
+			elseif ($StallSeconds -gt 0 -and ((Get-Date) - $lastGrow).TotalSeconds -ge $StallSeconds) { break }
+		}
+	}
+	Add-Type -AssemblyName System.Drawing
+	Add-Type @'
+using System; using System.Runtime.InteropServices;
+public class AzWin {
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+  [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr dc, uint f);
+  public struct RECT { public int L, T, R, B; } }
+'@
+	$p = Get-Process -Id $proc.Id
+	$r = New-Object AzWin+RECT
+	[AzWin]::GetWindowRect($p.MainWindowHandle, [ref]$r) | Out-Null
+	$bmp = New-Object System.Drawing.Bitmap ($r.R - $r.L), ($r.B - $r.T)
+	$g = [System.Drawing.Graphics]::FromImage($bmp)
+	$hdc = $g.GetHdc(); [AzWin]::PrintWindow($p.MainWindowHandle, $hdc, 2) | Out-Null; $g.ReleaseHdc($hdc)
+	$bmp.Save($Out)
+} finally {
+	if ($proc) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue }
+	Start-Sleep 1
+	Copy-Item $bak $cfg -Force
+	if ($autotestBak) { Move-Item $autotestBak $autotest -Force }
+	else { Remove-Item $autotest -ErrorAction SilentlyContinue }
+}
+Get-Content "$data\runtime.log" -ErrorAction SilentlyContinue
+"saved $Out"
+if ($DoneText -ne "" -and -not $done) {
+	# a timeout or a hang is not the frame that was asked for: its picture must not be compared (audit DER-06)
+	Write-Error "runtime.log never showed '$DoneText' (timeout, hang or crash): the screens are not of that frame" -ErrorAction Continue
+	exit 3
+}

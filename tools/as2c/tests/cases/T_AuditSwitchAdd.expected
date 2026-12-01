@@ -1,0 +1,13 @@
+textCase a
+A
+textCase a
+numberCase
+textCase b
+B
+textCase a
+numberCase
+textCase b
+none
+true true
+true false
+true false

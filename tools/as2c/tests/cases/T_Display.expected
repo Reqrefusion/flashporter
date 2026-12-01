@@ -1,0 +1,23 @@
+bub:a@root:3,bub:b@root:3 1 true null
+cap:root:1,bub:root@root:2,ats:a,ats:b
+118 65
+1 1
+20 20 20 20
+10 10 20 20
+4 40
+-90
+170
+true false true false
+1 c 2
+a
+a 2
+true false true true null
+true true null null true
+0
+2024
+2150
+2025 Error #2025: The supplied DisplayObject must be a child of the caller.
+2006
+rem:a@a:2,rfs:b:true null true null 1
+ef:stage,ef:root,ef:c,ef:a
+cap,cap2 true false

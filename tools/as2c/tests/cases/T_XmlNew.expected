@@ -1,0 +1,9 @@
+vars <vars/>
+120 <vars>
+  <savex>120</savex>
+</vars>
+120 7
+vars 40 56
+k 1 t
+w 3
+1 1

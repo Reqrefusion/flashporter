@@ -1,0 +1,6 @@
+* text=auto eol=lf
+*.cmd text eol=crlf
+*.png -text
+*.3dsx -text
+*.mp3 -text
+*.ttf -text

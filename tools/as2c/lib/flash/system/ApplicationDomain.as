@@ -1,0 +1,45 @@
+// flash.system.ApplicationDomain: one program, one domain; definitions are the program's classes.
+package flash.system
+{
+	import flash.utils.getDefinitionByName;
+
+	public final class ApplicationDomain
+	{
+		private static var _current:ApplicationDomain;
+		public var parentDomain:ApplicationDomain;
+
+		public function ApplicationDomain(parentDomain:ApplicationDomain = null)
+		{
+			this.parentDomain = parentDomain;
+		}
+
+		public static function get currentDomain():ApplicationDomain
+		{
+			if (_current == null)
+				_current = new ApplicationDomain();
+			return _current;
+		}
+
+		public function getDefinition(name:String):Object
+		{
+			return getDefinitionByName(name);
+		}
+
+		public function hasDefinition(name:String):Boolean
+		{
+			try {
+				return getDefinitionByName(name) != null;
+			} catch (e:Error) {
+			}
+			return false;
+		}
+
+		public function getQualifiedDefinitionNames():Vector.<String>
+		{
+			return new Vector.<String>();
+		}
+
+		public static const MIN_DOMAIN_MEMORY_LENGTH:uint = 1024;
+		public var domainMemory:Object;
+	}
+}

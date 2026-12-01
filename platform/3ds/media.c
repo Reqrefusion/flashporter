@@ -1,0 +1,531 @@
+/* flash.media backend on NDSP.
+ *
+ * Two kinds of sound files:
+ *  - .dsp (tools/port.py): DSP-ADPCM, 1 or 2 channels, up to the DSP's own ~32728 Hz
+ *    (tools/dspadpcm/dspenc.c describes the file). The DSP decodes it: no CPU time, 3.5 times smaller
+ *    than PCM16. A stereo sound takes two NDSP channels, started together.
+ *  - .pcm (the translator tests, tools/as2c/tests/translated_run.py): raw PCM16 mono 22050 Hz.
+ * A .dsp is used when there is one.
+ *
+ * Every playing voice has two wave buffer slots per channel, queued one after the other: when the DSP is
+ * done with one, FlashMediaBackend_finished (polled by flash/sound_backend.c every frame) queues the next part
+ * of the sound in it. Short sounds are kept in linear memory (a slot points into them; a loop queues the
+ * sound again in the other slot, so it repeats without a gap); long ones are streamed from the SD card
+ * through two small buffers. An ADPCM buffer starts at one of the decoder states saved in the file
+ * (ndspAdpcmData), so it never depends on what the DSP kept from the previous buffer. */
+#include <3ds.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "../../flash/media.h"
+void as3_gc_skip_root(const void *start, size_t bytes); /* as3/as3gc.c */
+
+#define MAX_SOUNDS 512 /* distinct sound files (Anodyne has 147; 48 left every later one silent) */
+#define MAX_VOICES 24  /* playing sounds (the backend's voice numbers) */
+#define CHANNELS 24    /* NDSP channels: a stereo voice takes two */
+#define PCM_RATE 22050
+#define PCM_IN_MEMORY (512 * 1024)   /* .pcm: larger files are streamed */
+#define ADPCM_IN_MEMORY (256 * 1024) /* .dsp (all channels): ~16 s mono at 32728 Hz; longer ones stream */
+#define PCM_CHUNK 16384              /* samples per stream buffer (0.74 s) */
+#define ADPCM_CHUNK_FRAMES 2304      /* frames per stream buffer: 36 saved states apart, 32256 samples (~1 s) */
+#define BUF_BYTES 32768              /* one stream buffer: PCM_CHUNK * 2 >= ADPCM_CHUNK_FRAMES * 8 */
+#define LOOP_FOREVER 9999            /* Flixel's "loop forever" loop count */
+
+extern const char *Embed_root;
+
+typedef struct LoadedSound {
+	char name[96];
+	char path[256];
+	bool adpcm;
+	bool music; /* under /assets/music/: silenced by the Music setting */
+	uint32_t rate, samples, channels;
+	/* .dsp */
+	uint32_t ctxStep, ctxCount, dataBytes, dataOffset;
+	u16 coefs[2][16];
+	uint16_t *ctx[2]; /* ctxCount x {index, history0, history1, 0} (malloc) */
+	/* in linear memory (channel c at data + c * dataBytes for .dsp), NULL when streamed */
+	uint8_t *data;
+} LoadedSound;
+
+typedef struct Voice {
+	bool used;
+	int sound;
+	int32_t loopsLeft;
+	Number volume, pan;
+	int nch;
+	int chn[2];        /* its NDSP channels */
+	bool streamed, eof;
+	FILE *file;
+	uint8_t *buf[2][2]; /* [slot][channel] stream buffers (linear memory, kept for the next stream) */
+	ndspWaveBuf wbuf[2][2];
+	ndspAdpcmData adp[2][2];
+	uint32_t next;     /* the next sample of the sound to queue */
+	uint32_t consumed; /* samples played to the end of their buffer (from the start position on) */
+	bool queued[2];
+	/* a streamed slot read by the reader thread (READ_*): what to read, and how far it is */
+	volatile int io[2];
+	uint32_t ioFrame[2], ioFrames[2], ioFirst[2], ioCount[2];
+} Voice;
+
+/* SD reads of streamed sounds on a thread of their own. A stream buffer (~1 s) was read on the game's
+   thread, 18 KB a channel at once, when the DSP had finished the other one: ~3.6 % of Snailiad's play
+   in Azahar's profile, a wait of several ms every second on the console (2026-11-26). Now the game's
+   thread asks (READ_ASKED), the reader (lower priority: it runs while the game's thread waits for the
+   screen) reads it (READ_BUSY -> READ_DONE), and the next poll queues it to the DSP. The first two
+   buffers of a sound are read at once, as before (it starts playing at once). */
+enum { READ_NONE, READ_ASKED, READ_BUSY, READ_DONE };
+static Voice voices[MAX_VOICES]; /* (defined below) */
+static Thread reader;
+static LightEvent readerWake;
+static LightLock readerLock;
+static volatile bool readerStop;
+static void read_slot(Voice *vo, int i);
+
+static void reader_main(void *arg)
+{
+	(void)arg;
+	while (!readerStop) {
+		LightEvent_Wait(&readerWake);
+		for (bool any = true; any && !readerStop;) {
+			any = false;
+			for (int v = 0; v < MAX_VOICES; v++)
+				for (int i = 0; i < 2; i++) {
+					LightLock_Lock(&readerLock);
+					Voice *vo = &voices[v];
+					bool mine = vo->io[i] == READ_ASKED;
+					if (mine)
+						vo->io[i] = READ_BUSY;
+					LightLock_Unlock(&readerLock);
+					if (!mine)
+						continue;
+					read_slot(vo, i);
+					vo->io[i] = READ_DONE;
+					any = true;
+				}
+		}
+	}
+}
+
+static bool reader_start(void)
+{
+	if (reader != NULL)
+		return true;
+	LightEvent_Init(&readerWake, RESET_ONESHOT);
+	LightLock_Init(&readerLock);
+	s32 prio = 0x30;
+	svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
+	reader = threadCreate(reader_main, NULL, 16 * 1024, prio + 1 < 0x3F ? prio + 1 : 0x3F, -2, false);
+	return reader != NULL;
+}
+
+/* the voice's reads are over (its file may be closed): an asked one is dropped, a busy one waited for */
+static void reader_forget(Voice *vo)
+{
+	for (int i = 0; i < 2; i++) {
+		LightLock_Lock(&readerLock);
+		if (vo->io[i] == READ_ASKED || vo->io[i] == READ_DONE)
+			vo->io[i] = READ_NONE;
+		LightLock_Unlock(&readerLock);
+		while (vo->io[i] == READ_BUSY)
+			svcSleepThread(100000); /* 0.1 ms */
+		vo->io[i] = READ_NONE;
+	}
+}
+
+/* diagnostics for runtime.log */
+uint32_t Media_playCalls, Media_playFailed, Media_loadFailed;
+int Media_lastFail;
+static LoadedSound sounds[MAX_SOUNDS];
+static int soundCount;
+static Voice voices[MAX_VOICES];
+static bool channelUsed[CHANNELS];
+
+static uint32_t rd32(const uint8_t *p)
+{
+	return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
+}
+
+/* <path>.dsp: its header, coefficients and saved states; its data into linear memory when small */
+static bool load_dsp(LoadedSound *s, FILE *f)
+{
+	uint8_t h[32];
+	if (fread(h, 1, 32, f) != 32 || memcmp(h, "DSPA", 4) != 0 || rd32(h + 4) != 1)
+		return false;
+	s->rate = rd32(h + 8);
+	s->samples = rd32(h + 12);
+	s->channels = rd32(h + 16);
+	s->ctxStep = rd32(h + 20);
+	s->ctxCount = rd32(h + 24);
+	s->dataBytes = rd32(h + 28);
+	if (s->channels < 1 || s->channels > 2 || s->rate == 0 || s->ctxStep == 0)
+		return false;
+	for (uint32_t c = 0; c < s->channels; c++)
+		if (fread(s->coefs[c], 2, 16, f) != 16)
+			return false;
+	for (uint32_t c = 0; c < s->channels; c++) {
+		s->ctx[c] = malloc((size_t)s->ctxCount * 8 + 8);
+		if (s->ctx[c] == NULL || fread(s->ctx[c], 8, s->ctxCount, f) != s->ctxCount)
+			return false;
+	}
+	s->dataOffset = 32 + 32 * s->channels + 8 * s->ctxCount * s->channels;
+	size_t total = (size_t)s->dataBytes * s->channels;
+	if (total > 0 && total <= ADPCM_IN_MEMORY) {
+		s->data = linearAlloc(total);
+		if (s->data && fread(s->data, 1, total, f) == total)
+			DSP_FlushDataCache(s->data, (u32)total);
+		else if (s->data) {
+			linearFree(s->data);
+			s->data = NULL; /* streamed instead */
+		}
+	}
+	s->adpcm = true;
+	return true;
+}
+
+int FlashMediaBackend_load(const char *embedName, Number *lengthMs)
+{
+	for (int i = 0; i < soundCount; i++)
+		if (strcmp(sounds[i].name, embedName) == 0) {
+			*lengthMs = sounds[i].rate ? sounds[i].samples * 1000.0 / sounds[i].rate : 0;
+			return i;
+		}
+	if (soundCount >= MAX_SOUNDS)
+		return -1;
+	if (soundCount == 0)
+		as3_gc_skip_root(sounds, sizeof sounds); /* names, paths, malloc and linear memory: no block (as3gc.c) */
+	LoadedSound *s = &sounds[soundCount];
+	memset(s, 0, sizeof *s);
+	snprintf(s->name, sizeof s->name, "%s", embedName);
+	s->music = strstr(embedName, "/music/") != NULL;
+	const char *rel = embedName[0] == '/' ? embedName + 1 : embedName;
+	/* "/assets/sound/hit.mp3" -> <root>/assets/sound/hit.mp3.dsp, else .pcm */
+	snprintf(s->path, sizeof s->path, "%s/%s.dsp", Embed_root, rel);
+	FILE *f = fopen(s->path, "rb");
+	if (f != NULL && !load_dsp(s, f)) {
+		fclose(f);
+		for (int c = 0; c < 2; c++)
+			free(s->ctx[c]);
+		memset(s, 0, sizeof *s);
+		snprintf(s->name, sizeof s->name, "%s", embedName);
+		s->music = strstr(embedName, "/music/") != NULL;
+		f = NULL;
+		Media_loadFailed++;
+	}
+	if (f == NULL) {
+		snprintf(s->path, sizeof s->path, "%s/%s.pcm", Embed_root, rel);
+		f = fopen(s->path, "rb");
+		if (!f)
+			Media_loadFailed++;
+		if (f) {
+			fseek(f, 0, SEEK_END);
+			long size = ftell(f);
+			fseek(f, 0, SEEK_SET);
+			s->rate = PCM_RATE;
+			s->channels = 1;
+			s->samples = (uint32_t)(size / 2);
+			if (size > 0 && size <= PCM_IN_MEMORY) {
+				s->data = linearAlloc((size_t)size);
+				if (s->data && fread(s->data, 1, (size_t)size, f) == (size_t)size)
+					DSP_FlushDataCache(s->data, (u32)size);
+				else if (s->data) {
+					linearFree(s->data);
+					s->data = NULL; /* fall back to streaming */
+				}
+			}
+		}
+	}
+	if (f)
+		fclose(f);
+	*lengthMs = s->rate ? s->samples * 1000.0 / s->rate : 0;
+	return soundCount++;
+}
+
+static void apply_mix(int voice)
+{
+	Voice *vo = &voices[voice];
+	Number volume = vo->volume, pan = vo->pan;
+	if (sounds[vo->sound].music && !FlashMediaBackend_musicEnabled)
+		volume = 0;
+	volume *= FlashMediaBackend_masterVolume;
+	if (pan < -1) pan = -1;
+	if (pan > 1) pan = 1;
+	/* SoundTransform.pan: -1 left .. 1 right, linear like Flash */
+	float left = (float)(volume * (pan > 0 ? 1 - pan : 1)), right = (float)(volume * (pan < 0 ? 1 + pan : 1));
+	for (int c = 0; c < vo->nch; c++) {
+		float mix[12] = {0};
+		if (vo->nch == 1)
+			mix[0] = left, mix[1] = right;
+		else if (c == 0)
+			mix[0] = left; /* the left channel of a stereo sound to the left only */
+		else
+			mix[1] = right;
+		ndspChnSetMix(vo->chn[c], mix);
+	}
+}
+
+void FlashMediaBackend_refreshMix(void)
+{
+	for (int v = 0; v < MAX_VOICES; v++)
+		if (voices[v].used)
+			apply_mix(v);
+}
+
+/* a streamed slot's part of the file into its buffers (the reader thread, or the game's at a start) */
+static void read_slot(Voice *vo, int i)
+{
+	LoadedSound *s = &sounds[vo->sound];
+	if (s->adpcm) {
+		for (int c = 0; c < vo->nch; c++) {
+			fseek(vo->file, (long)(s->dataOffset + (uint32_t)c * s->dataBytes + vo->ioFrame[i] * 8), SEEK_SET);
+			size_t want = (size_t)vo->ioFrames[i] * 8, got = fread(vo->buf[i][c], 1, want, vo->file);
+			if (got < want)
+				memset(vo->buf[i][c] + got, 0, want - got); /* a short file: silence */
+			DSP_FlushDataCache(vo->buf[i][c], (u32)want);
+		}
+	} else {
+		uint32_t count = vo->ioCount[i];
+		fseek(vo->file, (long)vo->ioFirst[i] * 2, SEEK_SET);
+		size_t got = fread(vo->buf[i][0], 2, count, vo->file);
+		if (got < count)
+			memset(vo->buf[i][0] + got * 2, 0, (count - got) * 2);
+		DSP_FlushDataCache(vo->buf[i][0], count * 2);
+	}
+}
+
+/* slot i's planned part (ioFrame.. / ioFirst, ioCount) to the DSP: from the slot's buffers when streamed,
+   else from the sound in memory */
+static void queue_slot(Voice *vo, int i)
+{
+	LoadedSound *s = &sounds[vo->sound];
+	uint32_t count = vo->ioCount[i];
+	if (s->adpcm) {
+		uint32_t frame = vo->ioFrame[i];
+		for (int c = 0; c < vo->nch; c++) {
+			const uint8_t *data = vo->streamed ? vo->buf[i][c] : s->data + (size_t)c * s->dataBytes + (size_t)frame * 8;
+			const uint16_t *at = s->ctx[c] + (frame / s->ctxStep) * 4;
+			vo->adp[i][c].index = at[0];
+			vo->adp[i][c].history0 = (s16)at[1];
+			vo->adp[i][c].history1 = (s16)at[2];
+			memset(&vo->wbuf[i][c], 0, sizeof vo->wbuf[i][c]);
+			vo->wbuf[i][c].data_vaddr = data;
+			vo->wbuf[i][c].nsamples = count;
+			vo->wbuf[i][c].adpcm_data = &vo->adp[i][c];
+		}
+	} else {
+		const void *data = vo->streamed ? (const void *)vo->buf[i][0] : (const void *)(s->data + (size_t)vo->ioFirst[i] * 2);
+		memset(&vo->wbuf[i][0], 0, sizeof vo->wbuf[i][0]);
+		vo->wbuf[i][0].data_vaddr = data;
+		vo->wbuf[i][0].nsamples = count;
+	}
+	for (int c = 0; c < vo->nch; c++)
+		ndspChnWaveBufAdd(vo->chn[c], &vo->wbuf[i][c]);
+	vo->queued[i] = true;
+}
+
+/* queues the next part of the sound in slot i (every channel); a streamed part read by the reader
+   thread when `later` (queued by the poll that finds it read). false at the end of the sound. */
+static bool fill(int v, int i, bool later)
+{
+	Voice *vo = &voices[v];
+	LoadedSound *s = &sounds[vo->sound];
+	if (vo->eof)
+		return false;
+	if (vo->next >= s->samples) {
+		if (vo->loopsLeft >= LOOP_FOREVER || vo->loopsLeft > 0) {
+			if (vo->loopsLeft < LOOP_FOREVER)
+				vo->loopsLeft--;
+			vo->next = 0;
+		} else {
+			vo->eof = true;
+			return false;
+		}
+	}
+	uint32_t first = vo->next, count;
+	if (s->adpcm) {
+		uint32_t frame = first / 14; /* first is at a saved state (play, the chunk size, a loop) */
+		uint32_t frames = (s->samples + 13) / 14 - frame;
+		if (vo->streamed && frames > ADPCM_CHUNK_FRAMES)
+			frames = ADPCM_CHUNK_FRAMES;
+		count = frames * 14 < s->samples - first ? frames * 14 : s->samples - first;
+		vo->ioFrame[i] = frame, vo->ioFrames[i] = frames;
+	} else {
+		count = s->samples - first;
+		if (vo->streamed && count > PCM_CHUNK)
+			count = PCM_CHUNK;
+	}
+	vo->ioFirst[i] = first, vo->ioCount[i] = count;
+	vo->next = first + count;
+	if (vo->streamed && later && reader_start()) {
+		LightLock_Lock(&readerLock);
+		vo->io[i] = READ_ASKED;
+		LightLock_Unlock(&readerLock);
+		LightEvent_Signal(&readerWake);
+		return true;
+	}
+	if (vo->streamed)
+		read_slot(vo, i);
+	queue_slot(vo, i);
+	return true;
+}
+
+static void release_channels(Voice *vo)
+{
+	for (int c = 0; c < vo->nch; c++) {
+		ndspChnWaveBufClear(vo->chn[c]);
+		channelUsed[vo->chn[c]] = false;
+	}
+	vo->nch = 0;
+}
+
+int FlashMediaBackend_play(int soundId, Number startTimeMs, int32_t loops, Number volume, Number pan)
+{
+	Media_playCalls++;
+	if (soundId < 0 || soundId >= soundCount || sounds[soundId].samples == 0) {
+		Media_playFailed++;
+		Media_lastFail = soundId;
+		return -1;
+	}
+	LoadedSound *s = &sounds[soundId];
+	int v = 0;
+	while (v < MAX_VOICES && voices[v].used)
+		v++;
+	int chn[2] = {-1, -1}, got = 0;
+	for (int c = 0; c < CHANNELS && got < (int)s->channels; c++)
+		if (!channelUsed[c])
+			chn[got++] = c;
+	if (v == MAX_VOICES || got < (int)s->channels) {
+		Media_playFailed++; /* no free voice / channel */
+		return -1;
+	}
+	Voice *vo = &voices[v];
+	vo->streamed = s->data == NULL;
+	if (vo->streamed) {
+		for (int i = 0; i < 2; i++)
+			for (uint32_t c = 0; c < s->channels; c++)
+				if (vo->buf[i][c] == NULL && (vo->buf[i][c] = linearAlloc(BUF_BYTES)) == NULL) {
+					Media_playFailed++; /* counted as the other failures are (audit OT-08) */
+					Media_lastFail = soundId;
+					return -1;
+				}
+		vo->file = fopen(s->path, "rb");
+		if (vo->file == NULL) {
+			Media_playFailed++;
+			Media_lastFail = soundId;
+			return -1;
+		}
+	}
+	uint32_t start = (uint32_t)(startTimeMs * s->rate / 1000.0);
+	if (start >= s->samples)
+		start = 0;
+	if (s->adpcm) /* ADAPTATION: a .dsp starts at a saved decoder state: up to 896 samples (27 ms) early */
+		start -= start % (s->ctxStep * 14);
+	vo->nch = (int)s->channels;
+	for (int c = 0; c < vo->nch; c++) {
+		vo->chn[c] = chn[c];
+		channelUsed[chn[c]] = true;
+		ndspChnReset(chn[c]);
+		ndspChnSetInterp(chn[c], NDSP_INTERP_POLYPHASE);
+		ndspChnSetRate(chn[c], (float)s->rate);
+		ndspChnSetFormat(chn[c], s->adpcm ? NDSP_FORMAT_MONO_ADPCM : NDSP_FORMAT_MONO_PCM16);
+		if (s->adpcm)
+			ndspChnSetAdpcmCoefs(chn[c], s->coefs[c]);
+		ndspChnSetPaused(chn[c], true); /* both channels of a stereo sound start together */
+	}
+	vo->sound = soundId;
+	vo->volume = volume;
+	vo->pan = pan;
+	vo->loopsLeft = loops;
+	vo->next = start;
+	vo->consumed = start;
+	vo->eof = false;
+	vo->queued[0] = vo->queued[1] = false;
+	vo->io[0] = vo->io[1] = READ_NONE;
+	vo->used = true;
+	apply_mix(v);
+	fill(v, 0, false);
+	fill(v, 1, false);
+	for (int c = 0; c < vo->nch; c++)
+		ndspChnSetPaused(vo->chn[c], false);
+	return v;
+}
+
+void FlashMediaBackend_stop(int voice)
+{
+	if (voice < 0 || voice >= MAX_VOICES)
+		return;
+	Voice *vo = &voices[voice];
+	reader_forget(vo); /* no read of its file goes on */
+	release_channels(vo);
+	if (vo->file != NULL) {
+		fclose(vo->file);
+		vo->file = NULL;
+	}
+	vo->used = false;
+}
+
+void FlashMediaBackend_setTransform(int voice, Number volume, Number pan)
+{
+	if (voice >= 0 && voice < MAX_VOICES && voices[voice].used) {
+		voices[voice].volume = volume;
+		voices[voice].pan = pan;
+		apply_mix(voice);
+	}
+}
+
+Number FlashMediaBackend_position(int voice)
+{
+	if (voice < 0 || voice >= MAX_VOICES || !voices[voice].used || voices[voice].nch == 0)
+		return 0;
+	/* the buffers the DSP finished are counted first: right after a buffer change the position read
+	   before the frame's poll was one buffer behind (743 ms in a streamed sound: audit OT-06) */
+	FlashMediaBackend_finished(voice);
+	Voice *vo = &voices[voice];
+	if (!vo->used || vo->nch == 0)
+		return 0;
+	LoadedSound *s = &sounds[vo->sound];
+	uint32_t pos = vo->consumed + ndspChnGetSamplePos(vo->chn[0]);
+	return s->samples && s->rate ? (pos % s->samples) * 1000.0 / s->rate : 0;
+}
+
+bool FlashMediaBackend_finished(int voice)
+{
+	if (voice < 0 || voice >= MAX_VOICES || !voices[voice].used)
+		return true;
+	Voice *vo = &voices[voice];
+	/* the slots the DSP is done with get the next part (both channels of a stereo sound end together);
+	   a part the reader thread has read goes to the DSP (in slot order: the earlier part first) */
+	for (int i = 0; i < 2; i++) {
+		if (vo->io[i] == READ_DONE) {
+			vo->io[i] = READ_NONE;
+			queue_slot(vo, i);
+		}
+		bool done = vo->queued[i];
+		for (int c = 0; c < vo->nch && done; c++)
+			done = vo->wbuf[i][c].status == NDSP_WBUF_DONE;
+		if (done) {
+			vo->consumed += vo->wbuf[i][0].nsamples;
+			vo->queued[i] = false;
+			fill(voice, i, true);
+		}
+	}
+	return !vo->queued[0] && !vo->queued[1] && vo->io[0] == READ_NONE && vo->io[1] == READ_NONE;
+}
+
+/* runtime.log (platform/flash/main_3ds.c, every ~10 s): plays, failures, and every playing voice: its
+   file's kind (ADPCM / PCM), channels, whether the DSP is playing it and where (a position that moves
+   between two reports: the DSP decodes it) */
+void Media3ds_report(char *out, size_t size)
+{
+	int n = snprintf(out, size, "sound: %lu plays, %lu failed, %lu files missing; playing:", (unsigned long)Media_playCalls,
+		(unsigned long)Media_playFailed, (unsigned long)Media_loadFailed);
+	for (int v = 0; v < MAX_VOICES && n > 0 && (size_t)n < size; v++) {
+		Voice *vo = &voices[v];
+		if (!vo->used || vo->nch == 0)
+			continue;
+		LoadedSound *s = &sounds[vo->sound];
+		const char *base = strrchr(s->name, '/');
+		n += snprintf(out + n, size - (size_t)n, " %s(%s%s %u Hz %s %lu)", base ? base + 1 : s->name, s->adpcm ? "adpcm" : "pcm",
+			vo->nch == 2 ? " stereo" : "", (unsigned)s->rate, ndspChnIsPlaying(vo->chn[0]) ? "on" : "off",
+			(unsigned long)(vo->consumed + ndspChnGetSamplePos(vo->chn[0])));
+	}
+}

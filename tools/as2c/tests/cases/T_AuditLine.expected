@@ -1,0 +1,17 @@
+01 0 false
+02 1 X 0
+02 1 X 0
+03 7 true false
+08 W 3 true 1
+04 true true false false
+05 KCCK true undefined
+06 OC a 7
+09 AIAIR 1 0,1,9
+10 true 3 undefined
+11 2 2
+12 RangeError 1005
+12 RangeError 1005
+13 A C B
+f6 refused 2006 0
+f6 3 2 4
+14 4,3,2,1

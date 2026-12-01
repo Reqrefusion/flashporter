@@ -1,0 +1,46 @@
+#ifndef TRANSLIT_FLASH_FILTERS_H
+#define TRANSLIT_FLASH_FILTERS_H
+#include "flash.h"
+
+void Matrix_createGradientBox(Matrix *m, Number width, Number height, Number rotation, Number tx, Number ty);
+
+/* the AS3 library's Graphics polygon fill (tools/as2c/lib/flash/display/Graphics.as), in C: flash/raster.c */
+struct As3List;
+void GraphicsRaster_fillPolygon(BitmapData *target, struct As3List *pts, struct As3List *fill, struct As3List *m, struct As3List *ct);
+/* the fill is drawn by the GPU itself when target is recorded (flash/raster.c) */
+bool GraphicsRaster_recordable(BitmapData *target, struct As3List *pts, struct As3List *fill, struct As3List *m, struct As3List *ct);
+
+void BitmapData_perlinNoise(BitmapData *self, Number baseX, Number baseY, uint32_t numOctaves, int32_t randomSeed,
+	bool stitch, bool fractalNoise, uint32_t channelOptions, bool grayScale, const Point *offsets, uint32_t offsetCount);
+
+/* a DisplacementMapFilter's values (FilterNative_displacement passes them on) */
+typedef struct NativeDisplacementMapFilter {
+	BitmapData *mapBitmap;
+	Point mapPoint;
+	uint32_t componentX, componentY;
+	Number scaleX, scaleY;
+	const char *mode;
+	uint32_t color;
+	Number alpha;
+} NativeDisplacementMapFilter;
+#define DisplacementMapFilterMode_COLOR "color"
+void BitmapData_applyDisplacementFilter(BitmapData *self, const BitmapData *source, Rectangle sourceRect,
+	Point destPoint, const NativeDisplacementMapFilter *f);
+void BitmapData_applyColorMatrixFilter(BitmapData *self, const BitmapData *source, Rectangle sourceRect,
+	Point destPoint, const Number matrix[20]);
+/* matrix: 4 rows of 5 (r g b a offset) */
+
+/* for the AS3 library's ColorMatrixFilter / DisplacementMapFilter (tools/as2c/lib_native/flash/filters/
+   FilterNative.as): the same C work as above, the filter's values passed one by one */
+struct As3List;
+void FilterNative_colorMatrix(BitmapData *target, const BitmapData *source, Rectangle sourceRect, Point destPoint,
+	struct As3List *matrix);
+void FilterNative_displacement(BitmapData *target, const BitmapData *source, Rectangle sourceRect, Point destPoint,
+	BitmapData *mapBitmap, Point mapPoint, uint32_t componentX, uint32_t componentY, Number scaleX, Number scaleY,
+	const char *mode, uint32_t color, Number alpha);
+
+/* Platform hook: run fn over rows [0, rows) possibly split across cores
+   (fn(ctx, y0, y1) for disjoint ranges); NULL = single thread. */
+extern void (*FlashParallel_split)(void (*fn)(void *ctx, int32_t y0, int32_t y1), void *ctx, int32_t rows);
+
+#endif

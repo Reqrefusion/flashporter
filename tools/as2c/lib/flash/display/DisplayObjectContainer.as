@@ -1,0 +1,266 @@
+// flash.display.DisplayObjectContainer written in AS3 (tools/as2c/lib). Rules from the Flash Player
+// documentation:
+// * a child added somewhere else is first removed from its old parent; added to its own parent it
+//   moves to the given index;
+// * adding: Event.ADDED (bubbles) from the child, then Event.ADDED_TO_STAGE (does not bubble) to
+//   the child and each of its descendants when the container is on the stage;
+// * removing: Event.REMOVED (bubbles), then REMOVED_FROM_STAGE to the child and its descendants,
+//   both while the child is still in the list;
+// * errors: #2006 index out of bounds (RangeError), #2024 a child of itself, #2150 a child of one
+//   of its children, #2025 not a child of the caller (ArgumentError).
+package flash.display
+{
+	import flash.display.BitmapData;
+	import flash.events.Event;
+	import flash.geom.Point;
+
+	public class DisplayObjectContainer extends InteractiveObject
+	{
+		public var mouseChildren:Boolean = true;
+		public var tabChildren:Boolean = true;
+		private var _children:Array = [];
+
+		public function DisplayObjectContainer()
+		{
+			super();
+		}
+
+		public function get numChildren():int
+		{
+			return _children.length;
+		}
+
+		// The object a mouse event at stage point (x, y) goes to (the platform asks the Stage): the
+		// top-most visible object there, from the last child down; a picture without mouse events of its
+		// own (Bitmap, Shape) gives its container; mouseChildren = false makes the container the target;
+		// a target with mouseEnabled = false passes it to its parent. null: nothing here (the Stage).
+		public function mouseTargetAt(x:Number, y:Number):InteractiveObject
+		{
+			for (var i:int = _children.length - 1; i >= 0; i--) {
+				var c:DisplayObject = _children[i];
+				if (!c.visible)
+					continue;
+				// as it is drawn (renderClipped): a mask object is not drawn, an object shows only inside
+				// its scrollRect and where its mask is (the mask's bounds); the stylus went to what was
+				// cut away and to the masks themselves (audit EKT-07, 2026-11-25)
+				if (c.isMaskObject())
+					continue;
+				// the point the object's own drawing and its children are tested at: with a scrollRect they are
+				// drawn moved by -scrollRect.x, -scrollRect.y (renderClipped), the matrices do not have that,
+				// so the point moves the other way. They were tested where they would be unscrolled: the
+				// stylus hit the wrong child (code scan KS-65)
+				var qx:Number = x, qy:Number = y;
+				if (c.scrollRect != null) {
+					var at:Point = c.globalToLocal(new Point(x, y));
+					if (at.x < 0 || at.y < 0 || at.x >= c.scrollRect.width || at.y >= c.scrollRect.height)
+						continue;
+					var moved:Point = c.localToGlobal(new Point(at.x + c.scrollRect.x, at.y + c.scrollRect.y));
+					qx = moved.x;
+					qy = moved.y;
+				}
+				if (c.mask != null && !c.mask.hitTestPoint(x, y))
+					continue;
+				var hit:InteractiveObject = null;
+				if (c is DisplayObjectContainer) {
+					var inner:InteractiveObject = DisplayObjectContainer(c).mouseTargetAt(qx, qy);
+					if (inner != null)
+						hit = DisplayObjectContainer(c).mouseChildren ? inner : DisplayObjectContainer(c);
+				} else if (c.hitTestPoint(qx, qy)) {
+					hit = c is InteractiveObject ? InteractiveObject(c) : this;
+				}
+				while (hit != null && !hit.mouseEnabled)
+					hit = hit.parent;
+				if (hit != null)
+					return hit;
+			}
+			// the container's own drawing (a Sprite's graphics)
+			return hitTestPoint(x, y) && mouseEnabled ? this : null;
+		}
+
+		// flash.display.DisplayObjectContainer.getObjectsUnderPoint: every object whose picture covers
+		// the stage point, the deepest first under each child, in drawing order
+		public function getObjectsUnderPoint(point:Point):Array
+		{
+			var out:Array = [];
+			for (var i:int = 0; i < _children.length; i++) {
+				var c:DisplayObject = _children[i];
+				if (c.hitTestPoint(point.x, point.y))
+					out.push(c);
+				if (c is DisplayObjectContainer)
+					out = out.concat(DisplayObjectContainer(c).getObjectsUnderPoint(point));
+			}
+			return out;
+		}
+
+		// the document class joins the stage while it is made (DisplayObject.adoptingStage): no events
+		public function adoptDocument(child:DisplayObject):void
+		{
+			_children.push(child);
+			child._parent = this;
+		}
+
+		public function addChild(child:DisplayObject):DisplayObject
+		{
+			var at:int = _children.length;
+			if (child != null && child._parent == this)
+				at--;
+			return addChildAt(child, at);
+		}
+
+		public function addChildAt(child:DisplayObject, index:int):DisplayObject
+		{
+			if (child == null)
+				throw new TypeError("Error #2007: Parameter child must be non-null.", 2007);
+			if (child == this)
+				throw new ArgumentError("Error #2024: An object cannot be added as a child of itself.", 2024);
+			for (var p:DisplayObjectContainer = _parent; p != null; p = p._parent)
+				if (p == child)
+					throw new ArgumentError("Error #2150: An object cannot be added as a child to one of it's children (or children's children, etc.).", 2150);
+			if (child._parent == this) {
+				if (index < 0 || index >= _children.length)
+					throw new RangeError("Error #2006: The supplied index is out of bounds.", 2006);
+				_children.splice(_children.indexOf(child), 1);
+				_children.splice(index, 0, child);
+				return child;
+			}
+			if (index < 0 || index > _children.length)
+				throw new RangeError("Error #2006: The supplied index is out of bounds.", 2006);
+			if (child._parent != null)
+				child._parent.removeChild(child);
+			_children.splice(index, 0, child);
+			child._parent = this;
+			child.dispatchEvent(new Event(Event.ADDED, true));
+			// an ADDED listener may have moved the child: off the stage it gets no ADDED_TO_STAGE, and
+			// moved to another container that one's addChild sent it already (audit EKT-08, 2026-11-25)
+			if (child._parent == this && stage != null)
+				broadcastTree(child, Event.ADDED_TO_STAGE);
+			return child;
+		}
+
+		// the event to o, then to each descendant of o (depth first, in child order)
+		public static function broadcastTree(o:DisplayObject, type:String):void
+		{
+			o.dispatchEvent(new Event(type));
+			var c:DisplayObjectContainer = o as DisplayObjectContainer;
+			if (c == null)
+				return;
+			var now:Array = c._children.slice();
+			for (var i:int = 0; i < now.length; i++)
+				broadcastTree(now[i], type);
+		}
+
+		public function removeChild(child:DisplayObject):DisplayObject
+		{
+			var i:int = child == null ? -1 : _children.indexOf(child);
+			if (i < 0)
+				throw new ArgumentError("Error #2025: The supplied DisplayObject must be a child of the caller.", 2025);
+			return removeChildAt(i);
+		}
+
+		public function removeChildAt(index:int):DisplayObject
+		{
+			if (index < 0 || index >= _children.length)
+				throw new RangeError("Error #2006: The supplied index is out of bounds.", 2006);
+			var child:DisplayObject = _children[index];
+			child.dispatchEvent(new Event(Event.REMOVED, true));
+			if (stage != null)
+				broadcastTree(child, Event.REMOVED_FROM_STAGE);
+			index = _children.indexOf(child); // a listener may have moved it
+			if (index >= 0) {
+				_children.splice(index, 1);
+				child._parent = null;
+			}
+			return child;
+		}
+
+		public function removeChildren(beginIndex:int = 0, endIndex:int = 2147483647):void
+		{
+			if (endIndex == 2147483647)
+				endIndex = _children.length - 1;
+			if (_children.length == 0 && beginIndex == 0)
+				return;
+			if (beginIndex < 0 || endIndex < beginIndex || endIndex >= _children.length)
+				throw new RangeError("Error #2006: The supplied index is out of bounds.", 2006);
+			for (var i:int = endIndex; i >= beginIndex; i--)
+				removeChildAt(i);
+		}
+
+		public function getChildAt(index:int):DisplayObject
+		{
+			if (index < 0 || index >= _children.length)
+				throw new RangeError("Error #2006: The supplied index is out of bounds.", 2006);
+			return _children[index];
+		}
+
+		public function getChildByName(name:String):DisplayObject
+		{
+			for (var i:int = 0; i < _children.length; i++)
+				if ((_children[i] as DisplayObject).name == name)
+					return _children[i];
+			return null;
+		}
+
+		public function getChildIndex(child:DisplayObject):int
+		{
+			var i:int = _children.indexOf(child);
+			if (i < 0)
+				throw new ArgumentError("Error #2025: The supplied DisplayObject must be a child of the caller.", 2025);
+			return i;
+		}
+
+		public function setChildIndex(child:DisplayObject, index:int):void
+		{
+			var i:int = getChildIndex(child);
+			if (index < 0 || index >= _children.length)
+				throw new RangeError("Error #2006: The supplied index is out of bounds.", 2006);
+			_children.splice(i, 1);
+			_children.splice(index, 0, child);
+		}
+
+		public function swapChildrenAt(index1:int, index2:int):void
+		{
+			if (index1 < 0 || index1 >= _children.length || index2 < 0 || index2 >= _children.length)
+				throw new RangeError("Error #2006: The supplied index is out of bounds.", 2006);
+			var t:DisplayObject = _children[index1];
+			_children[index1] = _children[index2];
+			_children[index2] = t;
+		}
+
+		public function swapChildren(child1:DisplayObject, child2:DisplayObject):void
+		{
+			swapChildrenAt(getChildIndex(child1), getChildIndex(child2));
+		}
+
+		public function contains(child:DisplayObject):Boolean
+		{
+			for (var o:DisplayObject = child; o != null; o = o._parent)
+				if (o == this)
+					return true;
+			return false;
+		}
+
+		override public function renderTree(target:BitmapData, m:Array, ct:Array):void
+		{
+			drawContent(target, m, ct);
+			for (var i:int = 0; i < _children.length; i++) {
+				var c:DisplayObject = _children[i];
+				if (!c.visible || c.alpha <= 0 || c.isMaskObject())
+					continue; // an object that is another's mask is not drawn itself (Flash)
+				if (c.scrollRect != null || c.mask != null)
+					c.renderClipped(target, c.matrixIn(m), c.childCT(ct));
+				else
+					c.renderTree(target, c.matrixIn(m), c.childCT(ct));
+			}
+		}
+
+		// the content and every child (DisplayObject: bounds without Arrays)
+		override public function addBounds(a:Number, b:Number, c:Number, d:Number, tx:Number, ty:Number):void
+		{
+			super.addBounds(a, b, c, d, tx, ty);
+			for (var i:int = 0; i < _children.length; i++) {
+				var o:DisplayObject = _children[i];
+				o.addBoundsAsChild(a, b, c, d, tx, ty);
+			}
+		}
+	}
+}

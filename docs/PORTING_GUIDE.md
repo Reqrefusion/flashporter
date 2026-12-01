@@ -1,0 +1,350 @@
+# Porting a Flixel (Flash / ActionScript 3) game to the Nintendo 3DS with FlashPorter
+
+Read this file from top to bottom before you touch anything. Follow the steps in order.
+
+The method is **translation, not rewriting**: the game's untouched ActionScript is translated line by
+line TOGETHER WITH ITS OWN FLIXEL (1.x, 2.35, 2.55 or a changed copy) into C by `tools/as2c`.
+`flash.*` (the Flash Player API) comes from `tools/as2c/lib` (AS3) and `flash/` (C). No game code is
+written by hand: a wrong result is fixed in the translator, the runtime or the Flash layer, for every
+game at once.
+
+---
+
+## 1. The folders
+
+```
+flashporter/           THE TRANSLATOR AND ITS RUNTIME. The only place where engine files are edited.
+  tools/as2c/          the ActionScript -> C translator (README.md there), its tests (tests/)
+  tools/as2c/lib/      flash.* written in AS3 (display list, events, text, sound, filters)
+  tools/as2c/lib_native/  AS3 declarations of C functions that the library calls
+  tools/flixel_src/    the official Flixel 2.55, for games written against it without a copy of their own
+  as3/                 the AS3 language runtime (Array, String, Object, XML, the memory collector)
+  flash/               flash.* in C (BitmapData, Matrix, text, sound) + the GPU display list
+  platform/flash/      the Flash Player's part: stage, input, frames (flash_port.c), PC and 3DS main
+  platform/3ds/        the 3DS player of the display list (gpu.c), sound (media.c)
+  platform/host/       the PC runner's sound, profiler and stack roots
+  tools/               port.py (one game), all_games.py (every game), Azahar helpers
+  docs/                this guide, the plan (AS2C_GENERAL_PLAN.md)
+  audit/               dated audit records and their evidence
+
+<game>-3ds/            ONE GAME, next to flashporter.
+  original/            the original .as files and assets (never edit)
+  original_swf/        the published SWF decompiled again (FFDec): scripts/ is what gets translated
+  port.json            name, title, settings (section 2)
+  tests/               test scripts (play_translated.txt, scenarios/), approved pictures (golden/)
+  translated/          everything the build writes: game/gen (the C), romfs, out (pictures)
+  build/translated/    object files, the PC runner
+  release/<name>-tr.3dsx   the 3DS program
+```
+
+A game folder may also hold a hand port of the game (`game/`, its own engine copy, `release/<name>.3dsx`):
+that belongs to `../flixel-3ds`. FlashPorter never changes it; it only reads its control table and its approved
+pictures when port.json has none of its own (sections 3 and 4).
+
+---
+
+## 2. A new game
+
+1. Make the folder `../<name>-3ds` with the original in `original/` (sources and assets) and, when the
+   published SWF differs from the sources, the SWF decompiled with FFDec into `original_swf/`
+   (mistake 8).
+2. Write `port.json`:
+
+```json
+{
+  "name": "mygame",
+  "title": "My Game",
+  "author": "...",
+  "asset_root": "original/src",
+  "translated": {}
+}
+```
+
+`asset_root` is the folder the `[Embed(source="...")]` paths start from. Settings of
+`"translated"` (all optional):
+
+| key | meaning |
+|---|---|
+| `src` | the ActionScript to translate (default `original_swf/scripts`, else `asset_root`) |
+| `flixel` | the game's own Flixel folder (default: the folder of its `FlxG.as`, else `tools/flixel_src/2.55`) |
+| `document` | `{"class", "width", "height", "color", "frameRate"}` when the sources have no `[SWF(...)]` |
+| `keys` | the controls (section 3) |
+| `focus` | the top-screen window for a stage larger than 400x240 (section 3) |
+| `skip` | regular expressions of source files to leave out |
+| `keep` | classes reached only by a name made at run time (`gen_report.txt` lists such lookups) |
+| `trace` | C function names that log every top-level statement to runtime.log (a slow or hanging line; take it out afterwards) |
+| `like_native` | the scenario pictures must match `tests/golden` (section 4) |
+
+Unless port.json says `"flixel_mode": "translated"`, the program is `<name>-tr.3dsx` with its own SD
+folder `sdmc:/3ds/<name>-tr`, so it can sit beside a hand port of the same game.
+
+3. Run, in the flashporter folder:
+
+```
+python tools/port.py --game ../mygame-3ds doctor     (compilers and tools)
+python tools/port.py --game ../mygame-3ds check      (translate, convert assets, PC build, scripted run)
+```
+
+`gen` writes `translated/game/gen/gen_report.txt`: every `AS2C_TODO` (a place the tool could not
+translate), every class left out and every run-time class lookup. 0 TODOs is the goal.
+
+---
+
+## 3. Controls and screens
+
+The game is a Flash program on a 400x240 top screen (the stage scaled to fit, or a 1:1 window of it).
+The console buttons become Flash key events; the stylus on the lower screen is the mouse.
+
+**No mouse pointer.** A console has no mouse: never make the player steer a pointer with the Circle Pad.
+
+* The lower screen shows the stage again; the stylus points at what it shows (MouseEvent). A game that
+  is played with the mouse (drag, draw, aim, click buttons) is played there.
+* `"keys"` in port.json: a list of `[button, key code, state, label]`. Buttons: A B X Y L R UP DOWN LEFT
+  RIGHT START SELECT (the D-pad and the Circle Pad are the same). The key code is a Flash key code
+  (`flash.ui.Keyboard`), or 65536 for the mouse button at the pointer. `state` (or null): the line only
+  counts while `FlxG.state` is of that class. `label` with 65536: the mouse is put on the middle of the
+  Flixel button with that text while the console button is down ("click to start", menu buttons).
+* Without `"keys"`: the hand port's table (`game/port.c`) when there is one, else the default (D-pad ->
+  arrows, A -> X, B -> C, X -> Z, Y -> SPACE, L -> SHIFT, R -> CONTROL, SELECT -> ESCAPE, START -> ENTER).
+  START always also gives SPACE and ENTER when the table does not use it (a title screen's "press space").
+* `"focus": {"state": "PlayState", "object": "player", "dy": 0}`: a stage larger than 400x240 is shown
+  1:1 (sharp pixels) through a window that keeps `FlxG.state.player` in view while the state is a
+  `PlayState`; `dy` moves the point down. Without it the whole stage is scaled down.
+
+---
+
+## 4. Test on the PC (every time you change something)
+
+```
+python tools/port.py --game ../mygame-3ds check
+```
+
+It translates the game, converts the assets, builds the PC runner, plays the test script and writes
+pictures to `translated/out/`. **Open the pictures and look at them.** "CHECK OK" only means it did
+not crash. `check` also fails on "uncaught error in an event listener" (mistake 20), runs the game under
+collector stress, and runs every scenario.
+
+* The test script is `tests/play_translated.txt`, else `tests/play.txt`, or `--script`. Lines:
+  `<frame> btn A down`, `<frame> btn A up`, `<frame> touch X Y`, `<frame> touch up`; the full list is in
+  `platform/common/script.h`. Make the script start the game and press every important button.
+* Scenarios: `tests/scenarios/<name>.txt`, a test script with `# freeze N` (the frame to check). With an
+  approved picture `tests/golden/<name>_top.png` the top picture is compared with it; a difference fails
+  `check` only with `"like_native": true` (a hand port may frame its screen differently).
+* Crash or strange behaviour: `python tools/port.py --game ../mygame-3ds debug` (address sanitizer: the
+  file and line of the bad memory access; read the first stack lines in `translated/game/gen`).
+* The PC runner itself: `build/translated/<name>_host.exe --assets translated/romfs --out <folder>
+  --frames N` with `--cpu 1` (the CPU drawing instead of the GPU path), `--tree N` (the display list at
+  frame N), `--profile 1`, `--gc-stress N`.
+
+---
+
+## 5. Build for the 3DS and test in the emulator
+
+```
+python tools/port.py --game ../mygame-3ds build
+python tools/port.py --game ../mygame-3ds deploy
+python tools/port.py --game ../mygame-3ds azahar
+```
+
+The emulator picture goes to `translated/out/azahar.png`, the log to
+`%APPDATA%/Azahar/sdmc/3ds/<name>-tr/runtime.log`. `azahar` uses the same test script as `check`
+(or `--script`); `--freeze N` stops at that frame, `--stall S` stops a hang. It sets aside the game's
+`*.sol*` save files and restores them afterwards; with `--keep-saves` the run uses them.
+
+For gameplay speed, measure normal play or set `realtime 1` in a test script: a standard test advances
+one Flash frame per screen frame with a fixed game clock (reproducible pictures, not speed). Compare
+`flash fps` with the stage's frame rate, read `screen fps` separately, and look at the frame peaks even
+when the average is near the target. Record start-up and in-game windows separately.
+A large `gpu play` / `render`: the line `gpu play ms/screen frame` shows how much of `render` is the CPU
+waiting for the GPU (queue restarts); the rest is the CPU writing the draws. `gpu_prof 1` in the test script
+adds a line `gpu play CPU` with that CPU time by eye (left, right with 3D) and kind (`strips`: images with
+a DisplacementMapFilter's strips, `surface`: draws into GPU surfaces, `upload`, `switch`: render target
+changes); it costs about 1 ms a frame itself. `slider V` runs the same script with the 3D slider at V.
+[Timing fields and limits](../audit/PERFORMANCE_FINDINGS.md#2-log-alanlarını-doğru-okumak)
+
+| the log says | meaning | fix |
+|---|---|---|
+| `game` is large | the game's own logic is slow | profile it (mistake 15), look for a loop that runs too often |
+| `gpu` is large, `cmds` in the thousands | too many separate draws | in the Flash layer: merge draws, keep static pictures |
+| `surfaces: missing` or `not made` is not 0 | video memory is full | read the `linear N KB free` line (mistake 16) |
+| `upload` is more than 0 KB every frame | a picture is changed on the CPU every frame | find who writes it; the GPU path should record it |
+| no `fps` lines at all | the program hangs or crashed | compare with `port.py debug` on the PC |
+| `startup (ms):` has a large step | that start-up step is slow (mistake 6) | e.g. `game`: the game loads too much in `create` |
+| `OUT OF MEMORY` | the heap (~100 MB) is full or too broken up | read the `memory:` lines before it and `census.txt` (section 7) |
+| `sound: ... failed` grows, or a sound is `off` | no free voice / NDSP channel (a stereo sound takes two of 24), or a missing file | the `sound:` line names what plays |
+| `linear N KB free` is low (under ~1 MB) | GPU memory (textures, surfaces) is nearly full | the same line lists the largest textures (mistake 16) |
+
+Never close an Azahar window that you did not start.
+
+```
+python tools/all_games.py check build deploy
+```
+
+does the same for every game next to flashporter (a folder with port.json and a Flixel game's ActionScript).
+Run it after every change here: every game must pass.
+
+---
+
+## 6. Record how far you got
+
+`port.json` -> `status.level`, one of (in this order): `translated`, `host_built`,
+`host_pictures_checked`, `3ds_built`, `emulator_booted`, `emulator_played`, `hardware_checked`. Only
+write a level you really reached. Put what is not verified into `status.notes`.
+
+---
+
+## 7. When the output is wrong
+
+* Never edit `translated/` (the generated C): fix the translator (`tools/as2c`), the runtime (`as3/`),
+  the Flash layer (`flash/`, `tools/as2c/lib`, `lib_native`) or the platform (`platform/`), and run it
+  again. Never a rule for one game.
+* A translator bug gets a new small test in `tools/as2c/tests/cases` FIRST (it fails before the fix);
+  then `python tools/as2c/tests/run_tests.py` (all must pass) and `tools/all_games.py check build deploy`.
+* A deviation from Flash needs an `ADAPTATION:` comment with the reason.
+* Run the same tests in Azahar, not only on the PC (`run_tests.py --3ds`): the PC has gigabytes of
+  memory, the 3DS about 100 MB.
+* `tools/azahar_shot.ps1` accepts `-Unthrottled`, `-DoneText "..."` (stop when the log has that line)
+  and `-StallSeconds N` (stop when the log stops growing), for reproducible frame and trace tests.
+* Memory: translated code runs on the collector (as3/as3gc.c), INCREMENTAL (the marking is spread over
+  frames). Any C code that stores a pointer into a collector block goes through the write barrier
+  (`AS3_WB`, `as3_wb_ptr`, `as3_wb_any`, LIST_PUT); `tools/all_games.py` with `AS3_GC_VERIFY=1
+  AS3_GC_STRESS=10` checks the barrier in every game. A pointer to an `as3_alloc` block is kept only in
+  another such block, a global or a local variable (never in `malloc` memory); a reference that must
+  not keep a block alive is stored with `AS3_HIDE`. To find what keeps memory alive:
+  `as3_gc_why_alive(&SomeClass_class, NULL)`; bytes per source line: `PORT_CFLAGS=-DAS3_ALLOC_STATS`
+  (`as3_alloc_report`). A crash or hang inside `malloc` on the console only (memory corruption): build
+  with `PORT_CFLAGS="-DAS3_GC_CHECK -DAS3_ALLOC_STATS"` and read the `GC ERROR` lines in `runtime.log`
+  (tools/as2c/README.md, "How to find memory corruption on the console").
+* Assets are converted at build time (tools/port.py): pictures of up to 256 colours as palette files
+  (loaded packed), every picture deflated (as3/bytes.c inflates it), sounds as DSP-ADPCM `.dsp` files at
+  the DSP's own 32728 Hz, stereo kept (tools/dspadpcm; the console's DSP decodes them).
+
+### 7.1 Replacing a generated function for one game (port/ overrides)
+
+When a game needs a change that is not Flash behaviour and not a bug of the tools (3DS controls, the
+lower screen, a menu that has no sense without a mouse, a performance shortcut for one game), it may
+replace whole functions of its generated C, in its own folder. The fix belongs to the tools whenever it
+would be right for every game: an override is the exception, and small.
+
+    <game>/port/common/MenuState.c   in the 3DS build and the PC build
+    <game>/port/3ds/MenuState.c      in the 3DS build only
+    <game>/port/pc/MenuState.c       in the PC build only (port.py host / run / debug)
+
+The file is matched to `translated/game/gen/MenuState.c` by name. Each function it defines replaces the
+generated function of that name; every other function comes from the generated file. A function in
+both port/common and port/3ds is taken from port/3ds. The file may also have `#include` lines and new
+`static` helpers (functions, prototypes, variables); it is compiled inside the generated file, so it
+sees that file's own static functions and closures. Write includes as `#include "game/game.h"` or with
+a path next to the override file.
+
+    /* as2c-base: 9e036209acb0 */
+    void PlayState_create(PlayState *self)
+    {
+        AS3_SELF(self);
+        FlxGroup_add((FlxGroup *)self, (FlxBasic *)FlxText_new(0, 0, 100, "Hello, 3DS!", true));
+    }
+
+The signature must be the generated one, exactly. `as2c-base` is the hash of the generated function the
+override was written against: when as2c writes that function differently later (a fix of the
+translator, a changed game), the build stops and names it. Look at the new generated function, carry its
+change into the override, then `python tools/port.py --game ../<game> override-accept` (it writes the
+current hashes; also the first time). A file without a generated file of its name, a function that is
+not in it (and not static), a different signature, a function twice, an old hash, anything other than
+functions / includes / static helpers: an error, also for a platform that is not being built.
+
+`check` and the translator tests build the plain generated C (the overrides are only checked there);
+the merged files are written to `build/translated/port/<platform>/` with `#line` directives, so compiler
+errors name the override's own lines. `translated/` and the AS3 sources stay as they are.
+
+---
+
+## 8. Mistakes that already happened (do not repeat them)
+
+1. **Tiny numbers.** The 3DS CPU turns numbers smaller than 2.3e-308 into 0 (`Number.MIN_VALUE` is such
+   a number). A fade never started because of it. Works on the PC, fails on the 3DS.
+2. **Drawing with the CPU is far too slow on the 3DS.** Everything goes through the GPU display list
+   (`flash/gpu.h`): a camera picture is recorded, not drawn pixel by pixel. A Flash layer change that
+   reads a recorded picture back to the CPU costs a full copy.
+3. **Shell scripts eat backslashes.** When you generate C code from a shell command, `\n` inside a C
+   string can turn into a real line break. Write files with an editor/tool that does not interpret the
+   text. A hook (`.claude/hooks/no_heredoc_backslash.py`) refuses such commands.
+4. **Render targets.** In `platform/3ds/gpu.c`, textures the GPU draws into are created before
+   `C3D_FrameBegin`, and the target is switched as rarely as possible. Switching it for every command
+   hangs the console.
+5. **Fast on the PC is not fast on the console.** The 3DS CPU is about 50 times slower. A loop that
+   looks harmless (a string helper that measures the whole text each call) took 59 s at Anodyne's
+   start-up and 0.1 s on the PC. Always read `runtime.log` after the first Azahar run.
+6. **Start-up time on the console.** `runtime.log` has a `startup (ms):` line. Azahar reads the SD card
+   much faster than a real 3DS, so compare with a log from the console (2026-11-14, real New 3DS:
+   0.3-0.7 s from `main()` to the first picture; the rest of the wait is the Homebrew Launcher).
+7. **Azahar does not crash where the console does.** A NULL pointer or a write past an array only gives
+   a line "unmapped Read32/Write32 @ address at PC x" in Azahar's own log; the game goes on. On the
+   real 3DS Luma3DS stops with a crash screen. Read Azahar's log before saying a game works. A Luma3DS
+   `crash_dump_*.dmp` from a real console: the faulting address is the `far` register, the code around
+   `pc` is in the dump (mistake 13 shows how it was read).
+8. **The published game can differ from its source.** Kingdom's shipped SWF has `t > HURT_COOLDOWN`
+   where the source says `t <` (farmers never finished walls). Translate the decompiled SWF
+   (`original_swf/scripts`, the default) when it exists.
+9. **Video memory is NOT empty on the real console.** Azahar starts with zeros. The Homebrew Launcher's
+   "Loading..." list showed through the lower screen on the console: a depth buffer still held the
+   launcher's values and threw our pixels away. Now the screens have no depth buffer, depth test off,
+   and every screen starts black (platform/3ds/screen3ds.h). Azahar CANNOT show this kind of bug: it
+   needs a check on a real 3DS. A surface falls back to linear memory when VRAM is full (runtime.log
+   says so).
+10. **A test that only checks crashes misses missing pictures.** The tiles of tilemapdemo and
+    replaydemo were gone and a scan said "passed" (its log even said `not made 21300`). Compare
+    pictures: the 3DS top screen with the PC's at the same frame (`tools/compare_pictures.py azahar`),
+    and with approved ones (`tests/golden`).
+11. **Test tools can be wrong too.** `azahar_shot.ps1 -DoneText` read the PREVIOUS run's runtime.log
+    and stopped the next run at once: every second run looked like a hang. When a failure alternates
+    exactly between runs, suspect what one run leaves for the next.
+12. **The PC build is not proof of correctness, only of sameness.** tilemapdemo's map was drawn 1 px up
+    and left on the PC AND the 3DS (`copyPixels` floored the destination point; Flash cuts it toward
+    zero, and Flixel's +-0.0000001 nudge relies on that), so "3DS = PC" and the approved pictures both
+    said "fine". It was found only against an independent reference (Flixel's autoTile written again in
+    Python). Test T_Pixels now checks the rule. When a player says "this looks wrong", build such a
+    reference instead of trusting PC = 3DS.
+13. **A test program that crashes only on the real 3DS: check its files first.** The as2c tests crashed
+    on a real console in T_Path (Luma crash dump: `pc` in `T_Path_show`, `far` 4, `r0` 0); in Azahar all
+    passed. The test pictures were only on the emulator's SD card, so the tile map had no tiles,
+    `findPath` returned null and `show(null)` read address 4. Now the test .3dsx carries its files in
+    romfs. How the dump was read: header 0x28 bytes, then 23 registers (r0-r12, sp, lr, pc, cpsr, dfsr,
+    ifsr, far, ...), then the code that ENDS at `pc`; the code bytes were found in the newest .elf.
+14. **The MSVC build does not see a missing prototype.** `gpu.c` called
+    `BitmapData_applyColorMatrixFilter` without including `filters.h`: the PC built, gcc for the 3DS
+    stopped. `run_tests.py` also compiles every engine and generated file with devkitARM ("3ds compile").
+15. **A profiler that stops the console changes the game's clock.** `tools/azahar_profile.py` stops
+    Azahar ~100 times a second; the game counts that time, so the frames inside the sampling window look
+    5-10 times slower in runtime.log. Use the profile for SHARES of the time only.
+16. **GPU memory runs out separately from the heap.** A game has a 16 MB linear heap (GPU-visible:
+    textures, sounds up to 512 KB, stream buffers; platform/flash/main_3ds.c) beside the ~100 MB heap,
+    and 6 MB of VRAM for render targets. Snailiad had 100 KB of it left although the heap was fine: a
+    hidden 800x480 picture kept in a static held a 2 MB texture. Textures not drawn for 300 frames are
+    freed (platform/3ds/gpu.c sweep_idle), and a large picture is cut into power-of-two pages.
+17. **Colour matrices on the 3DS GPU: DOT3 adds up r, g, b only.** Kingdom's night colour (a colour
+    matrix on the camera picture) is a command, `GPUCMD_MATRIX`, at its place in the list; the PC plays
+    it with the CPU filter, the 3DS with one DOT3 pass per colour channel (platform/3ds/gpu.c
+    `color_matrix`). The matrix's offset put into the alpha of `GPU_DOT3_RGBA` was lost (that function
+    sums r, g, b only): the night was brighter than the day.
+18. **Do not try to reproduce a player's bug by playing again: replay their recording.** A translated
+    game run without a test script records every frame's clock, buttons, stylus and random seed into
+    `sdmc:/3ds/<game>/play_record.txt` and keeps the save files it started with as `*.sol.start`.
+    Renamed to `autotest.txt` (with the `.sol` files put back) it plays the very same game in Azahar; on
+    the PC with `--script`. Snailiad's death loop and its out-of-memory at frame ~1800 were both found
+    this way in minutes. Back up the player's own save before a replay and put it back afterwards.
+19. **A save that is written is not yet a save that loads.** Snailiad's build wrote its save for days,
+    but the save held a ByteArray that the runtime stored as an empty object: the title never offered
+    LOAD GAME. Test the whole way: save, quit, start again, load. (`SharedObject.flush()` writes
+    synchronously, NativeFile.writeData: on a real 3DS that can take up to a second.)
+20. **"Buttons do nothing" can be an error in a listener, every frame.** In Fear Less! no button of the
+    results screen worked: an uncaught TypeError stopped the frame's listener before the buttons ran,
+    every frame; Flash Player goes on, so the only sign was one stderr line. The cause was in the
+    translator (a method taken as a value was bound to the class's own function, not the override;
+    T_MethodValue). `port.py check` now fails on "uncaught error in an event listener"; find the place
+    with `AS3_TRACE_THROWS=2` and `port.py debug` (`--opt`: the optimized code).
+21. **The address sanitizer build is not the game's memory system.** Under ASan the collector has no
+    small-block pool and no lazy sweep. SplitScreen, Kingdom and Anodyne crashed in the normal PC build
+    and ran clean under ASan: a dead BitmapData waited in its unswept pool chunk while the pixels it
+    pointed to were already freed. C code that keeps its own list of collector objects asks
+    `as3_gc_doomed(p)` before touching what `p` points to. run_tests.py has a `pool` line (a build
+    without ASan) for such bugs.

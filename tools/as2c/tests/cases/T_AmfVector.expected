@@ -1,0 +1,18 @@
+00 01 02 03
+0401 04ffffffff 04822c 04bfffffff 0541b0000000000000
+053ff8000000000000 06056869 0601
+09070104010603610600
+0a0b010361040101
+true true 2 x 2.25
+true loop
+true 1 t
+false 9
+true 1 7
+3 -0.5 0
+RangeError 1125 RangeError 1125
+4 4 false
+true RangeError 1126 RangeError 1126 RangeError 1126 RangeError 1125
+8 2
+3 3
+RangeError 1125
+undefined 1

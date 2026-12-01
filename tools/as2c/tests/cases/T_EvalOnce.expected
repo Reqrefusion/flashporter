@@ -1,0 +1,4 @@
+applyFilter TSRPF
+copyPixels masked TSRPMAG
+copyPixels TSRPG
+copyPixels mask only TSRPM

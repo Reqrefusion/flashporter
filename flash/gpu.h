@@ -1,0 +1,184 @@
+/* GPU display list for the camera buffer (3DS speed path).
+ *
+ * When Gpu_recording is on, writes into Gpu_screen (FlxG.camera.buffer) are
+ * not rasterised on the CPU: copyPixels / draw / fillRect become commands that
+ * the platform plays back on the GPU (platform/3ds/gpu.c, built on the
+ * previous native prototype's Citro2D path). Sprites keep their CPU
+ * BitmapData; the GPU backend uploads one texture per BitmapData and only
+ * re-uploads it when its `gen` changed.
+ *
+ * ADAPTATION (speed over pixel identity, by request): blends are done by the
+ * GPU (normal / multiply / screen are exact equations, rounding differs);
+ * Water's reflection is a flipped copy of the scene without the displacement
+ * ripple; the final Weather ColorMatrix is the prototype's TEV approximation;
+ * colour-transform offsets on the camera buffer are ignored.
+ */
+#ifndef TRANSLIT_GPU_H
+#define TRANSLIT_GPU_H
+#include "flash.h"
+
+/* MOSAIC: everything drawn so far into the camera picture becomes squares of `color` x `color`
+   pixels, each showing its top-left pixel (Gpu_mosaic) */
+/* MATRIX: a colour matrix (ColorMatrixFilter, colorTransform) over everything drawn so far into
+   a camera picture, rectangle fx fy fw fh; the matrix is list->matrices[color] (Gpu_colorMatrix) */
+enum { GPUCMD_FILL, GPUCMD_IMAGE, GPUCMD_REFLECT, GPUCMD_MOSAIC, GPUCMD_MATRIX };
+/* OVERLAY on the GPU is 2 * source * destination: exact where the picture below is darker than
+   half (Flash's overlay multiplies there), too bright above half and too dark when the source is
+   translucent. The PC runner uses Flash's exact formula. */
+/* The 3DS (platform/3ds/gpu.c) does LIGHTEN, DARKEN, SUBTRACT, INVERT, ALPHA, ERASE and REPLACE
+   exactly with its blend unit; HARDLIGHT is drawn as OVERLAY there and DIFFERENCE as max(d - s, s - d)
+   cannot be made from one fixed-function pass (d - s is drawn): both need the picture below in a
+   shader. The PC reference player uses Flash's formulas for all of them.
+   REPLACE: copyPixels without mergeAlpha (the source's pixels, alpha included, replace the target's). */
+enum { GPUBLEND_NORMAL, GPUBLEND_MULTIPLY, GPUBLEND_SCREEN, GPUBLEND_ADD, GPUBLEND_OVERLAY, GPUBLEND_HARDLIGHT,
+	GPUBLEND_LIGHTEN, GPUBLEND_DARKEN, GPUBLEND_DIFFERENCE, GPUBLEND_SUBTRACT, GPUBLEND_INVERT, GPUBLEND_ALPHA,
+	GPUBLEND_ERASE, GPUBLEND_REPLACE };
+/* the BitmapData.draw name of a GPUBLEND_ (REPLACE: "normal"; the players copy it instead) */
+const char *Gpu_blendName(int mode);
+int Gpu_blendOf(const char *blend); /* "multiply" -> GPUBLEND_MULTIPLY ...; unknown names are NORMAL */
+
+typedef struct GpuCmd {
+	uint8_t op, blend;
+	uint8_t cont;          /* REFLECT strip: reuse the scene copy of the previous strip */
+	uint8_t smooth;        /* IMAGE: bilinear filtering (BitmapData.draw smoothing=true) */
+	uint8_t deferred;      /* IMAGE: tint includes src's pending colour transform (flash.h ctPending) */
+	BitmapData *view;      /* the camera buffer this command draws into (gpuView); NULL = Gpu_screen */
+	int16_t dx;
+	BitmapData *target;    /* NULL = screen, else a gpuSurface bitmap */            /* right-eye shift (Stereo_dx when recorded) */
+	BitmapData *src;       /* IMAGE source; REFLECT: NULL = scene so far */
+	float sx, sy, sw, sh;  /* source rectangle in source pixels */
+	float a, b, c, d, tx, ty; /* source pixel -> screen */
+	float tint[4];         /* r, g, b, a multipliers */
+	uint32_t color;        /* FILL: ARGB */
+	float fx, fy, fw, fh;  /* FILL rectangle */
+	/* IMAGE drawn as strips (segN > 0): list->segs[seg0 .. seg0 + segN) are pieces of src, each drawn with this
+	   command's matrix, tint and blend but its own source rectangle, translation and stereo shift; sx..sh is
+	   their bounds. A DisplacementMapFilter on a GPU surface (flash/gpu.c ripple_strips): one command, one
+	   texture and one blend for ~1300 strips instead of a command each (Kingdom's water, 2026-11-27) */
+	int32_t seg0, segN;
+} GpuCmd;
+typedef struct GpuSeg {
+	float sx, sy, sw, sh;  /* the piece of src */
+	float a, b;            /* its source x axis (the command's a, b): a piece stretched to its place on the target */
+	float tx, ty;          /* the translation of this piece (the command's tx, ty) */
+	int16_t dx;            /* the right eye's shift of this piece (the command's dx) */
+} GpuSeg;
+
+typedef struct GpuList {
+	GpuCmd *cmds;
+	int count, cap;
+	/* index of the first command after the camera-buffer ColorMatrix filter
+	   (PlayState.draw's weather.ambientTransform.applyFilter), -1 if none. The
+	   original filters the buffer there, so what is drawn after it (camera
+	   flash/fade in FlxGame.draw -> FlxCamera.drawFX) must not be filtered. */
+	int filterAt;
+	/* GPUCMD_MATRIX: the 4x5 matrices of this frame (Flash's ColorMatrixFilter order, offsets 0..255) */
+#define GPU_MATRICES 8
+	Number matrices[GPU_MATRICES][20];
+	int matrixCount;
+	/* the strips of IMAGE commands with segN > 0 (malloc'd; no collector pointers) */
+	GpuSeg *segs;
+	int segCount, segCap;
+} GpuList;
+/* command c's strip k as a plain command (players): its piece, translation and stereo shift */
+static inline GpuCmd Gpu_segCmd(const GpuList *list, const GpuCmd *c, int k)
+{
+	GpuCmd s = *c;
+	const GpuSeg *g = &list->segs[c->seg0 + k];
+	s.sx = g->sx, s.sy = g->sy, s.sw = g->sw, s.sh = g->sh, s.a = g->a, s.b = g->b, s.tx = g->tx, s.ty = g->ty, s.dx = g->dx;
+	s.seg0 = s.segN = 0;
+	return s;
+}
+
+extern bool Gpu_recording;
+extern uint32_t Gpu_frameNo; /* Gpu_beginFrame counts the recorded frames */
+/* the platform could not make a GPU surface or put a texture in video memory: collect at the next safe
+   point, the dead bitmaps give theirs back (their finalizers). FlxTeroids made a new 640x480 camera
+   surface at each restart; the old ones were dead but not collected, video memory filled up and the new
+   one stayed on the CPU: 60 -> 21 fps after a few minutes (2026-11-21) */
+extern bool Gpu_wantCollect;
+/* A translated Flash program (platform/flash/flash_port.c): Gpu_screen is the stage picture. A bitmap
+   that is drawn onto it (BitmapData.draw: a Bitmap of the display list) and has new pixels every time
+   becomes a GPU surface by itself: a game's canvas (Flixel's camera buffer, any version) is then
+   composed on the GPU instead of pixel by pixel. Its CPU pixels go into the new surface first
+   (gpuSeed). A draw from a surface into a CPU bitmap makes that bitmap a surface too. */
+extern bool Gpu_autoSurfaces;
+/* a line for the platform's log ("a bitmap is composed on the GPU from now on"); NULL = quiet */
+extern void (*Gpu_noteHook)(const char *line);
+/* true = every FlxCamera buffer is a GPU view (FlxCamera's constructor marks its buffer) */
+extern bool Gpu_cameraViews;
+/* true while a tile map is recorded: its tiles are neighbours on the screen but not in the tile
+   sheet, so the stereo edge extension (which reads the pixels beside the source rectangle) is off */
+extern bool Gpu_noExtend;
+extern BitmapData *Gpu_screen;
+extern GpuList Gpu_list;
+
+void Gpu_beginFrame(BitmapData *screen);
+/* platform: frees the texture of a bitmap being disposed */
+extern void (*Gpu_releaseTexture)(BitmapData *self);
+/* platform: is there room for one more automatic GPU surface of w x h pixels (a slot and the video
+   memory for it)? NULL = always (the PC) */
+extern bool (*Gpu_surfaceRoom)(int w, int h);
+void BitmapData_flushDisposed(void);
+/* hooks used by flash.c / filters.c; return true when the call was recorded
+   (or must be skipped) instead of rasterised */
+bool Gpu_fillRect(BitmapData *self, Rectangle rect, uint32_t color);
+/* a translucent rectangle blended over the picture (not a Flash call: used by the console's
+   lower-screen helpers). Returns false when `self` is not being recorded. */
+bool Gpu_fillBlend(BitmapData *self, Rectangle rect, uint32_t color);
+/* a linear gradient over the rectangle x, y, w, h whose colour changes along one axis only: colors[] holds the
+   colour of each row (vertical, h of them) or each column (w of them), blended normally over the target
+   (flash/raster.c: Kingdom's Sky and Haze redraw a 288x160 gradient while the weather changes). False = the
+   target is not recorded. */
+bool Gpu_gradientStrip(BitmapData *self, int32_t x, int32_t y, int32_t w, int32_t h, const uint32_t *colors, bool vertical);
+bool Gpu_gradientStripRoom(void); /* one more strip fits in this frame */
+/* drawing into bd is recorded now (the stage picture, a camera view, a GPU surface) */
+bool Gpu_records(const BitmapData *bd);
+/* not a Flash call: the "downsample" screen effect that games write with getPixel32/setPixel32
+   loops over the camera buffer (too slow on the console, and the buffer is not in memory there).
+   False = the bitmap is not recorded: use Gpu_mosaicPixels. */
+bool Gpu_mosaic(BitmapData *self, int stride);
+void Gpu_mosaicPixels(BitmapData *self, int stride);
+bool Gpu_copyPixels(BitmapData *self, const BitmapData *source, Rectangle r, Point p, bool mergeAlpha);
+/* bd's pending colour transform is being applied to its pixels: the commands of this frame that carry it
+   as a tint lose it (the played texture will have it) */
+void Gpu_settleTint(BitmapData *bd);
+uint32_t Gpu_frameNumber(void); /* the recorded frame (counts up in Gpu_beginFrame) */
+bool Gpu_draw(BitmapData *self, const BitmapData *source, const Matrix *m, const ColorTransform *ct, const char *blend,
+	const Rectangle *clipRect, bool smoothing);
+bool Gpu_screenFilter(BitmapData *self);
+/* A colour matrix over a camera picture (a GPU view): recorded as GPUCMD_MATRIX where it is
+   applied, so what is drawn after it (a camera flash or fade) stays unfiltered. Kingdom's night
+   colour (weather.ambientTransform.applyFilter(FlxG.camera.buffer)). False = not recorded. */
+bool Gpu_colorMatrix(BitmapData *self, Rectangle rect, const Number matrix[20]);
+bool Gpu_skipDisplacement(const BitmapData *self, const BitmapData *map, Point mapPoint, uint32_t componentX,
+	uint32_t componentY, Number scaleX, Number scaleY);
+/* diagnosis and tests: ripple strips computed so far (not taken from the strip cache) */
+extern uint32_t Gpu_stripsMade;
+/* FlxSprite adapter: draw frame (sx,sy,w,h) of a sprite sheet with the frame
+   matrix m (frame pixel -> screen); ct multipliers become the GPU tint */
+bool Gpu_drawSprite(BitmapData *screen, BitmapData *sheet, BitmapData *frame, Number sx, Number sy, Number w, Number h,
+	const Matrix *m, const ColorTransform *ct, const char *blend, bool smoothing);
+
+/* reference player on the CPU (host checks of the recorded list) */
+void Gpu_playSoftware(const GpuList *list, BitmapData *dst, bool rightEye);
+/* same for one camera: plays the commands recorded for the camera buffer `view` into dst.
+   surfaces = true also plays the commands that draw into GPU surfaces (into the surface bitmaps'
+   own pixels, which stay from frame to frame like the GPU's render targets): pass it for the
+   first camera only. */
+void Gpu_playSoftwareView(const GpuList *list, BitmapData *dst, const BitmapData *view, bool rightEye, bool surfaces);
+/* same, applying filter(dst) at the recorded filter point (commands before it
+   first, the camera FX after it on the filtered image) */
+/* stereo: the Water sprite's surface bitmap (set by the platform each frame); the recorder gives it a
+   depth slope (rows shift further in the right eye towards the front). NULL = no water effect. */
+/* GPU water ripple: the DisplacementMapFilter is applied per strip of this many pixels (the map is read at the
+   strip's middle column; perlinNoise fills every SEG/2-th column). Smaller = closer to the exact per-pixel
+   filter (the original) but more draw commands. Must divide 16 and be >= 4 (the lower screen's deep water
+   reads map columns x + 8). */
+extern int Gpu_waterSlope; /* 3D water: extra right-eye shift (px) reached at the screen bottom: 0 mirror, 2 soft, 4 tilt */
+extern int Gpu_waterSeg; /* 4, 8 or 16; 8 on the host and New 3DS, 16 on Old 3DS (cost: ~700 more commands at 8) */
+extern const BitmapData *Gpu_stereoWater;
+/* right-eye shift of the water at a screen row (0 if the water was not recorded yet this frame) */
+int Gpu_stereoWaterDxAt(Number screenY);
+void Gpu_playSoftwareFiltered(const GpuList *list, BitmapData *dst, bool rightEye, void (*filter)(BitmapData *dst));
+#endif

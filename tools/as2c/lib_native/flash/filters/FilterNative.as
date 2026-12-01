@@ -1,0 +1,16 @@
+// Declarations only (tools/as2c/lib_native): the C work of the library's ColorMatrixFilter and
+// DisplacementMapFilter (flash/filters.c FilterNative_*).
+package flash.filters
+{
+	import flash.display.BitmapData;
+	import flash.geom.Point;
+	import flash.geom.Rectangle;
+
+	public class FilterNative
+	{
+		public static function colorMatrix(target:BitmapData, source:BitmapData, sourceRect:Rectangle, destPoint:Point, matrix:Array):void {}
+		public static function displacement(target:BitmapData, source:BitmapData, sourceRect:Rectangle, destPoint:Point,
+			mapBitmap:BitmapData, mapPoint:Point, componentX:uint, componentY:uint, scaleX:Number, scaleY:Number,
+			mode:String, color:uint, alpha:Number):void {}
+	}
+}

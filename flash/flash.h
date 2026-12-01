@@ -1,0 +1,398 @@
+/* Software implementation of the flash.* API surface used by Flixel and
+ * Kingdom: Point, Rectangle, Matrix, ColorTransform and BitmapData.
+ *
+ * Pixels are stored as unpremultiplied 0xAARRGGBB, the format AS3 code sees
+ * through getPixel32/setPixel32. Blending follows the documented Flash
+ * formulas with 8-bit channels; Flash's exact internal rounding (it stores
+ * premultiplied pixels) is not reproduced bit for bit. Every such place is
+ * marked "ADAPTATION" so it can be checked against a Flash reference later.
+ */
+#ifndef TRANSLIT_FLASH_H
+#define TRANSLIT_FLASH_H
+#include "../as3/as3.h"
+
+/* ---- flash.geom ------------------------------------------------------- */
+
+typedef struct Point {
+	Number x, y;
+} Point;
+
+typedef struct Rectangle {
+	Number x, y, width, height;
+} Rectangle;
+
+/* A class extending Point / Rectangle (as2c; Flex's mx.geom.RoundedRectangle): an object (its class
+   first) whose x, y (, width, height) are also one Point / Rectangle value, point_ / rect_, for the
+   C functions that take one */
+#define POINT_FIELDS AS3_OBJECT_FIELDS union { Point point_; struct { Number x, y; }; };
+#define RECTANGLE_FIELDS AS3_OBJECT_FIELDS union { Rectangle rect_; struct { Number x, y, width, height; }; };
+
+typedef struct Matrix {
+	Number a, b, c, d, tx, ty;
+} Matrix;
+
+typedef struct ColorTransform {
+	Number redMultiplier, greenMultiplier, blueMultiplier, alphaMultiplier;
+	Number redOffset, greenOffset, blueOffset, alphaOffset;
+} ColorTransform;
+
+/* toString of the value structs (Flash's text; null for a null one). As a String or a Number they have no
+   class header to read (code scan KS-03, T_ScanStruct) */
+const char *Point_toString(const Point *p);
+const char *Rectangle_toString(const Rectangle *r);
+const char *Matrix_toString(const Matrix *m);
+const char *ColorTransform_toString(const ColorTransform *c);
+
+/* flash.utils.getTimer(): milliseconds since the program started */
+uint32_t getTimer(void);
+
+static inline Point Point_new(Number x, Number y) { return (Point){x, y}; }
+static inline Rectangle Rectangle_new(Number x, Number y, Number w, Number h) { return (Rectangle){x, y, w, h}; }
+/* the constructors a class extending Point / Rectangle calls (super(x, y, ...)): self is that object
+   (POINT_FIELDS / RECTANGLE_FIELDS: its class first), not a plain Point / Rectangle value */
+typedef struct PointObject { POINT_FIELDS } PointObject;
+typedef struct RectangleObject { RECTANGLE_FIELDS } RectangleObject;
+static inline void Point_ctor(Point *self, Number x, Number y)
+{
+	PointObject *o = (PointObject *)(void *)self;
+	o->x = x, o->y = y;
+}
+static inline void Rectangle_ctor(Rectangle *self, Number x, Number y, Number w, Number h)
+{
+	RectangleObject *o = (RectangleObject *)(void *)self;
+	o->x = x, o->y = y, o->width = w, o->height = h;
+}
+/* `new Point(x, y)` / `new Rectangle(...)` kept as an object reference (code translated by as2c) */
+Point *Point_alloc(Number x, Number y);
+/* flash.display.Bitmap: only the holder of a BitmapData (what `new EmbeddedImage()` gives) */
+struct BitmapData;
+extern const As3Class NativeBitmap_class;
+/* the parent class of a class extending BitmapData (a plain BitmapData has klass NULL) */
+extern const As3Class BitmapData_class;
+/* the parent classes of a class extending Point / Rectangle (POINT_FIELDS / RECTANGLE_FIELDS) */
+extern const As3Class Point_class, Rectangle_class;
+typedef struct NativeBitmap {
+	AS3_OBJECT_FIELDS
+	struct BitmapData *bitmapData;
+} NativeBitmap;
+NativeBitmap *NativeBitmap_new(struct BitmapData *bitmapData);
+Rectangle *Rectangle_alloc(Number x, Number y, Number w, Number h);
+/* flash.geom methods: flash/geom.c */
+Number Point_get_length(const Point *p);
+Point *Point_add(const Point *p, const Point *v);
+Point *Point_subtract(const Point *p, const Point *v);
+Point *Point_clone(const Point *p);
+bool Point_equals(const Point *p, const Point *v);
+void Point_offset(Point *p, Number dx, Number dy);
+void Point_setTo(Point *p, Number x, Number y);
+void Point_copyFrom(Point *p, const Point *v);
+void Point_normalize(Point *p, Number thickness);
+Number Point_distance(const Point *a, const Point *b);
+Point *Point_interpolate(const Point *pt1, const Point *pt2, Number f);
+Point *Point_polar(Number len, Number angle);
+bool Rectangle_isEmpty(const Rectangle *r);
+void Rectangle_setEmpty(Rectangle *r);
+Rectangle *Rectangle_clone(const Rectangle *r);
+void Rectangle_copyFrom(Rectangle *r, const Rectangle *s);
+void Rectangle_setTo(Rectangle *r, Number x, Number y, Number w, Number h);
+void Rectangle_offset(Rectangle *r, Number dx, Number dy);
+void Rectangle_offsetPoint(Rectangle *r, const Point *p);
+bool Rectangle_equals(const Rectangle *r, const Rectangle *s);
+void Rectangle_inflate(Rectangle *r, Number dx, Number dy);
+void Rectangle_inflatePoint(Rectangle *r, const Point *p);
+bool Rectangle_containsPoint(const Rectangle *r, const Point *p);
+bool Rectangle_containsRect(const Rectangle *r, const Rectangle *s);
+bool Rectangle_intersects(const Rectangle *r, const Rectangle *s);
+Rectangle *Rectangle_intersection(const Rectangle *r, const Rectangle *s);
+Rectangle *Rectangle_union(const Rectangle *r, const Rectangle *s);
+/* flash.geom.Rectangle.right/bottom/contains */
+static inline Number Rectangle_get_right(const Rectangle *r) { return r->x + r->width; }
+static inline Point Rectangle_get_topLeft(const Rectangle *r) { return (Point){r->x, r->y}; }
+static inline Point Rectangle_get_bottomRight(const Rectangle *r) { return (Point){r->x + r->width, r->y + r->height}; }
+static inline Point Rectangle_get_size(const Rectangle *r) { return (Point){r->width, r->height}; }
+static inline Number Rectangle_get_bottom(const Rectangle *r) { return r->y + r->height; }
+static inline Number Rectangle_get_left(const Rectangle *r) { return r->x; }
+static inline Number Rectangle_get_top(const Rectangle *r) { return r->y; }
+/* Flash: left / top move that edge and keep the opposite one; right / bottom change the size */
+static inline void Rectangle_set_left(Rectangle *r, Number v) { r->width += r->x - v; r->x = v; }
+static inline void Rectangle_set_top(Rectangle *r, Number v) { r->height += r->y - v; r->y = v; }
+static inline void Rectangle_set_right(Rectangle *r, Number v) { r->width = v - r->x; }
+static inline void Rectangle_set_bottom(Rectangle *r, Number v) { r->height = v - r->y; }
+static inline bool Rectangle_contains(const Rectangle *r, Number x, Number y)
+{
+	return x >= r->x && x < r->x + r->width && y >= r->y && y < r->y + r->height;
+}
+
+static inline Matrix Matrix_new(void) { return (Matrix){1, 0, 0, 1, 0, 0}; }
+void Matrix_identity(Matrix *m);
+void Matrix_translate(Matrix *m, Number dx, Number dy);
+void Matrix_scale(Matrix *m, Number sx, Number sy);
+void Matrix_rotate(Matrix *m, Number angle);
+void Matrix_concat(Matrix *m, const Matrix *other);
+Matrix *Matrix_clone(const Matrix *m);
+void Matrix_copyFrom(Matrix *m, const Matrix *s);
+void Matrix_setTo(Matrix *m, Number a, Number b, Number c, Number d, Number tx, Number ty);
+void Matrix_invert(Matrix *m);
+Point *Matrix_transformPoint(const Matrix *m, const Point *p);
+Point *Matrix_deltaTransformPoint(const Matrix *m, const Point *p);
+void Matrix_createBox(Matrix *m, Number scaleX, Number scaleY, Number rotation, Number tx, Number ty);
+
+ColorTransform ColorTransform_new(Number redMultiplier, Number greenMultiplier, Number blueMultiplier,
+	Number alphaMultiplier, Number redOffset, Number greenOffset, Number blueOffset, Number alphaOffset);
+void ColorTransform_concat(ColorTransform *t, const ColorTransform *s); /* flash/geom.c */
+uint32_t ColorTransform_get_color(const ColorTransform *t);
+void ColorTransform_set_color(ColorTransform *t, uint32_t c);
+
+/* ---- flash.display.BitmapData ------------------------------------------ */
+
+/* the fields of a BitmapData; a class extending BitmapData (as2c) starts with them. klass: NULL for a
+   plain BitmapData, the subclass's class for an instance of a subclass */
+#define BITMAPDATA_FIELDS AS3_OBJECT_FIELDS \
+	uint32_t serial;     /* unique for every BitmapData made (BitmapData_ctor) */ \
+	uint32_t copyFrom;   /* the source's serial of the last whole copyPixels into this bitmap (flash.c) */ \
+	uint32_t copyFromGen, copyGen; /* the source's gen then, this bitmap's gen after it */ \
+	Number copyKey[6];   /* its source rectangle and destination point */ \
+	int32_t width; \
+	int32_t height; \
+	bool transparent; \
+	uint32_t *pixels; /* width*height, row-major, 0xAARRGGBB unpremultiplied */ \
+	uint32_t gen;     /* bumped on every pixel write (GPU texture cache) */ \
+	void *gpu;        /* platform texture, owned by the GPU backend */ \
+	uint32_t gpuGen;  /* gen the texture was uploaded from */ \
+	bool gpuLost;     /* set by the platform: the GPU surface could not be made, its content must be drawn again */ \
+	bool gpuSurface;  /* composed on the GPU: draws into it are recorded, not rasterised */ \
+	bool gpuView;     /* shown through the GPU as a view of the scene (gpuview.h) */ \
+	int8_t gpuSparse;  /* >= 0: only columns x % 16 == gpuSparse are read (GPU ripple map) */  /* composed on the GPU (e.g. PlayState.darkness) */ \
+	struct BitmapData *stereoTwin; /* 3DS stereo: the right-eye copy of this bitmap (camera buffers), else NULL */ \
+	uint32_t shownGen; /* Gpu_autoSurfaces: gen when it was last drawn onto the stage picture */ \
+	uint8_t shownChanged; /* ... and how many times in a row it had changed since the time before */ \
+	uint32_t shownFrame; /* ... the recorded frame it was last seen in (once a frame counts) */ \
+	bool gpuSeed;     /* a new GPU surface starts with this bitmap's CPU pixels (Gpu_autoSurfaces) */ \
+	bool gpuAuto;     /* became a GPU surface by itself (Gpu_autoSurfaces): a CPU write turns it back */ \
+	bool ctPending;   /* a colorTransform (multipliers only) not applied to pixels yet: GPU draws of it */ \
+	float ctMul[4];   /* ... carry it as a tint (a, r, g, b); a CPU use applies it first (BITMAP_SETTLE) */ \
+	uint32_t ctFrame; /* ... the recorded frame it was last drawn in with that tint (gpu.c) */ \
+	uint32_t gpuReadFrame; /* the recorded frame a command took it as its source (gpu.c use_src), 0 none */ \
+	bool gpuNoAuto;   /* turned back once: stays a CPU bitmap */ \
+	bool gpuWhole;    /* drawn smoothed once: its 3DS texture is not split into power-of-two pieces (seams) */ \
+	uint8_t gpuLostTimes; /* how often no surface could be made for it (flash/gpu.c lost) */ \
+	uint32_t recGen;  /* the part of gen that drawing calls the GPU can record made (fill, copy, draw) */ \
+	uint32_t shownRec; /* recGen when it was last drawn */ \
+	bool solid;       /* last write was a fillRect over the whole bitmap */ \
+	uint32_t solidColor; \
+	bool disposed;    /* dispose() was called: a second call does nothing */ \
+	uint32_t lazyColor; /* while pixels == NULL: the colour of every pixel (BITMAP_PIXELS) */ \
+	uint32_t *viewPixels; /* while pixels == NULL: a VIEW, its pixels are a part of this block (flash.h) */ \
+	int32_t viewStride, viewX, viewY; /* ... the block's row length, the part's corner */ \
+	bool pixelsShared; /* views look at these pixels: a write makes them this bitmap's own first */ \
+	uint8_t viewUnshares; /* how often a write had to copy them: written often, it gets no more views */ \
+	uint32_t *packed; /* while pixels == NULL: PACKED (flash.h): [colours][palette][an index byte a pixel] */ \
+	uint32_t packSlot; /* its place + 1 in the list of bitmaps that may be packed (flash.c), 0 = none */ \
+	uint32_t packGen; /* gen when last seen by BitmapData_packIdle */ \
+	uint16_t packIdle; /* frames since its pixels last changed or were made */ \
+	uint32_t packSeen; /* BitmapData_packIdle's frame when packIdle was last brought up to date */ \
+	uint8_t packAgain; /* how often it was unpacked soon after: it waits longer each time */ \
+	bool packNever; /* more than 256 colours: not packed (until it changes) */ \
+	bool viewPacked; /* a view whose block is a PACKED one (viewStride: its row length) */ \
+	uint32_t *packedOld; /* the packed block it had before its pixels were made again: packed again at once if */ \
+	uint32_t packedOldGen; /* ... gen is still this (views may still look at that block) */ \
+	uint32_t viewSlot; /* its place + 1 in the list of views (flash.c), 0 = none */ \
+	const void *viewOf; /* a view: the BitmapData whose block it looks at (the GPU draws the view from its texture) */ \
+	const void *gpuAlias; /* a whole copy of this GPU surface, made this frame (gpu.c alias_of): drawn from it */ \
+	uint32_t aliasFrame; /* ... Gpu_frameNo of the copy */ \
+	int32_t aliasAt; /* ... the command count then: the copy holds while nothing is drawn into the surface since */
+typedef struct BitmapData {
+	BITMAPDATA_FIELDS
+} BitmapData;
+
+/* every write into a bitmap's CPU pixels. A bitmap that became a GPU surface by itself (Gpu_autoSurfaces)
+   and is written on the CPU while a frame is recorded would lose that write (its pixels are on the GPU):
+   it turns back into a CPU bitmap (flash/gpu.c, Gpu_cpuWrote) */
+void Gpu_cpuWrote(struct BitmapData *bd);
+/* the pending colour transform of bd applied to its pixels, before the CPU reads or writes them
+   (flash.c BitmapData_colorTransform: Flixel's FlxSprite.calcFrame transforms its frame on every alpha or
+   colour change; Snailiad's fading story pictures cost 18 ms a frame on the 3DS, 2026-11-21) */
+void BitmapData_settleNow(struct BitmapData *bd);
+#define BITMAP_SETTLE(bd) do { if ((bd) != NULL && ((bd)->ctPending || (bd)->pixels == NULL)) BitmapData_settleNow((struct BitmapData *)(bd)); } while (0)
+/* Pixels made when first used (BitmapData_lazyPixels): a new bitmap has pixels == NULL, every pixel its
+   fill colour (lazyColor), until something reads or writes them. Flixel makes bitmaps that are never
+   touched: Snailiad's FlxSprite and FlxText keep a bounds bitmap each (_bbb, drawn only with
+   FlxG.showBounds) and FlxConsole an 800x480 one; 21 of its 44 MB of bitmaps (3DS out of memory,
+   2026-11-22). Every engine function reaches the pixels through BITMAP_PIXELS or BITMAP_SETTLE.
+   On in every game (platform/flash; FLASH_NO_LAZY=1 turns it off on the PC); off in the translator
+   tests' own main. */
+extern bool BitmapData_lazyPixels;
+uint32_t *BitmapData_pixelsNow(const struct BitmapData *bd);
+#define BITMAP_PIXELS(bd) do { if ((bd) != NULL && (bd)->pixels == NULL) BitmapData_pixelsNow((const struct BitmapData *)(bd)); } while (0)
+/* VIEWS (copy on write): a copyPixels of a whole lazy bitmap from a part of another one (Flixel's calcFrame:
+   a sprite's frame from its sheet into _framePixels) copies nothing. The bitmap keeps pixels == NULL and
+   viewPixels = the source's pixel block; its pixels are made from there when something needs them
+   (BITMAP_PIXELS). The source is marked pixelsShared: before its next write (BITMAP_WRITTEN, which every
+   writer calls before it writes) it takes a copy of its own, and the views keep the old block, as a copy
+   would have. Pooled objects that are never drawn (bullets, bubbles, damage numbers) held a frame
+   bitmap each: Snailiad, 12 MB of them, out of memory in Mare Carelina (2026-11-22). Translated games
+   only (BitmapData_lazyPixels). */
+void BitmapData_unshare(struct BitmapData *bd);
+/* PACKED pixels (translated games): a bitmap whose pixels have not changed for a while and that has at
+   most 256 colours keeps them as a palette and a byte a pixel (a quarter), with pixels == NULL; they are
+   made again when something needs them (BITMAP_PIXELS) and packed again when idle. Its GPU texture stays
+   (the platform uploads from the pixels only when they changed). Snailiad's 22.7 MB of pixel art on the
+   3DS: most of the heap the game had left to work in (2026-11-22). BitmapData_packIdle: once a frame,
+   between frames (platform). */
+void BitmapData_packIdle(void);
+extern bool BitmapData_packing; /* on in translated games (platform/flash); FLASH_NO_PACK=1 turns it off on the PC */
+/* no pixels and nothing to make them from but its colour (lazyColor): not a view, not packed */
+#define BITMAP_ONE_COLOUR(bd) ((bd)->pixels == NULL && (bd)->viewPixels == NULL && (bd)->packed == NULL)
+extern void (*BitmapData_viewHook)(const struct BitmapData *bd); /* diagnosis: a view's pixels are made (PC FLASH_VIEW_TRACE) */
+#define BITMAP_OWN(bd) do { if ((bd)->pixelsShared) BitmapData_unshare(bd); } while (0)
+/* A bitmap a command recorded in this frame draws from, written by the CPU before the frame is played: the
+   commands take a copy of its pixels as they are now (flash/gpu.c Gpu_sourceWritten). They read the bitmap
+   when played, after the write, and so drew its later pixels (audit GFX-02). */
+void Gpu_sourceWritten(struct BitmapData *bd);
+#define BITMAP_WRITTEN(bd) do { if ((bd)->gpuReadFrame != 0) Gpu_sourceWritten(bd); BITMAP_OWN(bd); (bd)->gen++; (bd)->gpuAlias = NULL; if ((bd)->gpuAuto) Gpu_cpuWrote(bd); } while (0)
+
+/* new BitmapData(width, height, transparent=true, fillColor=0xFFFFFFFF) */
+BitmapData *BitmapData_new(int32_t width, int32_t height, bool transparent, uint32_t fillColor);
+/* the constructor of a class extending BitmapData: self allocated by the subclass (as2c SUPER) */
+void BitmapData_ctor(BitmapData *self, int32_t width, int32_t height, bool transparent, uint32_t fillColor);
+BitmapData *BitmapData_clone(const BitmapData *self);
+void BitmapData_dispose(BitmapData *self);
+
+uint32_t BitmapData_getPixel(const BitmapData *self, int32_t x, int32_t y);
+uint32_t BitmapData_getPixel32(const BitmapData *self, int32_t x, int32_t y);
+/* floor(v) as an int32 for v inside the int32 range: the same value as (int32_t)floor(v), without the call of
+   the C library (a function on the 3DS: 5.5% of Kingdom's time in text and gradient drawing, 2026-11-27) */
+static inline int32_t Flash_ifloor(double v)
+{
+	int32_t i = (int32_t)v; /* toward zero */
+	return i - (v < (double)i);
+}
+/* x / d for d = 1..255, x < 131588, without a divide (flash.c over(); tests @blend_div) */
+uint32_t Flash_divSmall(uint32_t x, uint32_t d);
+bool BitmapData_hitTest(const BitmapData *self, Point firstPoint, uint32_t firstAlphaThreshold, Point secondPoint);
+void BitmapData_setPixel(BitmapData *self, int32_t x, int32_t y, uint32_t color);
+void BitmapData_setPixel32(BitmapData *self, int32_t x, int32_t y, uint32_t color);
+/* Source-over of one unpremultiplied pixel (shared by the rasterisers). */
+uint32_t BitmapData_blendOver(uint32_t src, uint32_t dst, bool dstTransparent);
+void BitmapData_fillRect(BitmapData *self, Rectangle rect, uint32_t color);
+/* stereo mirror (3DS): writes into Stereo_left are repeated into Stereo_right
+   shifted by Stereo_dx; inactive while Stereo_right is NULL */
+extern BitmapData *Stereo_left, *Stereo_right;
+/* generic form (any number of cameras): while Stereo_twins is true, a write into a bitmap that has a
+   stereoTwin is repeated into the twin, shifted by Stereo_dx; a twin source is read from its own twin */
+extern bool Stereo_twins;
+extern int32_t Stereo_dx;
+/* the configured maximum right-eye shift in pixels (0 = stereo off); read by the GPU recorder for
+   effects that live outside the game (water depth slope, layer edge extension) */
+extern int32_t Stereo_maxShift;
+/* the depth of what is drawn until Stereo_leave: -1 out of the screen .. 0 on it .. +1 far behind it,
+   as a right-eye shift of up to Stereo_maxShift pixels (Stereo_dx; 0 while stereo is off). Returns the
+   shift before, for Stereo_leave (calls nest). A game's port/ override sets it around its draws
+   (docs/PORTING_GUIDE.md 7.2): ADAPTATION, Flash has no stereo picture. */
+int32_t Stereo_enter(float depth);
+void Stereo_leave(int32_t was);
+/* a Stereo_enter was made: the game has depth (the platform shows the right eye only then) */
+extern bool Stereo_wanted;
+
+/* copyPixels(source, sourceRect, destPoint, alphaBitmapData=null,
+   alphaPoint=null, mergeAlpha=false): without an alpha bitmap. With one: BitmapData_copyPixelsMasked
+   (tools/as2c emit.py picks it when the 4th argument is not null). */
+void BitmapData_copyPixels(BitmapData *self, const BitmapData *source, Rectangle sourceRect,
+	Point destPoint, bool mergeAlpha);
+void BitmapData_copyPixelsMasked(BitmapData *self, const BitmapData *source, Rectangle sourceRect, Point destPoint,
+	const BitmapData *alphaBitmap, Point alphaPoint, bool mergeAlpha);
+
+void BitmapData_colorTransform(BitmapData *self, Rectangle rect, const ColorTransform *colorTransform);
+
+/* Blend modes accepted by draw(). NULL / "normal" is BLEND_NORMAL. */
+typedef enum NativeBlendMode {
+	BLEND_NORMAL = 0,
+	BLEND_MULTIPLY,
+	BLEND_SCREEN,
+	BLEND_ADD,
+	BLEND_OVERLAY,
+	BLEND_HARDLIGHT,
+	BLEND_LIGHTEN,    /* max(s, d) */
+	BLEND_DARKEN,     /* min(s, d) */
+	BLEND_DIFFERENCE, /* |s - d| */
+	BLEND_SUBTRACT,   /* max(d - s, 0) */
+	BLEND_INVERT,     /* 255 - d where the source covers */
+	BLEND_ALPHA,      /* the destination's alpha times the source's (colour kept) */
+	BLEND_ERASE,      /* the destination's alpha times (1 - the source's) */
+} NativeBlendMode;
+/* BitmapData.draw on the CPU even while GPU commands are recorded (flash/gpu.c bakes a clipped or
+   colour-offset draw into a layer bitmap with it) */
+void BitmapData_drawPixels(BitmapData *self, const BitmapData *source, const Matrix *matrix,
+	const ColorTransform *colorTransform, const char *blendMode, const Rectangle *clipRect, bool smoothing);
+NativeBlendMode BlendMode_fromString(const char *blend);
+
+/* draw(source, matrix=null, colorTransform=null, blendMode=null,
+   clipRect=null, smoothing=false). Nearest-neighbour sampling through the
+   inverse matrix; `smoothing` is accepted but ignored (ADAPTATION). */
+void BitmapData_draw(BitmapData *self, const BitmapData *source, const Matrix *matrix,
+	const ColorTransform *colorTransform, const char *blendMode, const Rectangle *clipRect, bool smoothing);
+
+/* noise(randomSeed, low=0, high=255, channelOptions=7, grayScale=false).
+   ADAPTATION: Flash's internal generator is undocumented; this uses the
+   Park-Miller generator, which matches documented range/channel behaviour. */
+void BitmapData_noise(BitmapData *self, int32_t randomSeed, uint32_t low, uint32_t high,
+	uint32_t channelOptions, bool grayScale);
+
+/* Bitmap/Shape stand-in for `(new Graphic).bitmapData` of embedded images.
+   Loaded once from the generated asset store. */
+Rectangle BitmapData_get_rect(const BitmapData *self); /* BitmapData.rect */
+/* BitmapData.lock() / unlock(): a speed hint for Flash's screen updates; nothing to do here */
+static inline void BitmapData_lock(BitmapData *self) { (void)self; }
+static inline void BitmapData_unlock(BitmapData *self, const Rectangle *changeRect) { (void)self, (void)changeRect; }
+BitmapData *Embed_bitmapData(const char *embedName);
+/* a class extending BitmapData with [Embed(source=picture)]: self becomes that picture (its own copy) */
+void BitmapData_fromEmbed(BitmapData *self, const char *embedName);
+/* the same for the AS3 library (tools/as2c/lib_native/flash/display/NativePicture.as: Loader of a picture) */
+static inline BitmapData *NativePicture_load(const char *path) { return Embed_bitmapData(path); }
+bool Embed_exists(const char *embedName); /* the image is in the game's files (a missing one: false) */
+static inline bool NativePicture_exists(const char *path) { return Embed_exists(path); }
+/* NativePicture.recorded(bd): is what is drawn into bd now recorded as GPU commands (a GPU surface or
+   camera view while a frame is recorded)? Then pixels written straight into it are never shown:
+   DisplayObject.drawContent draws vector shapes and text through a layer bitmap instead (gpu.c) */
+bool NativePicture_recorded(const BitmapData *bd);
+int32_t NativePicture_gen(const BitmapData *bd); /* changes whenever its pixels change (bd->gen) */
+/* `(new Graphic).bitmapData.width` without decoding the pixels. */
+int32_t Embed_bitmapWidth(const char *embedName);
+/* `new EmbeddedTextFile` (a .txt/.csv/.fgr embedded with mimeType="application/octet-stream"):
+   the file's text, loaded once from <Embed_root>/<embedName>. Returns "" when the file is missing. */
+const char *Embed_string(const char *embedName);
+/* Math.random() seed (the platform seeds it from the clock) */
+void Math_random_seed(uint32_t seed);
+extern const char *Embed_root;
+
+/* Speed profile of the drawing calls (GCC builds: the 3DS): FLASH_PROF(kind) at the top of a
+   function adds the time until it returns to Flash_prof[kind], outermost call only. The platform sets
+   Flash_profClock (microseconds) and prints / clears Flash_prof (platform/flash/main_3ds.c). */
+enum { FLASH_PROF_FILL, FLASH_PROF_COPY, FLASH_PROF_DRAW, FLASH_PROF_COLOR, FLASH_PROF_FILTER, FLASH_PROF_NOISE,
+	FLASH_PROF_SHAPE, FLASH_PROF_KINDS };
+extern uint64_t (*Flash_profClock)(void);
+extern uint64_t Flash_prof[FLASH_PROF_KINDS];
+extern int Flash_profDepth;
+/* the same time by drawing site: the kind, the target's and the source's size, and where the target was after
+   the call (the stage picture, a camera view, a GPU surface, a CPU bitmap): which bitmaps cost the CPU time.
+   Flash_profSitesText writes the costliest ones and clears the table (flash.c). */
+void Flash_profSite(int kind, const BitmapData *target, const BitmapData *source, uint64_t us);
+void Flash_profSitesText(char *out, size_t n, double frames);
+#if defined(__GNUC__) && !defined(__clang__)
+typedef struct FlashProf { int kind; uint64_t t0; const BitmapData *target, *source; } FlashProf;
+static inline void flash_prof_end(FlashProf *p)
+{
+	if (p->kind >= 0) {
+		uint64_t us = Flash_profClock() - p->t0;
+		Flash_prof[p->kind] += us;
+		Flash_profSite(p->kind, p->target, p->source, us);
+		Flash_profDepth = 0;
+	}
+}
+#define FLASH_PROF(k, target, source) FlashProf _prof __attribute__((cleanup(flash_prof_end))) = { \
+	(Flash_profClock != NULL && Flash_profDepth++ == 0) ? (k) : -1, Flash_profClock != NULL ? Flash_profClock() : 0, (target), (source)}
+#else
+#define FLASH_PROF(k, target, source) ((void)0)
+#endif
+
+#endif

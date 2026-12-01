@@ -1,0 +1,7 @@
+TL noScale fullScreenInteractive 9 left
+StandAlone false 11
+localTrusted true
+touchPoint false
+true true true 2048 denied securityError
+0.5
+true 0 true touchBegin

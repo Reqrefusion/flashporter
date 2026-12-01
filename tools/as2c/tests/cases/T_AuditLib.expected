@@ -1,0 +1,6 @@
+SyntaxError SyntaxError SyntaxError 1,2 A
+cycle true
+%F0%9F%98%80 %C3%BC true
+true a b
+dispatchEvent(null) 2007
+<a k="v"><b />text</a>

@@ -1,0 +1,377 @@
+// flash.display.Graphics written in AS3 (tools/as2c/lib): the drawing commands are kept as paths and
+// drawn when the display list (or BitmapData.draw) draws the object: fills with the even-odd rule
+// (scan lines through pixel centres), solid / linear / radial gradient / bitmap fills, lines of the
+// given thickness. Curves are flattened into 8 segments.
+// ADAPTATION: no anti-aliasing; joints and caps are square; a bitmap fill repeats.
+package flash.display
+{
+	import flash.geom.Matrix;
+	import flash.geom.Rectangle;
+
+	public final class Graphics
+	{
+		// one path: [fill, line, points]; fill / line: null or a style Array; points: [x0, y0, x1, y1, ...]
+		// in subpaths split by NaN pairs
+		private var _paths:Array = [];
+		private var _fill:Array;      // ["solid", color, alpha] | ["linear"|"radial", colors, alphas, ratios, m(6)] | ["bitmap", bd, m(6), repeat]
+		private var _line:Array;      // [thickness, color, alpha]
+		private var _points:Array = [];
+		private var _x:Number = 0;
+		private var _y:Number = 0;
+		private var _version:int = 0; // counts every change (DisplayObject.drawContent's cache)
+
+		// the content as a number: changes when a path is added or changed, and when a bitmap fill's
+		// pixels change (DisplayObject.drawContent keeps the rasterized shape while this stays the same)
+		public function contentKey():int
+		{
+			var k:int = _version;
+			for (var p:int = 0; p < _paths.length; p++) {
+				var fill:Array = _paths[p][0];
+				if (fill != null && fill[0] == "bitmap")
+					k = k * 31 + NativePicture.gen(fill[1]);
+			}
+			if (_fill != null && _fill[0] == "bitmap")
+				k = k * 31 + NativePicture.gen(_fill[1]);
+			return k;
+		}
+
+		// is anything drawn (DisplayObject.pixelContent)?
+		public function hasPaths():Boolean
+		{
+			return _paths.length > 0 || _points.length > 0;
+		}
+
+		public function clear():void
+		{
+			_version++;
+			_paths = [];
+			_fill = null;
+			_line = null;
+			_points = [];
+			_x = _y = 0;
+		}
+
+		private function flush():void
+		{
+			if (_points.length > 2)
+				_paths.push([_fill, _line, _points]);
+			_points = [];
+		}
+
+		private function start():void
+		{
+			if (_points.length == 0)
+				_points.push(_x, _y);
+		}
+
+		public function beginFill(color:uint, alpha:Number = 1):void
+		{
+			_version++;
+			flush();
+			_fill = ["solid", color & 0xFFFFFF, alpha];
+		}
+
+		public function beginGradientFill(type:String, colors:Array, alphas:Array, ratios:Array, matrix:Matrix = null,
+			spreadMethod:String = "pad", interpolationMethod:String = "rgb", focalPointRatio:Number = 0):void
+		{
+			_version++;
+			flush();
+			var m:Array = matrix == null ? [1, 0, 0, 1, 0, 0] : [matrix.a, matrix.b, matrix.c, matrix.d, matrix.tx, matrix.ty];
+			_fill = [type == "radial" ? "radial" : "linear", colors, alphas, ratios, m];
+		}
+
+		public function beginBitmapFill(bitmap:BitmapData, matrix:Matrix = null, repeat:Boolean = true, smooth:Boolean = false):void
+		{
+			_version++;
+			flush();
+			_fill = ["bitmap", bitmap, matrix == null ? [1, 0, 0, 1, 0, 0] : [matrix.a, matrix.b, matrix.c, matrix.d, matrix.tx, matrix.ty], repeat];
+		}
+
+		public function endFill():void
+		{
+			_version++;
+			if (_points.length > 0 && (_points[0] != _x || _points[1] != _y))
+				_points.push(_x, _y);
+			flush();
+			_fill = null;
+		}
+
+		public function lineStyle(thickness:Number = NaN, color:uint = 0, alpha:Number = 1, pixelHinting:Boolean = false, scaleMode:String = "normal",
+			caps:String = null, joints:String = null, miterLimit:Number = 3):void
+		{
+			_version++;
+			flush();
+			_line = isNaN(thickness) ? null : [Math.max(1, thickness), color & 0xFFFFFF, alpha];
+			if (_fill == null)
+				start();
+		}
+
+		public function lineGradientStyle(type:String, colors:Array, alphas:Array, ratios:Array, matrix:Matrix = null,
+			spreadMethod:String = "pad", interpolationMethod:String = "rgb", focalPointRatio:Number = 0):void
+		{
+			_version++;
+			if (_line != null && colors.length > 0)
+				_line = [_line[0], uint(colors[0]) & 0xFFFFFF, Number(alphas[0])];
+		}
+
+		public function moveTo(x:Number, y:Number):void
+		{
+			_version++;
+			if (_points.length > 0)
+				_points.push(NaN, NaN);
+			_x = x;
+			_y = y;
+			_points.push(x, y);
+		}
+
+		public function lineTo(x:Number, y:Number):void
+		{
+			_version++;
+			start();
+			_points.push(x, y);
+			_x = x;
+			_y = y;
+		}
+
+		public function curveTo(controlX:Number, controlY:Number, anchorX:Number, anchorY:Number):void
+		{
+			_version++;
+			start();
+			var x0:Number = _x, y0:Number = _y;
+			for (var i:int = 1; i <= 8; i++) {
+				var t:Number = i / 8, u:Number = 1 - t;
+				_points.push(u * u * x0 + 2 * u * t * controlX + t * t * anchorX, u * u * y0 + 2 * u * t * controlY + t * t * anchorY);
+			}
+			_x = anchorX;
+			_y = anchorY;
+		}
+
+		public function cubicCurveTo(c1x:Number, c1y:Number, c2x:Number, c2y:Number, ax:Number, ay:Number):void
+		{
+			_version++;
+			start();
+			var x0:Number = _x, y0:Number = _y;
+			for (var i:int = 1; i <= 8; i++) {
+				var t:Number = i / 8, u:Number = 1 - t;
+				_points.push(u * u * u * x0 + 3 * u * u * t * c1x + 3 * u * t * t * c2x + t * t * t * ax,
+					u * u * u * y0 + 3 * u * u * t * c1y + 3 * u * t * t * c2y + t * t * t * ay);
+			}
+			_x = ax;
+			_y = ay;
+		}
+
+		public function drawRect(x:Number, y:Number, width:Number, height:Number):void
+		{
+			_version++;
+			moveTo(x, y);
+			lineTo(x + width, y);
+			lineTo(x + width, y + height);
+			lineTo(x, y + height);
+			lineTo(x, y);
+		}
+
+		public function drawRoundRect(x:Number, y:Number, width:Number, height:Number, ellipseWidth:Number, ellipseHeight:Number = NaN):void
+		{
+			_version++;
+			if (isNaN(ellipseHeight))
+				ellipseHeight = ellipseWidth;
+			var rx:Number = Math.min(width / 2, ellipseWidth / 2), ry:Number = Math.min(height / 2, ellipseHeight / 2);
+			if (rx <= 0 || ry <= 0) {
+				drawRect(x, y, width, height);
+				return;
+			}
+			moveTo(x + rx, y);
+			lineTo(x + width - rx, y);
+			curveTo(x + width, y, x + width, y + ry);
+			lineTo(x + width, y + height - ry);
+			curveTo(x + width, y + height, x + width - rx, y + height);
+			lineTo(x + rx, y + height);
+			curveTo(x, y + height, x, y + height - ry);
+			lineTo(x, y + ry);
+			curveTo(x, y, x + rx, y);
+		}
+
+		public function drawCircle(x:Number, y:Number, radius:Number):void
+		{
+			_version++;
+			drawEllipse(x - radius, y - radius, radius * 2, radius * 2);
+		}
+
+		public function drawEllipse(x:Number, y:Number, width:Number, height:Number):void
+		{
+			_version++;
+			var cx:Number = x + width / 2, cy:Number = y + height / 2, rx:Number = width / 2, ry:Number = height / 2;
+			var n:int = Math.max(16, Math.min(64, int((rx + ry) / 2)));
+			moveTo(cx + rx, cy);
+			for (var i:int = 1; i <= n; i++) {
+				var a:Number = i * 2 * Math.PI / n;
+				lineTo(cx + rx * Math.cos(a), cy + ry * Math.sin(a));
+			}
+		}
+
+		public function copyFrom(source:Graphics):void
+		{
+			_version++;
+			clear();
+			source.flush();
+			_paths = source._paths.slice();
+		}
+
+		// ---- for DisplayObject -----------------------------------------------------------------------
+		// the bounds, kept until the next change (_version): a display object's width / height asks every frame
+		private var _boundsVersion:int = -1;
+		private var _boundsKept:Array;
+		public function bounds():Array
+		{
+			var b:Array = boundsShared();
+			return b == null ? null : b.slice();
+		}
+
+		// the kept bounds themselves: read them, never change them
+		public function boundsShared():Array
+		{
+			flush();
+			if (_boundsVersion != _version) {
+				_boundsKept = boundsNow();
+				_boundsVersion = _version;
+			}
+			return _boundsKept;
+		}
+
+		private function boundsNow():Array
+		{
+			var b:Array = null;
+			for (var p:int = 0; p < _paths.length; p++) {
+				var pts:Array = _paths[p][2];
+				var half:Number = _paths[p][1] != null ? _paths[p][1][0] / 2 : 0;
+				for (var i:int = 0; i + 1 < pts.length; i += 2) {
+					if (isNaN(pts[i]))
+						continue;
+					if (b == null)
+						b = [pts[i] - half, pts[i + 1] - half, pts[i] + half, pts[i + 1] + half];
+					else {
+						b[0] = Math.min(b[0], pts[i] - half);
+						b[1] = Math.min(b[1], pts[i + 1] - half);
+						b[2] = Math.max(b[2], pts[i] + half);
+						b[3] = Math.max(b[3], pts[i + 1] + half);
+					}
+				}
+			}
+			return b;
+		}
+
+		// does the GPU draw every path by itself into target (flash/raster.c GraphicsRaster_recordable: target
+		// recorded, fills only, each an opaque colour or a gradient along one axis over one rectangle)? Then
+		// render() goes straight into target, with no layer of its own (DisplayObject.drawContent)
+		public function recordableOn(target:BitmapData, m:Array, ct:Array):Boolean
+		{
+			flush();
+			if (_paths.length == 0)
+				return false;
+			for (var p:int = 0; p < _paths.length; p++) {
+				var path:Array = _paths[p];
+				if (path[1] != null)
+					return false; // a stroke: scan lines on the CPU
+				if (path[0] == null)
+					continue;
+				var pts:Array = [];
+				for (var i:int = 0; i + 1 < path[2].length; i += 2) {
+					var x:Number = path[2][i], y:Number = path[2][i + 1];
+					if (isNaN(x))
+						pts.push(NaN, NaN);
+					else
+						pts.push(m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]);
+				}
+				if (!GraphicsRaster.recordable(target, pts, path[0], m, ct))
+					return false;
+			}
+			return true;
+		}
+
+		public function render(target:BitmapData, m:Array, ct:Array):void
+		{
+			flush();
+			for (var p:int = 0; p < _paths.length; p++) {
+				var path:Array = _paths[p];
+				var pts:Array = [];
+				for (var i:int = 0; i + 1 < path[2].length; i += 2) {
+					var x:Number = path[2][i], y:Number = path[2][i + 1];
+					if (isNaN(x))
+						pts.push(NaN, NaN);
+					else
+						pts.push(m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]);
+				}
+				if (path[0] != null)
+					fillPolygon(target, pts, path[0], m, ct);
+				if (path[1] != null)
+					strokePolygon(target, pts, path[1], Math.sqrt(Math.abs(m[0] * m[3] - m[1] * m[2])), ct);
+			}
+		}
+
+		private static function argb(rgb:uint, alpha:Number, ct:Array):uint
+		{
+			var r:int = Math.max(0, Math.min(255, ((rgb >> 16) & 255) * ct[0] + ct[4]));
+			var g:int = Math.max(0, Math.min(255, ((rgb >> 8) & 255) * ct[1] + ct[5]));
+			var b:int = Math.max(0, Math.min(255, (rgb & 255) * ct[2] + ct[6]));
+			var a:int = Math.max(0, Math.min(255, Math.round(alpha * 255) * ct[3] + ct[7]));
+			return (uint(a) << 24) | (r << 16) | (g << 8) | b;
+		}
+
+		private static function plot(target:BitmapData, x:int, y:int, c:uint):void
+		{
+			if (x < 0 || y < 0 || x >= target.width || y >= target.height)
+				return;
+			var a:uint = c >>> 24;
+			if (a == 0)
+				return;
+			if (a == 255) {
+				target.setPixel32(x, y, c);
+				return;
+			}
+			var d:uint = target.getPixel32(x, y);
+			var sa:Number = a / 255, da:Number = (d >>> 24) / 255;
+			var oa:Number = sa + da * (1 - sa);
+			var r:int = Math.round((((c >> 16) & 255) * sa + ((d >> 16) & 255) * da * (1 - sa)) / oa);
+			var g:int = Math.round((((c >> 8) & 255) * sa + ((d >> 8) & 255) * da * (1 - sa)) / oa);
+			var b:int = Math.round(((c & 255) * sa + (d & 255) * da * (1 - sa)) / oa);
+			target.setPixel32(x, y, (uint(Math.round(oa * 255)) << 24) | (r << 16) | (g << 8) | b);
+		}
+
+		// the fill of one path: flash/raster.c (GraphicsRaster_fillPolygon), the scan-line fill with the same
+		// colours and blending as Graphics written in AS3 (solid, linear / radial gradient, bitmap fill)
+		private static function fillPolygon(target:BitmapData, pts:Array, fill:Array, m:Array, ct:Array):void
+		{
+			GraphicsRaster.fillPolygon(target, pts, fill, m, ct);
+		}
+
+		private static function strokePolygon(target:BitmapData, pts:Array, line:Array, scale:Number, ct:Array):void
+		{
+			var c:uint = argb(line[1], line[2], ct);
+			if ((c >>> 24) == 0)
+				return; // an invisible line (lineStyle(0, 0, 0) in Level Up!): plot draws nothing anyway
+			var w:int = Math.max(1, Math.round(line[0] * scale));
+			for (var i:int = 0; i + 3 < pts.length; i += 2) {
+				if (isNaN(pts[i]) || isNaN(pts[i + 2]))
+					continue;
+				var x0:int = Math.floor(pts[i]), y0:int = Math.floor(pts[i + 1]);
+				var x1:int = Math.floor(pts[i + 2]), y1:int = Math.floor(pts[i + 3]);
+				var dx:int = Math.abs(x1 - x0), dy:int = -Math.abs(y1 - y0);
+				var sx:int = x0 < x1 ? 1 : -1, sy:int = y0 < y1 ? 1 : -1;
+				var err:int = dx + dy;
+				while (true) {
+					if (w == 1)
+						plot(target, x0, y0, c);
+					else
+						for (var oy:int = 0; oy < w; oy++)
+							for (var ox:int = 0; ox < w; ox++)
+								plot(target, x0 - (w >> 1) + ox, y0 - (w >> 1) + oy, c);
+					if (x0 == x1 && y0 == y1)
+						break;
+					var e2:int = 2 * err;
+					if (e2 >= dy) { err += dy; x0 += sx; }
+					if (e2 <= dx) { err += dx; y0 += sy; }
+				}
+			}
+		}
+	}
+}

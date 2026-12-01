@@ -1,0 +1,306 @@
+/* flash.text.NativeTextField / NativeTextFormat subset used by FlxText.
+ * Glyphs come from fonts rasterised at build time (tools/convert_assets.py)
+ * from the same TTF files the SWF embeds. ADAPTATION: Flash's own text
+ * rasteriser and exact line metrics are approximated by the TTF metrics. */
+#include "text.h"
+#include <string.h> /* memset */
+
+const char *TextField_fontRoot = "translit_assets/fonts";
+
+typedef struct Glyph {
+	uint8_t advance, w, h;
+	int8_t xoff, yoff;
+	uint8_t *alpha;
+} Glyph;
+
+typedef struct Font {
+	char name[32];
+	int size;
+	int ascent, descent, lineHeight;
+	Glyph glyphs[96];
+	struct Font *next;
+} Font;
+
+static Font *fonts;
+
+static const char *font_file(const char *name)
+{
+	/* "system" is Flixel's embedded nokiafc22 font. */
+	if (name == NULL || name[0] == 0 || as3_streq(name, "system"))
+		return "system";
+	return name;
+}
+
+/* read <root>/<name>_<size>.font into f: false when there is no such file */
+static bool font_read(Font *f, const char *name, int size)
+{
+	char path[512];
+	snprintf(path, sizeof path, "%s/%s_%d.font", TextField_fontRoot, name, size);
+	FILE *in = fopen(path, "rb");
+	if (in != NULL) {
+		int32_t header[3];
+		if (fread(header, sizeof header, 1, in) == 1) {
+			f->ascent = header[0];
+			f->descent = header[1];
+			f->lineHeight = header[2];
+			for (int c = 0; c < 95; c++) {
+				uint8_t g[5];
+				if (fread(g, 5, 1, in) != 1)
+					break;
+				Glyph *gl = &f->glyphs[c];
+				gl->advance = g[0];
+				gl->w = g[1];
+				gl->h = g[2];
+				gl->xoff = (int8_t)g[3];
+				gl->yoff = (int8_t)g[4];
+				gl->alpha = as3_alloc((size_t)(gl->w * gl->h) + 1);
+				if (gl->w && gl->h && fread(gl->alpha, (size_t)(gl->w * gl->h), 1, in) != 1)
+					break;
+			}
+		}
+		fclose(in);
+		return true;
+	}
+	return false;
+}
+
+/* the sizes tools/port.py makes (DEFAULT_FONT_SIZES, plus a game's own font_sizes) */
+static const int fontSizes[] = {8, 10, 12, 16, 20, 24, 32, 40, 48, 50, 64};
+
+/* a font of another size, the nearest one that exists */
+static bool font_read_near(Font *f, const char *name, int size)
+{
+	int order[sizeof fontSizes / sizeof fontSizes[0]];
+	int n = (int)(sizeof fontSizes / sizeof fontSizes[0]);
+	for (int i = 0; i < n; i++)
+		order[i] = i;
+	for (int i = 1; i < n; i++) /* by distance to size */
+		for (int j = i; j > 0 && abs(fontSizes[order[j]] - size) < abs(fontSizes[order[j - 1]] - size); j--) {
+			int t = order[j];
+			order[j] = order[j - 1];
+			order[j - 1] = t;
+		}
+	for (int i = 0; i < n; i++)
+		if (fontSizes[order[i]] != size && font_read(f, name, fontSizes[order[i]]))
+			return true;
+	return false;
+}
+
+static Font *font_load(const char *name, int size);
+
+static Font *font_get(const char *name, int size)
+{
+	/* the font asked last, again: TextField.widthOf asks TextRender_advance for every character of a
+	   text with one font (614 756 list searches in a Snailiad replay; audit CALLBACK_CARPISMA_FONT_SES,
+	   2026-11-26). Kept by the name as given (a copy: the string may go), fonts are never freed. */
+	static char lastAsked[64];
+	static int lastSize = -1;
+	static Font *last = NULL;
+	if (name == NULL)
+		name = "system"; /* null: the default font, as text.h says (it went to strcmp: code scan KS-55) */
+	if (last != NULL && size == lastSize && strcmp(name, lastAsked) == 0)
+		return last;
+	Font *found = NULL;
+	size_t askedLen = strlen(name);
+	const char *asked = name;
+	name = font_file(name);
+	for (Font *f = fonts; f != NULL && found == NULL; f = f->next)
+		if (f->size == size && strcmp(f->name, name) == 0)
+			found = f;
+	if (found == NULL)
+		found = font_load(name, size);
+	if (askedLen < sizeof lastAsked) {
+		memcpy(lastAsked, asked, askedLen + 1);
+		lastSize = size;
+		last = found;
+	}
+	return found;
+}
+
+/* a font not read yet: read it and add it to the list */
+static Font *font_load(const char *name, int size)
+{
+	Font *f = as3_alloc(sizeof *f);
+	snprintf(f->name, sizeof f->name, "%s", name);
+	f->size = size;
+	/* not there: the same font at the nearest size, else Flixel's system font. Flash draws a text whose
+	   font is missing with a device font: it is still seen. Here it was drawn with no glyphs at all
+	   (Level Up!'s system_18, a "Times New Roman" default, Snailiad's fonts under file names: no text,
+	   2026-11-21). */
+	if (!font_read(f, name, size) && !font_read_near(f, name, size) && !font_read(f, "system", size) &&
+		!font_read_near(f, "system", size)) {
+		fprintf(stderr, "missing font %s_%d\n", name, size);
+		f->ascent = size;
+		f->lineHeight = size + 2;
+	}
+	f->next = fonts;
+	fonts = f;
+	return f;
+}
+
+NativeTextFormat NativeTextFormat_new(const char *font, Number size, uint32_t color, const char *align)
+{
+	return (NativeTextFormat){font, size, color, align};
+}
+
+NativeTextField *NativeTextField_new(void)
+{
+	NativeTextField *t = as3_alloc(sizeof *t);
+	t->text = as3_strdup("");
+	t->defaultTextFormat = NativeTextFormat_new("Times New Roman", 12, 0, "left");
+	t->format = t->defaultTextFormat;
+	return t;
+}
+
+static int text_width(Font *f, const char *s, size_t n)
+{
+	int w = 0;
+	for (size_t i = 0; i < n; i++) {
+		unsigned char c = (unsigned char)s[i];
+		if (c >= 32 && c < 127)
+			w += f->glyphs[c - 32].advance;
+	}
+	return w;
+}
+
+/* Breaks the text into lines (explicit newlines, then word wrap). */
+static void layout(NativeTextField *t)
+{
+	Font *f = font_get(t->format.font, (int)t->format.size);
+	t->lineCount = 0;
+	const char *s = t->text;
+	Number maxWidth = t->width - 4;
+	while (t->lineCount < TEXTFIELD_MAX_LINES) {
+		size_t len = strcspn(s, "\n\r");
+		size_t start = 0;
+		do {
+			size_t end = len;
+			if (t->wordWrap) {
+				/* longest prefix of whole words that fits */
+				size_t best = 0;
+				for (size_t i = start; i <= len; i++)
+					if (i == len || s[i] == ' ') {
+						if (text_width(f, s + start, i - start) <= maxWidth || best == 0)
+							best = i;
+						else
+							break;
+					}
+				end = best > start ? best : len;
+			}
+			NativeTextLine *line = &t->lines[t->lineCount++];
+			line->start = (size_t)(s - t->text) + start;
+			line->length = end - start;
+			line->width = text_width(f, s + start, end - start);
+			start = end;
+			while (start < len && s[start] == ' ')
+				start++;
+		} while (start < len && t->lineCount < TEXTFIELD_MAX_LINES);
+		if (s[len] == 0)
+			break;
+		s += len + 1;
+	}
+	t->lineHeight = f->lineHeight;
+}
+
+void NativeTextField_set_text(NativeTextField *t, const char *text)
+{
+	/* an as3 string: translated code may still hold the old text (AS3 strings are values) */
+	char *copy = as3_strdup(text ? text : "");
+	as3_free(t->text);
+	t->text = copy;
+}
+
+void NativeTextField_setTextFormat(NativeTextField *t, NativeTextFormat format)
+{
+	format.font = AS3_WB(const char *, format.font); /* the game's strings, stored into t (as3.h) */
+	format.align = AS3_WB(const char *, format.align);
+	t->format = format;
+}
+
+uint32_t NativeTextField_get_numLines(NativeTextField *t)
+{
+	layout(t);
+	return t->lineCount;
+}
+
+NativeTextLineMetrics NativeTextField_getLineMetrics(NativeTextField *t, uint32_t lineIndex)
+{
+	layout(t);
+	NativeTextLineMetrics m = {0, 0};
+	if (lineIndex < t->lineCount) {
+		m.width = t->lines[lineIndex].width;
+		m.height = t->lineHeight;
+	}
+	return m;
+}
+
+/* ---- flash.text.NativeTextField in AS3 (tools/as2c/lib): font numbers and one line of glyphs ---- */
+
+int32_t TextRender_advance(const char *font, int32_t size, int32_t code)
+{
+	Font *f = font_get(font, size);
+	return code >= 32 && code < 127 ? f->glyphs[code - 32].advance : 0;
+}
+
+int32_t TextRender_ascent(const char *font, int32_t size)
+{
+	return font_get(font, size)->ascent;
+}
+
+int32_t TextRender_descent(const char *font, int32_t size)
+{
+	return font_get(font, size)->descent;
+}
+
+int32_t TextRender_lineHeight(const char *font, int32_t size)
+{
+	return font_get(font, size)->lineHeight;
+}
+
+static int32_t clamp255(Number v)
+{
+	return v <= 0 ? 0 : v >= 255 ? 255 : (int32_t)v;
+}
+
+void TextRender_drawText(BitmapData *target, const char *font, int32_t size, const char *text, Number x, Number y, uint32_t color,
+	Number a, Number b, Number c, Number d, Number tx, Number ty,
+	Number redMul, Number greenMul, Number blueMul, Number alphaMul, Number redOff, Number greenOff, Number blueOff, Number alphaOff)
+{
+	if (target == NULL || text == NULL)
+		return;
+	BITMAP_SETTLE(target);
+	BITMAP_WRITTEN(target);
+	target->solid = false;
+	Font *f = font_get(font, size);
+	uint32_t r = (uint32_t)clamp255(((color >> 16) & 255) * redMul + redOff);
+	uint32_t g = (uint32_t)clamp255(((color >> 8) & 255) * greenMul + greenOff);
+	uint32_t bl = (uint32_t)clamp255((color & 255) * blueMul + blueOff);
+	uint32_t rgb = r << 16 | g << 8 | bl;
+	/* the colour of each glyph alpha, made when first used (the same clamp255 as before, once per value) */
+	uint32_t srcOf[256];
+	uint8_t have[256];
+	memset(have, 0, sizeof have);
+	for (const unsigned char *p = (const unsigned char *)text; *p; p++) {
+		if (*p < 32 || *p >= 127)
+			continue;
+		Glyph *gl = &f->glyphs[*p - 32];
+		for (int gy = 0; gy < gl->h; gy++)
+			for (int gx = 0; gx < gl->w; gx++) {
+				uint32_t al = gl->alpha[gy * gl->w + gx];
+				if (al == 0)
+					continue;
+				Number px = x + gl->xoff + gx, py = y + f->ascent + gl->yoff + gy;
+				int32_t dx = Flash_ifloor(a * px + c * py + tx), dy = Flash_ifloor(b * px + d * py + ty);
+				if (dx < 0 || dy < 0 || dx >= target->width || dy >= target->height)
+					continue;
+				if (!have[al]) {
+					srcOf[al] = (uint32_t)clamp255(al * alphaMul + alphaOff) << 24 | rgb;
+					have[al] = 1;
+				}
+				uint32_t src = srcOf[al];
+				uint32_t *dst = &target->pixels[dy * target->width + dx];
+				*dst = BitmapData_blendOver(src, *dst, target->transparent);
+			}
+		x += gl->advance;
+	}
+}

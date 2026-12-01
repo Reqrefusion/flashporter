@@ -1,0 +1,235 @@
+// flash.net.SharedObject (local only): `data` kept in a file of the console's data folder
+// (NativeFile.writeData, one file per name), written by flush() and by the program's end in Flash
+// (here: flush() only; Flixel's FlxSave flushes). The values: null, undefined, Boolean, Number,
+// String, Array, Object, Date, XML (Anodyne keeps its world state in XML), ByteArray (Snailiad keeps its
+// whole save in one: it was written as an empty Object, so no game was ever continued, 2026-11-23,
+// T_SharedObjectBytes), plain objects (their dynamic and public fields);
+// ADAPTATION: a typed object (registerClassAlias) comes back as a plain Object.
+package flash.net
+{
+	import flash.events.EventDispatcher;
+	import flash.utils.ByteArray;
+
+	public class SharedObject extends EventDispatcher
+	{
+		public static var aliases:Object = {};
+		public static var defaultObjectEncoding:uint = 3;
+		private static var _open:Object = {};
+		private static const HEX:String = "0123456789abcdef";
+
+		public var data:Object = {};
+		public var objectEncoding:uint = 3;
+		public var client:Object;
+		public var fps:Number = 0;
+		private var _name:String;
+
+		public function SharedObject()
+		{
+			super();
+		}
+
+		// the file of a (name, localPath) pair, different for every pair (audit F3DS-01, 2026-11-25): the
+		// old `localPath + "_" + name` gave ("c", "/a_b") and ("b_c", "/a") one save, and the data folder's
+		// file names (letters, digits - _ . only) joined more. Here every other character, "_" too, is
+		// "_" and four hex digits, and "__" (which no escape makes) parts the path from the name. A plain
+		// name without a path keeps its old file name. Very long names end in a hash (file name length).
+		// Capital letters are escaped too: the SD card (FAT) and Windows see "Slot" and "slot" as one
+		// file, so two saves told apart only by case were one (audit DS-02, 2026-11-26). The names of
+		// the naming before (capitals kept) are still read: fileNameCased.
+		public static function fileName(name:String, localPath:String = null):String
+		{
+			return named(name, localPath, true);
+		}
+
+		private static function fileNameCased(name:String, localPath:String = null):String
+		{
+			return named(name, localPath, false);
+		}
+
+		private static function named(name:String, localPath:String, capitals:Boolean):String
+		{
+			var file:String = (localPath == null ? "" : escape(localPath, capitals) + "__") + escape(name == null ? "null" : name, capitals);
+			if (file.length > 150)
+				file = file.substr(0, 120) + "_h" + hash(file, 5381) + hash(file, 2166136261);
+			return file;
+		}
+
+		private static function escape(s:String, capitals:Boolean):String
+		{
+			var out:String = "";
+			for (var i:int = 0; i < s.length; i++) {
+				var c:int = s.charCodeAt(i);
+				if ((c >= 48 && c <= 57) || (!capitals && c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 45 || c == 46)
+					out += s.charAt(i);
+				else
+					out += "_" + HEX.charAt((c >> 12) & 15) + HEX.charAt((c >> 8) & 15) + HEX.charAt((c >> 4) & 15) + HEX.charAt(c & 15);
+			}
+			return out;
+		}
+
+		private static function hash(s:String, h:uint):String
+		{
+			for (var i:int = 0; i < s.length; i++)
+				h = uint((h ^ s.charCodeAt(i)) * 16777619);
+			var out:String = "";
+			for (var k:int = 28; k >= 0; k -= 4)
+				out += HEX.charAt((h >> k) & 15);
+			return out;
+		}
+
+		public static function getLocal(name:String, localPath:String = null, secure:Boolean = false):SharedObject
+		{
+			var key:String = fileName(name, localPath);
+			if (_open[key] != null)
+				return _open[key];
+			var so:SharedObject = new SharedObject();
+			so._name = key;
+			var text:String = NativeFile.readData(key);
+			if (text == null) {
+				// a save written under an older file name is read once; the next flush writes the new one:
+				// capitals kept (before DS-02), then `localPath + "_" + name` (before F3DS-01)
+				var cased:String = fileNameCased(name, localPath);
+				if (cased != key)
+					text = NativeFile.readData(cased);
+			}
+			if (text == null) {
+				var old:String = (localPath == null ? "" : localPath + "_") + name;
+				if (old != key)
+					text = NativeFile.readDataLegacy(old); // ("/" in it: the old file name had '_')
+			}
+			if (text != null) {
+				var parsed:* = decode(text, [0]);
+				if (parsed != null && typeof parsed == "object")
+					so.data = parsed;
+			}
+			_open[key] = so;
+			return so;
+		}
+
+		public static function getRemote(name:String, remotePath:String = null, persistence:Object = false, secure:Boolean = false):SharedObject
+		{
+			return getLocal(name);
+		}
+
+		public function flush(minDiskSpace:int = 0):String
+		{
+			// a write that failed (SD card full or read-only, no data folder) is Flash's Error #2130,
+			// not "flushed" (2026-11-22: the result of the write was not looked at)
+			if (!NativeFile.writeData(_name, encode(data)))
+				throw new Error("Error #2130: Unable to flush SharedObject.", 2130);
+			return SharedObjectFlushStatus.FLUSHED;
+		}
+
+		public function clear():void
+		{
+			data = {};
+			NativeFile.writeData(_name, encode(data));
+		}
+
+		public function close():void {}
+		public function connect(myConnection:Object, params:String = null):void {}
+		public function send(...args):void {}
+
+		public function setProperty(propertyName:String, value:Object = null):void
+		{
+			data[propertyName] = value;
+		}
+
+		public function setDirty(propertyName:String):void {}
+
+		public function get size():uint
+		{
+			return encode(data).length;
+		}
+
+		// ---- a text form of the values -----------------------------------------------------------
+		public static function encode(v:*):String
+		{
+			if (v === undefined) return "u";
+			if (v === null) return "n";
+			if (v is Boolean) return v ? "t" : "f";
+			if (v is Number) return "d" + String(v) + ";";
+			if (v is String) return "s" + String(v).length + ":" + v;
+			if (v is Date) return "D" + (v as Date).getTime() + ";";
+			if (v is XML) {
+				var x:String = (v as XML).toXMLString();
+				return "x" + x.length + ":" + x;
+			}
+			var out:String;
+			if (v is ByteArray) {
+				// its bytes as hex digits (any byte value; the file stays text)
+				// (at once in C: a string per byte and an Array of them were 40 % of Snailiad's save frame's
+				// allocations; audit, 2026-11-26)
+				var ba:ByteArray = v as ByteArray;
+				return "b" + ba.length + ":" + NativeFile.hexOf(ba);
+			}
+			if (v is Array) {
+				var a:Array = v as Array;
+				out = "a" + a.length + ":";
+				for (var i:int = 0; i < a.length; i++)
+					out += encode(a[i]);
+				return out;
+			}
+			// the public variables of the object's class first (AMF writes them; for...in does not list
+			// them: audit AUD-041), then its dynamic properties. They come back as an Object's properties.
+			var keys:Array = NativeReflect.publicVars(v) as Array;
+			for (var k:String in v)
+				if (keys.indexOf(k) < 0)
+					keys.push(k);
+			out = "o" + keys.length + ":";
+			for (i = 0; i < keys.length; i++)
+				out += encode(keys[i]) + encode(v[keys[i]]);
+			return out;
+		}
+
+		// at[0]: the read position
+		public static function decode(s:String, at:Array):*
+		{
+			var c:String = s.charAt(at[0]++);
+			if (c == "u") return undefined;
+			if (c == "n") return null;
+			if (c == "t") return true;
+			if (c == "f") return false;
+			var end:int;
+			if (c == "d" || c == "D") {
+				end = s.indexOf(";", at[0]);
+				var num:Number = Number(s.substring(at[0], end));
+				at[0] = end + 1;
+				return c == "d" ? num : new Date(num);
+			}
+			end = s.indexOf(":", at[0]);
+			var n:int = int(s.substring(at[0], end));
+			at[0] = end + 1;
+			if (c == "b") {
+				var whole:* = NativeFile.bytesOfHex(s, at[0], n); // all hex digits: at once in C
+				if (whole != null) {
+					at[0] += n * 2;
+					return whole;
+				}
+				var bytes:ByteArray = new ByteArray();
+				for (var k2:int = 0; k2 < n; k2++)
+					bytes.writeByte(parseInt(s.substr(at[0] + k2 * 2, 2), 16));
+				at[0] += n * 2;
+				bytes.position = 0;
+				return bytes;
+			}
+			if (c == "s" || c == "x") {
+				var str:String = s.substr(at[0], n);
+				at[0] += n;
+				return c == "s" ? str : new XML(str);
+			}
+			if (c == "a") {
+				var a:Array = [];
+				for (var i:int = 0; i < n; i++)
+					a.push(decode(s, at));
+				return a;
+			}
+			var o:Object = {};
+			for (i = 0; i < n; i++) {
+				var key:String = decode(s, at);
+				o[key] = decode(s, at);
+			}
+			return o;
+		}
+	}
+}

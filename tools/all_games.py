@@ -1,0 +1,83 @@
+#!/usr/bin/env python3
+"""Run port.py commands for every game in the folders next to flashporter.
+
+  python tools/all_games.py check build deploy
+  python tools/all_games.py --mode translated check build deploy      (the same: the only mode)
+        every game translated WITH ITS OWN Flixel (docs/PORTING_GUIDE.md), with this FlashPorter (port.py
+        --game): writes only translated/, build/translated/ and release/<name>-tr.3dsx of each game
+  python tools/all_games.py --only kingdomgen,canabalt check     some games only
+
+A game folder is any folder beside flashporter that has a port.json and the ActionScript of a Flixel game
+(original_swf/scripts or original/). Use this after every change here. The result table at the end
+says which game failed at which step.
+"""
+import argparse
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+ENGINE = Path(__file__).resolve().parent.parent
+
+
+def has_actionscript(game):
+    """a Flixel game with its ActionScript (its sources or its decompiled SWF). A game on another engine
+    (Starling: hungryhero, ...) or without its ActionScript is not one of these."""
+    for d in ("original_swf/scripts", "original"):
+        if not (game / d).exists():
+            continue
+        for f in (game / d).rglob("*.as"):
+            text = f.read_text(encoding="utf-8", errors="replace")
+            if "org.flixel" in text or "adamatomic.flixel" in text or "package flixel" in text or "import flixel" in text:
+                return True
+    return False
+
+
+GAMES = sorted(p.parent for p in ENGINE.parent.glob("*/port.json") if p.parent != ENGINE and has_actionscript(p.parent))
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--mode", choices=("translated",), default="translated", help="the only mode (kept for the commands' habit)")
+    ap.add_argument("--only", help="comma-separated game folder names without -3ds")
+    ap.add_argument("--base", action="store_true", help="every game without its port/ overrides (port.py --base)")
+    ap.add_argument("steps", nargs="+")
+    a = ap.parse_args()
+    if "sync-engine" in a.steps:
+        print("FlashPorter has no sync-engine: it never changes a game's own engine copy")
+        return 1
+    games = GAMES
+    if a.only:
+        want = {n.strip() for n in a.only.split(",") if n.strip()}
+        games = [g for g in games if g.name[:-4] in want or g.name in want]
+        # a misspelt name ran nothing and said "0 failures" (audit F3DS-05, 2026-11-25)
+        unknown = sorted(n for n in want if not any(g.name[:-4] == n or g.name == n for g in games))
+        if unknown:
+            print("no such game: %s (games: %s)" % (", ".join(unknown), " ".join(g.name[:-4] for g in GAMES)))
+            return 1
+    if not games:
+        print("no game to run the steps on")
+        return 1
+    results = []
+    for game in games:
+        for step in a.steps:
+            # azahar: every game frozen at frame 300 (its screens saved next to the PC pictures), stopped
+            # early when it hangs or crashes
+            extra = ["--freeze", "300", "--wait", "180", "--stall", "45"] if step == "azahar" else []
+            cmd, cwd = [sys.executable, str(ENGINE / "tools/port.py"), "--game", str(game), "--mode", "translated"] + (["--base"] if a.base else []) + [step] + extra, ENGINE
+            t0 = time.time()
+            r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, errors="replace")
+            ok = r.returncode == 0
+            results.append((game.name, step, ok))
+            print("%-22s %-12s %-6s %5.0f s" % (game.name, step, "ok" if ok else "FAILED", time.time() - t0), flush=True)
+            if not ok:
+                print((r.stdout or "")[-1500:])
+                print((r.stderr or "")[-1500:])
+                break
+    failed = [x for x in results if not x[2]]
+    print("\n%d games, %d failures%s" % (len(games), len(failed), "".join("\n  %s: %s" % (g, s) for g, s, _ in failed)))
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
