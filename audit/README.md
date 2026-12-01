@@ -18,6 +18,7 @@ Raporlar yazıldıkları tarihteki ortak klasörü anlatır: içlerinde geçen s
 | (Büyük performans projeleri notu kaldırıldı) | |
 | [as2c eksikleri](converters/AS2C_GAP_REPORT.md) · [Çevirici karşılaştırması](converters/CONVERTER_GAPS.md) | Desteklenmeyen dil özellikleri ve Flash API'leri |
 | [Eksik Flash API envanteri](converters/missing_flash_api.csv) | 219 eksik Flash API sinifi (20 High, 125 Medium, 74 Low) |
+| [Online (ağ) özellikleri](FLASH_ONLINE_FEATURES_AUDIT.md) | Flash online özellikleri, 3DS'te yapılabilirlik, HTTP/Socket/multiplayer planı |
 
 ## Araştırmalar
 
