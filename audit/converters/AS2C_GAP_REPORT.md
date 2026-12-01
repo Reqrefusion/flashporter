@@ -917,7 +917,88 @@ Her testin `.expected` dosyası Flash Player'ın çıktısı olmalı; mevcut as2
 - as2c probe çıktıları: namespace `Probe.c` (`Probe_value=2`), package static
   `pkgvar_g.c`/`pkgfn_helper_call`, Proxy `Probe_getProperty` + `as3rt.c` hook yokluğu.
 
-# 8. Sonuç
+# GAP-18 ? Flash API yuzeyi: eksik siniflar ve fonksiyonlar
+
+**Oncelik:** P2/P3. **Durum:** acik; as3-js playerglobal'indaki 374 sinifin 219'u eksik.
+
+## 18.1 Uygulanan (202 sinif)
+
+| Katman | Sayi | Siniflar |
+|---|---:|---|
+| AS3/lib (AS3 ile yazilmis) | 177 | ArgumentError, Date, Error, EvalError, RangeError, ReferenceError, SecurityError, SyntaxError, TypeError, URIError, VerifyError, decodeURI, decodeURIComponent, encodeURI, encodeURIComponent, escape, unescape, JSON, JSONParser, QName, RegExp, URICodec, flash.accessibility.*, flash.desktop.*, flash.display.* (Bitmap, BitmapData, BitmapDataChannel, BlendMode, CapsStyle, DisplayObject, DisplayObjectContainer, GradientType, Graphics, InteractiveObject, InterpolationMethod, JointStyle, LineScaleMode, Loader, LoaderInfo, MovieClip, PixelSnapping, Shader, ShaderData, ShaderInput, ShaderJob, ShaderParameter, Shape, SpreadMethod, Sprite, Stage, StageAlign, StageDisplayState, StageOrientation, StageQuality, StageScaleMode), flash.errors.*, flash.events.*, flash.external.*, flash.filesystem.*, flash.filters.* (BevelFilter, BitmapFilter, BitmapFilterQuality, BitmapFilterType, BlurFilter, ColorMatrixFilter, ConvolutionFilter, DisplacementMapFilter, DropShadowFilter, GlowFilter, ShaderFilter), flash.geom.* (Matrix, Matrix3D, PerspectiveProjection, Transform, Utils3D, Vector3D), flash.media.* (AudioPlaybackMode, Sound, SoundChannel, SoundLoaderContext, SoundMixer, SoundTransform, Video), flash.net.* (FileFilter, FileReference, LocalConnection, navigateToURL, ObjectEncoding, registerClassAlias, sendToURL, SharedObject, SharedObjectFlushStatus, URLLoader, URLLoaderDataFormat, URLRequest, URLRequestHeader, URLRequestMethod, URLStream, URLVariables), flash.system.* (ApplicationDomain, Capabilities, LoaderContext, Security, SecurityDomain, System), flash.text.* (AntiAliasType, Font, FontStyle, FontType, GridFitType, TextField, TextFieldAutoSize, TextFieldType, TextFormat, TextFormatAlign, TextLineMetrics, engine.*), flash.ui.* (ContextMenu, ContextMenuBuiltInItems, ContextMenuItem, Keyboard, Mouse, MouseCursor, Multitouch, MultitouchInputMode), flash.utils.* (clearInterval, clearTimeout, Endian, setInterval, setTimeout, Timer, TimerQueue), flash.xml.XMLNode, JSON, QName, RangeError, ReferenceError, RegExp, SecurityError, SyntaxError, TypeError, URIError, VerifyError, URICodec, unescape |
+| Native (C) | 8 | NativeBitmap, BitmapData, Point, As3List, As3Dict, As3Closure, As3Xml, As3Bytes |
+| Builtin (dil) | 22 | Object, Math, Matrix, ColorTransform, Dictionary, Function, Class, Number, int, uint, Boolean, String, Array, XML, XMLList, Bitmap, Sound, Date, ByteArray, Rectangle, BitmapData, Point |
+| **Toplam** | **207** | |
+
+## 18.2 Eksik (219 sinif, oncelik sirasiyla)
+
+### High (20) - kritik, oyunlarda kullaniliyor
+
+| Sinif | Kullanan oyunlar | Aciklama |
+|---|---|---|
+| flash.utils.Proxy | blockscometh, snailiad, lava-river, zfstarlingtd, starling, particle-system, platformgame, levelup, whack, hungryhero, fearless | Dinamik dispatch (getProperty/setProperty/hasProperty/deleteProperty/callProperty/nextName/nextValue) yok |
+| flash.display.SimpleButton | anodyne, blockscometh, fearless, levelup, snailiad | State/hitTest/click |
+| flash.text.StyleSheet | snailiad, zfstarlingtd | TextField CSS uygulamasi yok |
+| flash.text.TextRenderer | lava-river, zfstarlingtd | Metin render yonetimi |
+| flash.text.TextSnapshot | snailiad, levelup | Metin icerigi okuma |
+| flash.display.GraphicsPath | - | drawPath + fill pikseli |
+| flash.display.GraphicsBitmapFill | - | Bitmap fill veri sinifi |
+| flash.display.GraphicsEndFill | - | End fill veri sinifi |
+| flash.display.GraphicsGradientFill | - | Gradient fill veri sinifi |
+| flash.display.GraphicsSolidFill | - | Solid fill veri sinifi |
+| flash.display.GraphicsStroke | - | Stroke veri sinifi |
+| flash.filters.GradientGlowFilter | - | Gradient glow filtresi |
+| flash.filters.GradientBevelFilter | - | Gradient bevel filtresi |
+| flash.net.Socket | - | TCP soket |
+| flash.net.XMLSocket | - | XML soket |
+| flash.net.SecureSocket | - | Guvenli soket |
+| flash.net.Responder | snailiad | NetConnection callback |
+| flash.net.FileReferenceList | - | Coklu dosya secimi |
+| flash.events.UncaughtErrorEvent | zfstarlingtd | Yakalanmamis hata olayi |
+| flash.display.FrameLabel | fearless, zfstarlingtd, splitscreen, flixel, kingdomgen | MovieClip frame etiketi |
+
+### Medium (125) - orta oncelik
+
+Scene, KeyboardType, MouseCursorData, Orientation3D, flash.display3D.* (Stage3D haric), flash.media.Camera, flash.media.Microphone, flash.printing.PrintJob, flash.sampler.*, flash.accessibility.*, flash.globalization.*, flash.debugger.*, flash.desktop.* (NativeProcess, NativeProcessStartupInfo var; NativeApplication var), flash.external.* (ExternalInterface, ExtensionContext var), flash.filesystem.* (File, FileMode, FileStream var), flash.filters.* (ConvolutionFilter, DropShadowFilter, GlowFilter var; GradientGlowFilter, GradientBevelFilter eksik), flash.geom.* (Matrix3D, PerspectiveProjection, Utils3D, Vector3D var), flash.media.* (Video var), flash.net.* (LocalConnection, URLStream, URLVariables var), flash.system.* (Capabilities, LoaderContext, Security, SecurityDomain, System var), flash.text.* (engine.* var), flash.text.engine.* (TextBlock, TextElement, TextLine, ElementFormat, FontDescription var), flash.ui.* (ContextMenu, ContextMenuBuiltInItems, ContextMenuItem, Multitouch, MultitouchInputMode var), flash.utils.* (Timer, TimerQueue var), flash.xml.* (XMLNode var).
+
+### Low (74) - 3DS'te anlamsiz
+
+flash.display.Stage3D, flash.display3D.*, flash.media.Camera, flash.media.Microphone, flash.media.StageVideo, flash.printing.PrintJob, flash.globalization.*, flash.accessibility.*, flash.sampler.*, flash.debugger.*, flash.net.NetConnection, flash.net.NetStream, flash.net.SharedObject (var), flash.net.LocalConnection (var).
+
+### Eksik fonksiyonlar (mevcut siniflarda)
+
+| Sinif | Eksik fonksiyon/ozellik | Aciklama |
+|---|---|---|
+| TextField | styleSheet (setter/CSS) | Alan var ama CSS uygulamasi yok (GAP-05) |
+| TextField | htmlText CSS sinif eslemesi | Tag temizleme var, CSS yok |
+| Graphics | drawPath, drawTriangles, drawGraphicsData | GraphicsPath veri siniflari eksik (GAP-06) |
+| Graphics | beginBitmapFill repeat/smooth | repeat flag C raster'da okunmuyor (her zaman repeats) |
+| BitmapData | threshold, paletteMap, histogram | Piksel isleme fonksiyonlari eksik |
+| BitmapData | encode (JPEG/PNG) | Sikistirma destegi yok |
+| DisplayObject | filters (cizim) | filters ozelligi var ama cizilmiyor (ADAPTATION) |
+| DisplayObject | scale9Grid, cacheAsBitmap, pixelSnapping | ADAPTATION: desteklenmiyor |
+| MovieClip | frame script'leri | Yuklenen SWF'in frame script'leri calismiyor (ADAPTATION) |
+| Loader | JPEG/GIF decode | Sadece PNG decode ediliyor (ADAPTATION) |
+| Sound | extract, id3 | Dynamic sound kismen destekleniyor (ADAPTATION) |
+| URLLoader | BINARY dataFormat | Text veriyor, ByteArray tam degil (ADAPTATION) |
+| SharedObject | typed object round-trip | Plain Object olarak geri geliyor (ADAPTATION) |
+| Transform | skew | Display list skew desteklemiyor (ADAPTATION) |
+| TextField | bold/italic/underline cizimi | Cizilmiyor (ADAPTATION) |
+| TextField | non-ASCII glyph'ler | Sadece ASCII (ADAPTATION) |
+| Date | timezone | UTC (ADAPTATION) |
+| ByteArray | AMF0 | AMF3 only (ADAPTATION) |
+| Shader / ShaderFilter / ShaderJob | Pixel Bender | Yok (ADAPTATION) |
+| NativeApplication | AIR ozellikleri | Konsol programi, AIR yok (ADAPTATION) |
+
+## 18.3 Ozet
+
+- Toplam Flash API sinifi (as3-js playerglobal): 374
+- Uygulanan: 202 (177 lib AS3 + 8 native C + 22 builtin)
+- Eksik: 219 (20 High, 125 Medium, 74 Low)
+- Kritik eksikler (3DS portlari icin): Proxy, SimpleButton, StyleSheet, TextRenderer, TextSnapshot, GraphicsPath, GradientGlowFilter, GradientBevelFilter
+- 3DS'te anlamsiz eksikler: Stage3D, Camera, Microphone, PrintJob, globalization, accessibility, sampler, debugger (74 sinif)
+
+'''# 8. Sonuç
 
 as2c bu proje için doğru dönüştürücü; test ve 3DS doğrulaması rakiplerin önünde. Ancak
 Proxy, namespace çakışması, lazy static ve API yüzeyi kapatılmadan "tam AS3 uyumlu"

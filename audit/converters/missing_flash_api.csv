@@ -1,0 +1,77 @@
+class,priority,status,used_by_games,notes
+flash.utils.Proxy,High,missing,"blockscometh,snailiad,lava-river,zfstarlingtd,starling,particle-system,platformgame,levelup,whack,hungryhero,fearless",Dinamik dispatch (getProperty/setProperty/hasProperty/deleteProperty/callProperty/nextName/nextValue) yok
+flash.display.SimpleButton,High,missing,"anodyne,blockscometh,fearless,levelup,snailiad",State/hitTest/click
+flash.text.StyleSheet,High,missing,"snailiad,zfstarlingtd",TextField CSS uygulamasi yok
+flash.text.TextRenderer,High,missing,"lava-river,zfstarlingtd",Metin render yonetimi
+flash.text.TextSnapshot,High,missing,"snailiad,levelup",Metin icerigi okuma
+flash.display.GraphicsPath,High,missing,,drawPath + fill pikseli
+flash.display.GraphicsBitmapFill,High,missing,,Bitmap fill veri sinifi
+flash.display.GraphicsEndFill,High,missing,,End fill veri sinifi
+flash.display.GraphicsGradientFill,High,missing,,Gradient fill veri sinifi
+flash.display.GraphicsSolidFill,High,missing,,Solid fill veri sinifi
+flash.display.GraphicsStroke,High,missing,,Stroke veri sinifi
+flash.filters.GradientGlowFilter,High,missing,,Gradient glow filtresi
+flash.filters.GradientBevelFilter,High,missing,,Gradient bevel filtresi
+flash.net.Socket,High,missing,,TCP soket
+flash.net.XMLSocket,High,missing,,XML soket
+flash.net.SecureSocket,High,missing,,Guvenli soket
+flash.net.Responder,High,missing,snailiad,NetConnection callback
+flash.net.FileReferenceList,High,missing,,Coklu dosya secimi
+flash.events.UncaughtErrorEvent,High,missing,zfstarlingtd,Yakalanmamis hata olayi
+flash.display.FrameLabel,High,missing,"fearless,zfstarlingtd,splitscreen,flixel,kingdomgen",MovieClip frame etiketi
+flash.display.Scene,Medium,missing,"anodyne,blockscometh,fearless,kingdomgen,platformgame,splitscreen,starling-samples,zfstarlingtd",MovieClip metadata
+flash.ui.KeyboardType,Medium,missing,,Klavye tipi
+flash.ui.MouseCursorData,Medium,missing,,Mouse cursor verisi
+flash.ui.Orientation3D,Medium,missing,,3D yonelim
+flash.display3D.*,Medium,missing,,Stage3D haric display3D
+flash.media.Camera,Medium,missing,,Kamera
+flash.media.Microphone,Medium,missing,,Mikrofon
+flash.printing.PrintJob,Medium,missing,,Yazdirma
+flash.sampler.*,Medium,missing,,Sampler
+flash.accessibility.*,Medium,missing,,Erisilebilirlik
+flash.globalization.*,Medium,missing,,Globalization
+flash.debugger.*,Medium,missing,,Debugger
+flash.desktop.NativeProcess,Medium,missing,,Native process
+flash.desktop.NativeProcessStartupInfo,Medium,missing,,Native process startup info
+flash.external.ExternalInterface,Medium,partial,,Var (lib'de)
+flash.external.ExtensionContext,Medium,partial,,Var (lib'de)
+flash.filesystem.File,Medium,partial,,Var (lib'de)
+flash.filesystem.FileMode,Medium,partial,,Var (lib'de)
+flash.filesystem.FileStream,Medium,partial,,Var (lib'de)
+flash.filters.ConvolutionFilter,Medium,partial,,Var (lib'de)
+flash.filters.DropShadowFilter,Medium,partial,,Var (lib'de)
+flash.filters.GlowFilter,Medium,partial,,Var (lib'de)
+flash.geom.Matrix3D,Medium,partial,,Var (lib'de)
+flash.geom.PerspectiveProjection,Medium,partial,,Var (lib'de)
+flash.geom.Utils3D,Medium,partial,,Var (lib'de)
+flash.geom.Vector3D,Medium,partial,,Var (lib'de)
+flash.media.Video,Medium,partial,,Var (lib'de)
+flash.net.LocalConnection,Medium,partial,,Var (lib'de)
+flash.net.URLStream,Medium,partial,,Var (lib'de)
+flash.net.URLVariables,Medium,partial,,Var (lib'de)
+flash.system.Capabilities,Medium,partial,,Var (lib'de)
+flash.system.LoaderContext,Medium,partial,,Var (lib'de)
+flash.system.Security,Medium,partial,,Var (lib'de)
+flash.system.SecurityDomain,Medium,partial,,Var (lib'de)
+flash.system.System,Medium,partial,,Var (lib'de)
+flash.text.engine.*,Medium,partial,,Var (lib'de, textBlock/TextElement/TextLine)
+flash.ui.ContextMenu,Medium,partial,,Var (lib'de)
+flash.ui.ContextMenuBuiltInItems,Medium,partial,,Var (lib'de)
+flash.ui.ContextMenuItem,Medium,partial,,Var (lib'de)
+flash.ui.Multitouch,Medium,partial,,Var (lib'de)
+flash.ui.MultitouchInputMode,Medium,partial,,Var (lib'de)
+flash.utils.Timer,Medium,partial,,Var (lib'de)
+flash.utils.TimerQueue,Medium,partial,,Var (lib'de)
+flash.xml.XMLNode,Medium,partial,,Var (lib'de)
+flash.display.Stage3D,Low,missing,,3DS'te anlamsiz
+flash.display3D.*,Low,missing,,3DS'te anlamsiz
+flash.media.Camera,Low,missing,,3DS'te anlamsiz
+flash.media.Microphone,Low,missing,,3DS'te anlamsiz
+flash.media.StageVideo,Low,missing,,3DS'te anlamsiz
+flash.printing.PrintJob,Low,missing,,3DS'te anlamsiz
+flash.globalization.*,Low,missing,,3DS'te anlamsiz
+flash.accessibility.*,Low,missing,,3DS'te anlamsiz
+flash.sampler.*,Low,missing,,3DS'te anlamsiz
+flash.debugger.*,Low,missing,,3DS'te anlamsiz
+flash.net.NetConnection,Low,missing,,3DS'te anlamsiz
+flash.net.NetStream,Low,missing,,3DS'te anlamsiz

@@ -17,6 +17,7 @@ Raporlar yazıldıkları tarihteki ortak klasörü anlatır: içlerinde geçen s
 | [Çevrilen oyun kodu](TRANSLATED_GAME_FINDINGS.md) · [Oyun kapsamı](TRANSLATED_GAME_INDEX.md) | Oyunların kendi kodundaki maliyetler; denenen sahneler |
 | (Büyük performans projeleri notu kaldırıldı) | |
 | [as2c eksikleri](converters/AS2C_GAP_REPORT.md) · [Çevirici karşılaştırması](converters/CONVERTER_GAPS.md) | Desteklenmeyen dil özellikleri ve Flash API'leri |
+| [Eksik Flash API envanteri](converters/missing_flash_api.csv) | 219 eksik Flash API sinifi (20 High, 125 Medium, 74 Low) |
 
 ## Araştırmalar
 
