@@ -7,8 +7,8 @@
  * premultiplied pixels) is not reproduced bit for bit. Every such place is
  * marked "ADAPTATION" so it can be checked against a Flash reference later.
  */
-#ifndef TRANSLIT_FLASH_H
-#define TRANSLIT_FLASH_H
+#ifndef FLASHPORTER_FLASH_H
+#define FLASHPORTER_FLASH_H
 #include "../as3/as3.h"
 
 /* ---- flash.geom ------------------------------------------------------- */
@@ -328,7 +328,9 @@ NativeBlendMode BlendMode_fromString(const char *blend);
 
 /* draw(source, matrix=null, colorTransform=null, blendMode=null,
    clipRect=null, smoothing=false). Nearest-neighbour sampling through the
-   inverse matrix; `smoothing` is accepted but ignored (ADAPTATION). */
+   inverse matrix by default; `smoothing` selects bilinear filtering on the
+   CPU path (axis-aligned scales) and is recorded for the GPU path's replay
+   (ADAPTATION: the GPU sampler itself is nearest-neighbour). */
 void BitmapData_draw(BitmapData *self, const BitmapData *source, const Matrix *matrix,
 	const ColorTransform *colorTransform, const char *blendMode, const Rectangle *clipRect, bool smoothing);
 

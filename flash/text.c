@@ -1,11 +1,11 @@
 /* flash.text.NativeTextField / NativeTextFormat subset used by FlxText.
- * Glyphs come from fonts rasterised at build time (tools/convert_assets.py)
+ * Glyphs come from fonts rasterised at build time (tools/port.py convert_font)
  * from the same TTF files the SWF embeds. ADAPTATION: Flash's own text
  * rasteriser and exact line metrics are approximated by the TTF metrics. */
 #include "text.h"
 #include <string.h> /* memset */
 
-const char *TextField_fontRoot = "translit_assets/fonts";
+const char *TextField_fontRoot = "assets/fonts";
 
 typedef struct Glyph {
 	uint8_t advance, w, h;

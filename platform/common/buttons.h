@@ -1,6 +1,6 @@
 /* The console buttons: the same bits on the 3DS, in test scripts (script.c) and in platform/flash. */
-#ifndef TRANSLIT_BUTTONS_H
-#define TRANSLIT_BUTTONS_H
+#ifndef FLASHPORTER_BUTTONS_H
+#define FLASHPORTER_BUTTONS_H
 /* ---- console buttons (the same bits on the 3DS and in host test scripts) ---- */
 enum {
 	PORT_BTN_A = 1 << 0,

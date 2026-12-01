@@ -2,8 +2,8 @@
  * (tools/as2c/lib/flash/media, declared in tools/as2c/lib_native/flash/media/SoundBackend.as) calls.
  * Implemented in flash/sound_backend.c on top of the platform backend (flash/media.h: FlashMediaBackend_*;
  * platform/3ds/media.c: NDSP; platform/host/media.c: timing only). */
-#ifndef TRANSLIT_SOUND_BACKEND_H
-#define TRANSLIT_SOUND_BACKEND_H
+#ifndef FLASHPORTER_SOUND_BACKEND_H
+#define FLASHPORTER_SOUND_BACKEND_H
 #include "../as3/as3.h"
 
 /* an embedded sound file (its embed path); -1 when it cannot be read */

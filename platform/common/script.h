@@ -25,8 +25,8 @@
  * same game again on the 3DS, and with --script on the PC: what a person found once is tried again
  * as often as needed without playing it again.
  */
-#ifndef TRANSLIT_SCRIPT_H
-#define TRANSLIT_SCRIPT_H
+#ifndef FLASHPORTER_SCRIPT_H
+#define FLASHPORTER_SCRIPT_H
 #include <stdbool.h>
 #include <stdint.h>
 

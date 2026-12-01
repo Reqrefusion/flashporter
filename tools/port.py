@@ -75,11 +75,10 @@ def set_translated():
     ROMFS = TR / "romfs"
     BUILD = ROOT / "build" / "translated"
     OUT = TR / "out"
-    if CFG.get("flixel_mode") != "translated":  # side by side with a hand port of the game (flixel-3ds)
-        NAME = NAME + "-tr"
-        DATA_ROOT = "sdmc:/3ds/" + NAME
-        TITLE = TITLE + " (translated)"
-
+    # FlashPorter has only the translated mode: every game is <name>-tr.3dsx with its own SD folder.
+    NAME = NAME + "-tr"
+    DATA_ROOT = "sdmc:/3ds/" + NAME
+    TITLE = TITLE + " (translated)"
 DEFAULT_FONT_SIZES = [8, 10, 12, 16, 20, 24, 32, 40, 48, 50, 64]
 
 

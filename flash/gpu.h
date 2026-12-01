@@ -13,8 +13,8 @@
  * ripple; the final Weather ColorMatrix is the prototype's TEV approximation;
  * colour-transform offsets on the camera buffer are ignored.
  */
-#ifndef TRANSLIT_GPU_H
-#define TRANSLIT_GPU_H
+#ifndef FLASHPORTER_GPU_H
+#define FLASHPORTER_GPU_H
 #include "flash.h"
 
 /* MOSAIC: everything drawn so far into the camera picture becomes squares of `color` x `color`

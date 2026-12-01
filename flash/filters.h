@@ -1,5 +1,5 @@
-#ifndef TRANSLIT_FLASH_FILTERS_H
-#define TRANSLIT_FLASH_FILTERS_H
+#ifndef FLASHPORTER_FLASH_FILTERS_H
+#define FLASHPORTER_FLASH_FILTERS_H
 #include "flash.h"
 
 void Matrix_createGradientBox(Matrix *m, Number width, Number height, Number rotation, Number tx, Number ty);

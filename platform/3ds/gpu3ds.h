@@ -1,6 +1,6 @@
 /* GPU player of the display list (see gpu.c in this folder). Used only by platform/flash/main_3ds.c. */
-#ifndef TRANSLIT_GPU3DS_H
-#define TRANSLIT_GPU3DS_H
+#ifndef FLASHPORTER_GPU3DS_H
+#define FLASHPORTER_GPU3DS_H
 #include <citro3d.h>
 #include "../common/gpuview.h"
 

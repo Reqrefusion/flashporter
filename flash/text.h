@@ -1,5 +1,5 @@
-#ifndef TRANSLIT_FLASH_TEXT_H
-#define TRANSLIT_FLASH_TEXT_H
+#ifndef FLASHPORTER_FLASH_TEXT_H
+#define FLASHPORTER_FLASH_TEXT_H
 #include "flash.h"
 
 typedef struct NativeTextFormat {

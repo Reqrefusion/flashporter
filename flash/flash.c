@@ -1182,7 +1182,7 @@ void BitmapData_noise(BitmapData *self, int32_t randomSeed, uint32_t low, uint32
 
 /* ---- Embedded images ----------------------------------------------------- */
 
-const char *Embed_root = "translit_assets";
+const char *Embed_root = "assets";
 
 /* Embedded images: <root>/<name>.argb, the width word (bit 31: run-length coded, tools/port.py
    rle_pixels), the height, the pixels. Read with one fread and decoded: a coded file is 5-10 times

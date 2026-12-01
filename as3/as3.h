@@ -1,16 +1,16 @@
 /* Minimal AS3 runtime used by the line-by-line translation.
  *
- * Conventions (see translit/README.md):
+ * Conventions (see tools/as2c/README.md):
  *   Number           -> double (AS3 Number is an IEEE double)
  *   int / uint       -> int32_t / uint32_t, conversions through AS3_INT/AS3_UINT
  *   obj.method(a)    -> Class_method(obj, a)            (non-virtual / final)
- *   method(a)        -> CALL(self, method, a)           (virtual dispatch)
+ *   method(a)        -> V_Root_method(obj, a)           (virtual dispatch through GameVT)
  *   super.method(a)  -> SUPER(Parent_method(self, a))
  *   x is T           -> as3_is(x, &T_class)
  *   x as T           -> (T *)x  (only after an `is` check or where AS3 casts)
  */
-#ifndef TRANSLIT_AS3_H
-#define TRANSLIT_AS3_H
+#ifndef FLASHPORTER_AS3_H
+#define FLASHPORTER_AS3_H
 #include <math.h>
 #include <stdbool.h>
 #include <stdint.h>

@@ -1,7 +1,7 @@
 /* The sound backend of the platform (platform/3ds/media.c: NDSP; platform/host/media.c: silent, timing
    only), used by flash/sound_backend.c. SOUND_COMPLETE: FlashMediaBackend_finished, polled every frame. */
-#ifndef TRANSLIT_FLASH_MEDIA_H
-#define TRANSLIT_FLASH_MEDIA_H
+#ifndef FLASHPORTER_FLASH_MEDIA_H
+#define FLASHPORTER_FLASH_MEDIA_H
 #include "../as3/as3.h"
 
 /* ---- backend interface (implemented in platform/) ----------------------- */
