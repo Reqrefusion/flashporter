@@ -15,11 +15,9 @@ Raporlar yazıldıkları tarihteki ortak klasörü anlatır: içlerinde geçen s
 | [Açık işler](3DS_AS2C_BIRLESIK_AUDIT.md) | Kalan performans, doğruluk, çevirici ve cihazda doğrulama işlerinin tek listesi |
 | [Performans bulguları](PERFORMANCE_FINDINGS.md) | Açık PF kayıtları ve runtime.log alanlarının okunuşu |
 | [Çevrilen oyun kodu](TRANSLATED_GAME_FINDINGS.md) · [Oyun kapsamı](TRANSLATED_GAME_INDEX.md) | Oyunların kendi kodundaki maliyetler; denenen sahneler |
-| [Büyük performans projeleri](history/README.md) | Başlanmamış dört mimari proje |
+| (Büyük performans projeleri notu kaldırıldı) | |
 | [as2c eksikleri](converters/AS2C_GAP_REPORT.md) · [Çevirici karşılaştırması](converters/CONVERTER_GAPS.md) | Desteklenmeyen dil özellikleri ve Flash API'leri |
 
 ## Araştırmalar
 
-- [AS2 / AVM1 fizibilitesi](as2/AS2_CONVERTER_FEASIBILITY.md) ([AS2 klasörü](as2/README.md))
-- [Flash dönüşüm yöntemleri](FLASH_CONVERTER_RECOMMENDATIONS.md),
-  [üçüncü taraf Flash portları](THIRD_PARTY_FLASH_PORT_REVIEW.md), [Flaxe](FLAXE_TOOL_REVIEW.md)
+- (Eski AS2/AVM1 fizibilite araştırması ve üçüncü parti araç incelemeleri kaldırıldı; FlashPorter yalnızca AS3 hedefler.)

@@ -56,7 +56,7 @@ should as2c borrow from the other two?
 > compiles Haxe via a modified hxcpp to 3DSX/CIA with devkitARM/libctru; it recommends Haxe 4.3.7
 > and its APIs change between releases. [CitroEngine](https://github.com/Haxe3DS/CitroEngine)
 > adds a HaxeFlixel-based 2D layer (WIP, no license). Neither is a production path for this
-> project; details in `audit/FLAXE_TOOL_REVIEW.md`.
+> project; details in `removed (Flaxe review deleted)`.
 
 ## AX3 (AS3 -> Haxe)
 
@@ -153,7 +153,7 @@ policy ("only do things that cannot introduce errors; leave logic to humans") ma
 is exactly how not to do it.
 
 **Verdict:** do not adopt. For AS3 -> Haxe, as3hx or AX3 are the serious tools; for 3DS, direct C
-stays. Details: `audit/FLAXE_TOOL_REVIEW.md`.
+stays. Details: `removed (Flaxe review deleted)`.
 
 ## as2c (this project)
 

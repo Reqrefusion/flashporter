@@ -12,7 +12,7 @@ Flixel (flixel/, game/port.c, sync-engine, FlixelExt...): none of that is in Fla
 
 **Current priority (2026-11-25):** make the existing translated AS3 ports work correctly and
 run smoothly on 3DS. AS2/AVM1, Wii and general converter extensions are deferred.
-[Scope and priorities](../audit/as2/AS2_CONVERTER_FEASIBILITY.md)
+(AS2/AVM1 kapsam notu kaldırıldı)
 
 ## State (2026-11-23)
 

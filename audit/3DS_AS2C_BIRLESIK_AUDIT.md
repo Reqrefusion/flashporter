@@ -12,12 +12,12 @@ Kural: oyunların kendi kodu (çevrilen Flixel dahil) değiştirilmez. Oyun kodu
 
 | İş | Durum ve ölçüm |
 | --- | --- |
-| Snailiad'ın dünya kurulum karesi (2833) | Azahar'da 15,5 s → 13,4 s → **10,0 s** (genel dizgi, `split`, sayı ve `indexOf` yolları). Kalan iki kaynak: mini haritanın `FlxSprite.play` isim araması (türsüz dizide dinamik `.name` okuması, karesel) ve dünya haritasının 954.512 sayılık CSV'si. Genel yön: çeviricinin türsüz dizinin eleman türünü çıkarıp dinamik okumayı doğrudan alan okumasına çevirmesi. [Büyük projeler](history/AS2C_3DS_BUYUK_PERFORMANS_IYILESTIRMELERI_2026-11-26.md) |
+| Snailiad'ın dünya kurulum karesi (2833) | Azahar'da 15,5 s → 13,4 s → **10,0 s** (genel dizgi, `split`, sayı ve `indexOf` yolları). Kalan iki kaynak: mini haritanın `FlxSprite.play` isim araması (türsüz dizide dinamik `.name` okuması, karesel) ve dünya haritasının 954.512 sayılık CSV'si. Genel yön: çeviricinin türsüz dizinin eleman türünü çıkarıp dinamik okumayı doğrudan alan okumasına çevirmesi. (büyük performans projeleri notu kaldırıldı)() |
 | Major işaretleme sürerken düşen kareler | Nursery'den sonra Snailiad ortalaması 57 FPS. İşaretleme sürerken 60 karelik pencereler 46–51 FPS'e düşüyor, oyun karesi 11,7'den ~13,9 ms'ye çıkıyor. Bunun bariyerden mi yoksa adımdan mı geldiği henüz ayrılmadı. |
 | Runtime bloklarının genç olmaması | Dizgiler, Array'ler ve closure'lar doğduklarında eski sayılıyor. Eski heap'in karede büyüdüğü ~6 KB'nin ~3,5 KB'ı bunlardan. |
 | Snailiad kare 4369 | 607 ms, oyunun kendi kodunda (toplayıcı değil). |
-| Kingdom render target değişimleri (PF-09) | Karede 27–47 hedef değişimi, 60 karede 42–84 kuyruk yeniden başlatması. Çözüm: GPU komutlarını hedefe göre gruplamak ([proje 3](history/AS2C_3DS_BUYUK_PERFORMANS_IYILESTIRMELERI_2026-11-26.md#3-gpuda-yüzey-sürümlerine-göre-çizimleri-planlamak)). Kingdom'un FPS'ini şu an daha çok GC ve oyun işi sınırlıyor. |
-| Üretilen nesnelerin yalnız referans alanlarını taramak | Başlanmadı ([proje 4](history/AS2C_3DS_BUYUK_PERFORMANS_IYILESTIRMELERI_2026-11-26.md#4-üretilen-nesnelerde-gcnin-yalnız-referans-alanlarını-taraması)). |
+| Kingdom render target değişimleri (PF-09) | Karede 27–47 hedef değişimi, 60 karede 42–84 kuyruk yeniden başlatması. Çözüm: GPU komutlarını hedefe göre gruplamak ((proje 3)(#3-gpuda-yüzey-sürümlerine-göre-çizimleri-planlamak)). Kingdom'un FPS'ini şu an daha çok GC ve oyun işi sınırlıyor. |
+| Üretilen nesnelerin yalnız referans alanlarını taramak | Başlanmadı ((proje 4)(#4-üretilen-nesnelerde-gcnin-yalnız-referans-alanlarını-taraması)). |
 | citro3d'nin her hedef değişiminde veri önbelleğini boşaltması | Snailiad profilinde ~%7. Bayrakları citro3d kaynağı olmadan doğrulanamadığı için değiştirilmedi. |
 | Fear Less! Azahar zirvesi | 600–659 penceresinde 130 ms güncelleme; aynı kayıt PC'de en çok 1,33 ms. Kaynağı bulunmadı. |
 | Diğer ölçüm ve iş yükü kayıtları | PF-05, PF-10, PF-11, PF-12, PF-14, PF-19, PF-21: [performans bulguları](PERFORMANCE_FINDINGS.md). |
