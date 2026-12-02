@@ -20,6 +20,7 @@ Raporlar yazıldıkları tarihteki ortak klasörü anlatır: içlerinde geçen s
 | [Eksik Flash API envanteri](converters/missing_flash_api.csv) | 219 eksik Flash API sinifi (20 High, 125 Medium, 74 Low) |
 | [Online (ağ) özellikleri](FLASH_ONLINE_FEATURES_AUDIT.md) | Flash online özellikleri, 3DS'te yapılabilirlik, HTTP/Socket/multiplayer planı |
 | [AS2 API eksikleri](AS2_API_GAPS_AUDIT.md) | AS2/AVM1 destegi yok; AS2 API siniflari ve farklar |
+| [AS2 vs AS3 detayli karsilastirma](AS2_VS_AS3_DETAILED_COMPARISON.md) | AS2 ve AS3 API'lerinin FlashPorter perspektifinden detayli karsilastirmasi (286 sinif, fark kategorileri) |
 
 ## Araştırmalar
 
