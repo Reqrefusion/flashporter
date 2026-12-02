@@ -958,6 +958,61 @@ const char *any_to_str_slow(Any a)
 	}
 }
 
+static bool is_xml(Any v)
+{
+	return v.tag == ANY_T_OBJ && v.u.p != NULL && ((const As3Object *)v.u.p)->klass == &As3Xml_class;
+}
+
+/* an XMLList: here a list whose first item is an XML (an empty list stays an Array) */
+static bool is_xml_list(Any v)
+{
+	if (v.tag != ANY_T_OBJ || v.u.p == NULL || !as3_is_list_class(((const As3Object *)v.u.p)->klass))
+		return false;
+	const As3List *l = v.u.p;
+	return l->length > 0 && is_xml(LIST_AT(l, 0));
+}
+
+/* E4X equality (ECMA-357 11.5.1) when a side is XML or an XMLList: 1 / 0, or -1 when neither is.
+   An XMLList: each item against the other list's, or its one item against the other value. Two XML with
+   simple content (text only): their text; else their markup (ADAPTATION: E4X compares the trees, the
+   order of attributes does not count; here the markup text does). XML and any other value: ToString of
+   both. The number path compared numbers and true / false as numbers: <hasWeaponOne>true</hasWeaponOne>
+   == true was false, and Snailiad read every flag of its save as false (a picked-up weapon was gone after
+   a restart, 2026-12-02, T_XmlEqualsBool) */
+static int e4x_eq(Any a, Any b)
+{
+	bool la = is_xml_list(a), lb = is_xml_list(b);
+	if (la || lb) {
+		const As3List *l = la ? a.u.p : b.u.p;
+		Any other = la ? b : a;
+		if (la && lb) {
+			const As3List *m = b.u.p;
+			if (l->length != m->length)
+				return 0;
+			for (uint32_t i = 0; i < l->length; i++)
+				if (!any_eq(LIST_AT(l, i), LIST_AT(m, i)))
+					return 0;
+			return 1;
+		}
+		return l->length == 1 ? any_eq(LIST_AT(l, 0), other) : 0;
+	}
+	bool xa = is_xml(a), xb = is_xml(b);
+	if (!xa && !xb)
+		return -1;
+	if (xa && xb) {
+		const As3Xml *x = a.u.p, *y = b.u.p;
+		if (x == y)
+			return 1;
+		bool sx = x->childList->length == 0, sy = y->childList->length == 0;
+		if (sx && sy)
+			return strcmp(x->text ? x->text : "", y->text ? y->text : "") == 0;
+		return strcmp(Xml_toXMLString(x), Xml_toXMLString(y)) == 0;
+	}
+	Any other = xa ? b : a;
+	const char *sx = Xml_toString(xa ? a.u.p : b.u.p), *so = any_to_str(other);
+	return sx != NULL && so != NULL && strcmp(sx, so) == 0;
+}
+
 bool any_eq(Any a, Any b)
 {
 	if (a.tag <= ANY_T_NULL || b.tag <= ANY_T_NULL)
@@ -965,20 +1020,22 @@ bool any_eq(Any a, Any b)
 	if (a.tag == ANY_T_STR && b.tag == ANY_T_STR)
 		return strcmp(a.u.s, b.u.s) == 0;
 	if (a.tag >= ANY_T_OBJ || b.tag >= ANY_T_OBJ) {
+		int x = e4x_eq(a, b);
+		if (x >= 0)
+			return x == 1;
+		/* an Array and a number or Boolean: AS3's ToPrimitive, its text read as a number ([5] == 5, [] == 0) */
+		{
+			Any o = a.tag >= ANY_T_OBJ ? a : b, v = a.tag >= ANY_T_OBJ ? b : a;
+			if ((v.tag == ANY_T_NUM || v.tag == ANY_T_BOOL) && o.tag == ANY_T_OBJ && o.u.p != NULL &&
+				as3_is_list_class(((As3Object *)o.u.p)->klass)) {
+				const char *so = any_to_str(o);
+				return so != NULL && as3_str_num(so) == any_to_num(v);
+			}
+		}
 		/* an XML attribute list compares as its text; everything else by identity */
 		if (a.tag == ANY_T_STR || b.tag == ANY_T_STR) {
 			const char *sa = any_to_str(a), *sb = any_to_str(b);
 			return sa && sb && strcmp(sa, sb) == 0;
-		}
-		/* E4X: XML (or a one-node XMLList) and a number or Boolean compare as text
-		   (npc_list.(ID == 3): the ID element's text "3") */
-		{
-			Any o = a.tag >= ANY_T_OBJ ? a : b, v = a.tag >= ANY_T_OBJ ? b : a;
-			if ((v.tag == ANY_T_NUM || v.tag == ANY_T_BOOL) && o.tag == ANY_T_OBJ && o.u.p != NULL &&
-				(((As3Object *)o.u.p)->klass == &As3Xml_class || as3_is_list_class(((As3Object *)o.u.p)->klass))) {
-				const char *so = any_to_str(o);
-				return so != NULL && as3_str_num(so) == any_to_num(v);
-			}
 		}
 		if (a.tag == ANY_T_OBJ && b.tag == ANY_T_OBJ && a.u.p != b.u.p && ((As3Object *)a.u.p)->klass == &As3Closure_class &&
 			((As3Object *)b.u.p)->klass == &As3Closure_class) {
@@ -2980,11 +3037,6 @@ As3Xml *Xml_first(const As3List *list)
 	if (list == NULL || list->length == 0 || LIST_AT(list, 0).tag != ANY_T_OBJ)
 		return NULL;
 	return LIST_AT(list, 0).u.p;
-}
-
-static bool is_xml(Any v)
-{
-	return v.tag == ANY_T_OBJ && v.u.p != NULL && ((As3Object *)v.u.p)->klass == &As3Xml_class;
 }
 
 /* E4X ToString of a value that becomes text: null is "null" (never a NULL text, which the writer read) */

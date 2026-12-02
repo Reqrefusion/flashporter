@@ -175,6 +175,16 @@ extern uint32_t (*as3_gc_now_ms)(void);
    free before each collection (2026-11-21). */
 extern uint32_t (*as3_gc_free_kb)(void);
 extern void (*as3_gc_oom_hook)(void); /* platform: more about the heap, written before an OUT OF MEMORY ends the program */
+/* THE TWO-ENDED HEAP (as3gc.c): the platform gives the top of its heap, the variable that limits malloc's growth
+   (the 3DS: newlib's sbrk reads fake_heap_end at every call) and how to read the end of malloc's memory now
+   (sbrk(0)), before the first allocation. The pool's superblocks then come from the top down and malloc's
+   memory from the bottom up: the two no longer cut each other's holes. as3_gc_region_bytes: what the pool
+   took that way (malloc's own counts, mallinfo, do not include it). */
+void as3_gc_heap_region(char *top, char **mallocLimit, char *(*mallocTop)(void));
+size_t as3_gc_region_bytes(void);
+/* the platform's heap map (that hook): what malloc'd memory [p, p + n) holds, 'P' the collector's pool, 'B' one
+   of its large blocks, '?' other C memory */
+char as3_gc_memory_kind(const void *p, size_t n);
 /* engine: give back what can be made again (caches), called when memory ran out, before the last try */
 extern void (*as3_gc_squeeze_hook)(void);
 /* where the memory is, one line (as3gc.c): big blocks, dead ones waiting, the pool, the collector's tables */
@@ -227,6 +237,7 @@ static inline void *as3_wb_ptr(const void *p)
    be pointed to from older ones; the next minor collection scans the blocks that hold those places */
 extern bool as3_gc_nursery;        /* the platform: young blocks and minor collections */
 extern bool as3_gc_failTables;     /* tests (@weak_full, @final_full): the weak and finalizer tables cannot grow */
+extern bool as3_gc_tablesNeedReserve; /* tests (@gc_table_reserve): the collector's tables cannot grow while any of its reserves (the reserve, the table reserve) is held: both must be given up */
 extern bool as3_gc_noPageIndex;    /* tests (run_tests.py @find_nopage): the marking without its page index */
 extern bool as3_gc_remembering;    /* nursery on and no major marking (as3gc.c) */
 extern size_t as3_gc_nurseryBytes; /* a minor collection after this many young bytes */

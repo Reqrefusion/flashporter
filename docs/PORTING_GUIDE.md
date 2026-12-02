@@ -348,3 +348,19 @@ errors name the override's own lines. `translated/` and the AS3 sources stay as 
     pointed to were already freed. C code that keeps its own list of collector objects asks
     `as3_gc_doomed(p)` before touching what `p` points to. run_tests.py has a `pool` line (a build
     without ASan) for such bugs.
+22. **Free memory is not room: read the heap map.** Snailiad's NEW GAME during a loaded game ran out with
+    17-34 MB free: no hole of 1-1.9 MB (a tilemap's `_rects`, a collector list). At an OUT OF MEMORY the
+    3DS runtime.log now has the heap map (`platform/flash/main_3ds.c` heap_map): the holes by size, the
+    largest ones with what is beside them (P pool, B large block, ? other C memory) and a picture of the
+    heap. It showed the pool's 256 KB superblocks cut into every hole the large blocks left. Since then
+    the heap is TWO-ENDED (`as3.h as3_gc_heap_region`): superblocks from the top down, malloc from the
+    bottom up, newlib's limit (`fake_heap_end`) moved with the pool (test `@heap_region`). The nursery
+    does not help here: nothing moves, it only frees young blocks sooner. The collector's own lists grow
+    through `gc_table_grow` (the reserve, then a 1 MB table reserve, then a logged OUT OF MEMORY),
+    never a silent `abort()` (`@gc_table_reserve`).
+23. **E4X `==` compares text, not numbers.** `<flag>true</flag> == true` is true in Flash (ECMA-357
+    11.5.1: XML with simple content and any other value compare as strings; XML and XML, XMLList and
+    XMLList by content). The runtime compared numbers, NaN == 1: Snailiad read every flag of its save as
+    false (a picked-up weapon was gone after a restart) and Anodyne's `xml.@alive == true` too.
+    `as3rt.c any_eq` / `e4x_eq`, attributes in `emit.py` (kind "attr"); tests T_XmlEqualsBool,
+    T_XmlEqualsE4X. Identity is `===`.

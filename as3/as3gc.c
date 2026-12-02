@@ -572,8 +572,96 @@ static void *aligned_block(size_t bytes)
 #endif
 }
 
+/* THE TWO-ENDED HEAP (as3.h as3_gc_heap_region): the pool's superblocks come from the top of the heap down,
+   malloc's blocks (the large ones, the program's C memory) from the bottom up, and the line between them
+   moves. Taken from malloc, the 256 KB superblocks went into the holes the large blocks left and cut them
+   up: Snailiad's NEW GAME had 17-34 MB free and no room for 1 MB (the heap map: pool and large blocks
+   side by side over the whole heap, Azahar, 2026-12-02). The region holds superblocks only: a new one is
+   a free one of the region (the highest: the bottom one frees first) or the one below its bottom, while
+   that stays above malloc's top; malloc's limit (newlib's sbrk: fake_heap_end) follows the bottom down, and
+   up again when the bottom superblocks are given back. Without a region (the PC) or when the region has no
+   room: malloc, as before. */
+#define REGION_MAX_FREE 2048u
+static char *regionTop, *regionFloor;  /* the region is [regionFloor, regionTop) */
+static char **regionMallocLimit;       /* the platform's malloc limit, kept at regionFloor */
+static char *(*regionMallocTop)(void); /* where malloc's memory ends now */
+static char *regionFree[REGION_MAX_FREE]; /* the region's superblocks given back, above its bottom */
+static uint32_t regionFreeCount;
+
+void as3_gc_heap_region(char *top, char **mallocLimit, char *(*mallocTop)(void))
+{
+	top = (char *)((uintptr_t)top & ~(uintptr_t)(SUPER_BYTES - 1));
+	regionTop = regionFloor = top;
+	regionMallocLimit = mallocLimit, regionMallocTop = mallocTop;
+	regionFreeCount = 0;
+	if (regionMallocLimit != NULL)
+		*regionMallocLimit = regionFloor;
+}
+
+size_t as3_gc_region_bytes(void)
+{
+	return (size_t)(regionTop - regionFloor);
+}
+
+static void *region_take(void)
+{
+	if (regionTop == NULL)
+		return NULL;
+	if (regionFreeCount > 0) { /* the highest: the ones near the bottom free first and give the line back */
+		uint32_t best = 0;
+		for (uint32_t i = 1; i < regionFreeCount; i++)
+			if (regionFree[i] > regionFree[best])
+				best = i;
+		char *p = regionFree[best];
+		regionFree[best] = regionFree[--regionFreeCount];
+		return p;
+	}
+	char *below = regionFloor - SUPER_BYTES;
+	if (below < regionFloor && regionMallocTop != NULL && below >= regionMallocTop()) {
+		regionFloor = below;
+		if (regionMallocLimit != NULL)
+			*regionMallocLimit = regionFloor;
+		return below;
+	}
+	return NULL;
+}
+
+static bool region_has(const void *p)
+{
+	return regionTop != NULL && (const char *)p >= regionFloor && (const char *)p < regionTop;
+}
+
+static void region_give(char *p)
+{
+	if (p != regionFloor) {
+		if (regionFreeCount < REGION_MAX_FREE) {
+			regionFree[regionFreeCount++] = p;
+			return;
+		}
+		/* (no room to list it: it stays the pool's, unused) */
+		return;
+	}
+	regionFloor += SUPER_BYTES;
+	for (bool moved = true; moved;) { /* the free ones that are now the bottom go back to malloc too */
+		moved = false;
+		for (uint32_t i = 0; i < regionFreeCount; i++)
+			if (regionFree[i] == regionFloor) {
+				regionFree[i] = regionFree[--regionFreeCount];
+				regionFloor += SUPER_BYTES;
+				moved = true;
+				break;
+			}
+	}
+	if (regionMallocLimit != NULL)
+		*regionMallocLimit = regionFloor;
+}
+
 static void free_super(void *p)
 {
+	if (region_has(p)) {
+		region_give(p);
+		return;
+	}
 #if defined(_WIN32)
 	_aligned_free(p);
 #else
@@ -620,7 +708,9 @@ static void *aligned_chunk(void)
 	/* no room for a whole superblock (the free memory is in holes of less than 1 MB: Snailiad on the
 	   3DS, 10 MB free, OUT OF MEMORY for 24 bytes, 2026-11-22): a lone chunk */
 	uint32_t all = (1u << SUPER_CHUNKS) - 1u;
-	char *base = aligned_block(SUPER_BYTES);
+	char *base = region_take(); /* the two-ended heap: from the top (above) */
+	if (base == NULL)
+		base = aligned_block(SUPER_BYTES);
 	if (base == NULL) {
 		all = 1u;
 		base = aligned_block(CHUNK_BYTES);
@@ -1035,11 +1125,60 @@ static void reserve_give_up(void)
 	reserveHeld = 0;
 }
 
-/* one piece more, up to all of them (at a safe point) */
+/* THE TABLE RESERVE: memory only the collector's own tables get (gc_table_grow), never an allocation of the
+   program. The reserve above goes to the program's allocations in a rush (rush): Snailiad's NEW GAME builds
+   the new world in one long frame while the old one still lives, the rush used the reserve up, no safe point
+   came to take it again, and the collection that would have freed the old world could not grow a 32 KB
+   list: OUT OF MEMORY (Azahar, 2026-12-02). Taken first at a safe point, in pieces made one after the
+   other (freed together they are one hole again). */
+#define TABLE_RESERVE_BYTES (1u << 20)
+#define TABLE_RESERVE_PIECE (256u << 10)
+static void *tableReserve[TABLE_RESERVE_BYTES / TABLE_RESERVE_PIECE];
+static uint32_t tableReserveHeld;
+
+/* one piece more, up to all of them (at a safe point): the table reserve first */
 static void reserve_take(void)
 {
+	if (tableReserveHeld < TABLE_RESERVE_BYTES / TABLE_RESERVE_PIECE) {
+		if ((tableReserve[tableReserveHeld] = malloc(TABLE_RESERVE_PIECE)) != NULL)
+			tableReserveHeld++;
+		return;
+	}
 	if (reserveHeld < RESERVE_BYTES / RESERVE_PIECE && (reserve[reserveHeld] = malloc(RESERVE_PIECE)) != NULL)
 		reserveHeld++;
+}
+
+extern bool as3_gc_tablesNeedReserve;
+/* a collector table (its own lists: the block index, the marking list, the survivors ...) grown to `bytes`.
+   Memory short: the reserve goes back to malloc and the growth is tried again, then the table reserve
+   (both are taken again at safe points once no marking goes on). Each of these was realloc then abort()
+   at once, with the reserve held: Snailiad's NEW GAME during a loaded game builds the new world while the
+   old one still lives, and a minor collection inside PlayState_setup could not grow its list (abort in
+   mark, Azahar, 2026-12-02, @gc_table_reserve). Only when there is no room even then: OUT OF MEMORY in
+   the log, then abort. */
+static void *gc_table_grow(void *p, size_t bytes, const char *what)
+{
+	void *grown = as3_gc_tablesNeedReserve && (reserveHeld || tableReserveHeld) ? NULL : realloc(p, bytes);
+	if (grown == NULL && reserveHeld) {
+		reserve_give_up();
+		grown = as3_gc_tablesNeedReserve && tableReserveHeld ? NULL : realloc(p, bytes);
+	}
+	if (grown == NULL && tableReserveHeld) {
+		for (uint32_t i = 0; i < tableReserveHeld; i++)
+			free(tableReserve[i]);
+		tableReserveHeld = 0;
+		grown = realloc(p, bytes);
+	}
+	if (grown == NULL) {
+		char line[160];
+		snprintf(line, sizeof line, "OUT OF MEMORY: the collector's %s could not grow to %lu KB", what,
+			(unsigned long)(bytes / 1024));
+		report(line);
+		if (as3_gc_oom_hook != NULL)
+			as3_gc_oom_hook();
+		abort();
+	}
+	return grown;
 }
 
 /* RUSH: memory ran short in an incremental program (no room for a pool chunk or a large block). Ending
@@ -1277,9 +1416,7 @@ void *as3_gc_alloc(size_t size, unsigned flags)
 	GcHeader *h = (GcHeader *)(base + BIGX);
 	if (blockCount == blockCap) {
 		uint32_t cap = blockCap ? blockCap * 2 : 4096;
-		GcHeader **grown = realloc(blocks, cap * sizeof *grown);
-		if (grown == NULL)
-			abort();
+		GcHeader **grown = gc_table_grow(blocks, cap * sizeof *grown, "block index");
 		blocks = grown, blockCap = cap;
 	}
 	h->size = (uint32_t)size;
@@ -1674,9 +1811,7 @@ static void mark(GcHeader *h)
 		return;
 	if (todoCount == todoCap) {
 		uint32_t cap = todoCap ? todoCap * 2 : 1024;
-		GcHeader **grown = realloc(todo, cap * sizeof *grown);
-		if (grown == NULL)
-			abort(); /* no memory left even for the collector's own list */
+		GcHeader **grown = gc_table_grow(todo, cap * sizeof *grown, "marking list");
 		todo = grown, todoCap = cap;
 	}
 	todo[todoCount++] = h;
@@ -2515,6 +2650,7 @@ static void verify_marks(void)
 bool as3_gc_nursery;            /* as3.h: the platform turns it on */
 bool as3_gc_noPageIndex;        /* as3.h: a test of find() without the page index (its malloc failed) */
 bool as3_gc_failTables;         /* as3.h: tests: the weak cell list and the finalizer table cannot grow */
+bool as3_gc_tablesNeedReserve; /* as3.h: tests: the collector's tables cannot grow while a reserve is held */
 bool as3_gc_remembering;        /* as3.h: nursery on and no major marking: stores are noted */
 size_t as3_gc_nurseryBytes = (size_t)1u << 20; /* as3.h: a minor collection after this many young bytes */
 uint32_t as3_gc_minorStress; /* as3.h: tests */
@@ -2569,9 +2705,7 @@ static void list_push(GcHeader ***list, uint32_t *count, uint32_t *cap, GcHeader
 {
 	if (*count == *cap) {
 		uint32_t c = *cap ? *cap * 2 : 1024;
-		GcHeader **grown = realloc(*list, c * sizeof *grown);
-		if (grown == NULL)
-			abort(); /* no memory even for the collector's own list */
+		GcHeader **grown = gc_table_grow(*list, c * sizeof *grown, "block list");
 		*list = grown, *cap = c;
 	}
 	(*list)[(*count)++] = h;
@@ -2630,9 +2764,7 @@ void as3_gc_note_place(const void *slot)
 void as3_gc_store_full(void)
 {
 	size_t n = (size_t)(as3_gc_storeTop - storeBase), cap = storeBase ? (size_t)(as3_gc_storeEnd - storeBase) * 2 : 16384;
-	void **grown = realloc(storeBase, cap * sizeof *grown);
-	if (grown == NULL)
-		abort();
+	void **grown = gc_table_grow(storeBase, cap * sizeof *grown, "store list");
 	storeBase = grown;
 	as3_gc_storeTop = grown + n;
 	as3_gc_storeEnd = grown + cap;
@@ -2694,9 +2826,7 @@ static void remember_scan(GcHeader *h)
 	h->flags |= GC_REMEMBERED;
 	if (rememberedCount == rememberedCap) {
 		uint32_t c = rememberedCap ? rememberedCap * 2 : 1024;
-		GcHeader **grown = realloc(remembered, c * sizeof *grown);
-		if (grown == NULL)
-			abort();
+		GcHeader **grown = gc_table_grow(remembered, c * sizeof *grown, "remembered list");
 		remembered = grown, rememberedCap = c;
 	}
 	remembered[rememberedCount++] = h;
@@ -3148,9 +3278,7 @@ static void born(GcHeader *h)
 		return;
 	if (freshCount == freshCap) {
 		uint32_t cap = freshCap ? freshCap * 2 : 1024;
-		GcHeader **grown = realloc(fresh, cap * sizeof *grown);
-		if (grown == NULL)
-			abort();
+		GcHeader **grown = gc_table_grow(fresh, cap * sizeof *grown, "fresh list");
 		fresh = grown, freshCap = cap;
 	}
 	fresh[freshCount++] = h;
@@ -3177,9 +3305,7 @@ static void fresh_to_todo(void)
 		uint32_t cap = todoCap ? todoCap : 1024;
 		while ((uint64_t)todoCount + freshCount > cap)
 			cap *= 2;
-		GcHeader **grown = realloc(todo, cap * sizeof *grown);
-		if (grown == NULL)
-			abort();
+		GcHeader **grown = gc_table_grow(todo, cap * sizeof *grown, "marking list");
 		todo = grown, todoCap = cap;
 	}
 	memcpy(todo + todoCount, fresh, (size_t)freshCount * sizeof *fresh);
@@ -3920,4 +4046,25 @@ void as3_gc_census(void *out)
 			cntKind[3], (unsigned long)byKind[3], cntKind[4], (unsigned long)byKind[4], cntKind[5]);
 	}
 	free(rows);
+}
+
+/* diagnosis (the platform's heap map at an OUT OF MEMORY, as3.h): what the malloc'd memory [p, p + n)
+   holds: 'P' a pool superblock (or lone chunk), 'B' a large block, '?' neither (the program's own C
+   memory: textures' records, sound, the collector's tables) */
+char as3_gc_memory_kind(const void *p, size_t n)
+{
+	uintptr_t lo = (uintptr_t)p, hi = lo + n;
+#ifdef GC_POOL
+	for (uint32_t i = 0; i < superCount; i++) {
+		uintptr_t b = (uintptr_t)supers[i].base;
+		if (b < hi && b + SUPER_SIZE(supers[i]) > lo)
+			return 'P';
+	}
+#endif
+	for (uint32_t i = 0; i < blockCount; i++) {
+		uintptr_t b = (uintptr_t)big_of(blocks[i]), e = (uintptr_t)payload(blocks[i]) + blocks[i]->size;
+		if (b < hi && e > lo)
+			return 'B';
+	}
+	return '?';
 }

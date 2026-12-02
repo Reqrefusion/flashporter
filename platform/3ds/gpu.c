@@ -1033,6 +1033,47 @@ static inline const GpuCmd *piece_of(const GpuCmd *c, int k, float dx, bool shif
 	return buf;
 }
 
+/* the strips of command c (segN > 0) from target t whose pixel (0,0) is source pixel (ox,oy): what every
+   strip shares (filter, tint, texture) is set up once and each strip goes from its GpuSeg straight to
+   C2D_DrawImage, with the same arithmetic as quad() (the same picture, float for float). Before, every
+   strip was copied into a whole GpuCmd (Gpu_segCmd) and went through quad_target and quad: ~3.7 us a
+   strip, 1468 strips an eye, 5.4 ms an eye (KingdomGen's water, Azahar, 2026-11-28). A strip that is
+   turned (its b or the command's c not 0) or a narrow texture takes the general path. */
+static void strips_target(Target *t, float ox, float oy, const GpuCmd *c, const Place *pl, int eye, bool shifted)
+{
+	set_filter(&t->tex, &t->smooth, c->smooth);
+	int pw = t->tw, ph = t->th;
+	float ta = c->tint[3] * pl->tint[3];
+	C2D_ImageTint tint;
+	C2D_PlainImageTint(&tint, C2D_Color32f(c->tint[0] * pl->tint[0] * ta, c->tint[1] * pl->tint[1] * ta, c->tint[2] * pl->tint[2] * ta, ta), 1.0f);
+	Tex3DS_SubTexture sub;
+	C2D_Image image = {&t->tex, &sub};
+	const GpuSeg *g = &Gpu_list.segs[c->seg0];
+	for (int k = 0; k < c->segN; k++, g++) {
+		float dx = shifted && eye ? (float)g->dx : 0;
+		if (g->b != 0 || c->c != 0 || quadNarrow) {
+			GpuCmd q = Gpu_segCmd(&Gpu_list, c, k);
+			q.smooth = c->smooth;
+			quad(&t->tex, pw, ph, ox, oy, &q, dx, pl);
+			continue;
+		}
+		if (g->sw <= 0 || g->sh <= 0)
+			continue;
+		profQuads[profEye]++;
+		float u = g->sx - ox, v = g->sy - oy;
+		sub = (Tex3DS_SubTexture){(u16)g->sw, (u16)g->sh, u / pw, 1.0f - v / ph, (u + g->sw) / pw, 1.0f - (v + g->sh) / ph};
+		float scaleX = g->a, scaleY = c->d;
+		float x = g->a * g->sx + c->c * g->sy + g->tx + dx, y = g->b * g->sx + c->d * g->sy + g->ty;
+		if (scaleX < 0)
+			x += g->sw * scaleX;
+		if (scaleY < 0)
+			y += g->sh * scaleY;
+		C2D_DrawParams params = {{pl->ox + x * pl->scale, pl->oy + y * pl->scale, g->sw * scaleX * pl->scale, g->sh * scaleY * pl->scale},
+			{0, 0}, 0.5f, 0};
+		C2D_DrawImage(image, &params, &tint);
+	}
+}
+
 /* draws the picture of command c (whatever its source is). A command with strips (GpuCmd segN: a
    DisplacementMapFilter) finds its source, blend and filter once and draws every strip in one loop: ~1300
    commands of their own were looked up and set up one by one (Kingdom's water, 2026-11-27). shifted: dx is
@@ -1067,10 +1108,10 @@ static void image_now(const GpuCmd *c, float dx, const Place *pl, int eye, bool 
 		}
 		Target *s = surface_of(c->src, false);
 		if (s != NULL) {
-			for (int i = 0; i < n; i++) {
-				const GpuCmd *q = piece_of(c, i, dx, shifted, eye, &buf, &d);
-				quad_target(s, 0, 0, q, d, pl);
-			}
+			if (c->segN > 0)
+				strips_target(s, 0, 0, c, pl, eye, shifted);
+			else
+				quad_target(s, 0, 0, c, dx, pl);
 			Gpu3ds_diag[3]++;
 		} else if (c->src->gpuSeed && BitmapData_pixelsNow(c->src) != NULL) {
 			/* just became a surface and nothing was drawn into it yet: its CPU pixels */
@@ -1087,11 +1128,12 @@ static void image_now(const GpuCmd *c, float dx, const Place *pl, int eye, bool 
 	} else if (c->src->gpuView) {
 		/* a camera's own picture as the source: its rectangle of the scene (unzoomed cameras only) */
 		const PortView *v = view_of(c->src);
-		if (v != NULL)
-			for (int i = 0; i < n; i++) {
-				const GpuCmd *q = piece_of(c, i, dx, shifted, eye, &buf, &d);
-				quad_target(&scene[eye], -v->x, -v->y, q, d, pl);
-			}
+		if (v != NULL) {
+			if (c->segN > 0)
+				strips_target(&scene[eye], -v->x, -v->y, c, pl, eye, shifted);
+			else
+				quad_target(&scene[eye], -v->x, -v->y, c, dx, pl);
+		}
 	} else {
 		if (c->smooth)
 			c->src->gpuWhole = true; /* drawn smoothed: one texture, no seams (see PAGE) */

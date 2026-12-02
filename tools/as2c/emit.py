@@ -1180,6 +1180,14 @@ class Emitter:
                 # did not compile for a Number (code scan KS-17)
                 other = b if a.c == "NULL" else a
                 return E("((void)%s, %s)" % (self.paren(other.c), "true" if neg else "false"), "Boolean")
+            if (a.kind == "attr" and bct in num_like) or (b.kind == "attr" and act in num_like):
+                # E4X: an attribute (an XMLList in AS3) against a Boolean or a number compares as text, ToString of
+                # both (ECMA-357 11.5.1): xml.@alive == true is "true" == "true". As a String it was a number
+                # comparison, NaN == 1 (Anodyne's KeyBlock, 2026-12-02, T_XmlEqualsBool). An XMLList is never === one
+                s, other = (a, b) if a.kind == "attr" else (b, a)
+                if strict:
+                    return E("((void)%s, (void)%s, %s)" % (self.paren(a.c), self.paren(b.c), "true" if neg else "false"), "Boolean")
+                return E("%sas3_streq(%s, %s)" % (neg, s.c, self.conv(other, "String")), "Boolean")
             if (act == "const char *" and bct in num_like) or (bct == "const char *" and act in num_like) or \
                     (act == "bool" and bct in NUM_CT) or (bct == "bool" and act in NUM_CT):
                 if strict:
@@ -1202,8 +1210,10 @@ class Emitter:
                         return E("true" if neg else "false", "Boolean")
                     return E("%sany_is_null(%s)" % (neg, self.conv(other, "*", "Any")), "Boolean")
                 return E("%s%s(%s, %s)" % (neg, "any_strict_eq" if strict else "any_eq", self.conv(a, "*", "Any"), self.conv(b, "*", "Any")), "Boolean")
-            if (a.t in ("XML", "XMLList") or b.t in ("XML", "XMLList")) and a.c != "NULL" and b.c != "NULL" and a.t != b.t:
-                # E4X: XML against a String, a number... compares its text (npc_list.(ID == 3))
+            if (a.t in ("XML", "XMLList") or b.t in ("XML", "XMLList")) and a.c != "NULL" and b.c != "NULL" and (a.t != b.t or not strict):
+                # E4X: XML against a String, a number... compares its text (npc_list.(ID == 3)); XML against XML and
+                # XMLList against XMLList by content (any_eq, ECMA-357 11.5.1), not as the same object: x.p == y.p
+                # was false for two <p>5</p> (2026-12-02, T_XmlEqualsE4X). === stays identity
                 return E("%s%s(%s, %s)" % (neg, "any_strict_eq" if strict else "any_eq", self.conv(a, "*", "Any"), self.conv(b, "*", "Any")), "Boolean")
             if (act.startswith("As3") and "Callback" in act) or (bct.startswith("As3") and "Callback" in bct):
                 cb = a if "Callback" in act else b
@@ -1409,11 +1419,12 @@ class Emitter:
         if n.object is None:
             if getattr(self, "e4x_item", None):
                 key = cstr(n.name) if isinstance(n.name, str) else self.conv(self.expr(n.name), "String")
-                return E("Xml_attr(%s, %s)" % (self.e4x_item, key), "String")
+                return E("Xml_attr(%s, %s)" % (self.e4x_item, key), "String", kind="attr")
             return E(self.todo(n, "@attribute outside an E4X filter"), "String")
         obj = self.expr(n.object)
         key = cstr(n.name) if isinstance(n.name, str) else self.conv(self.expr(n.name), "String")
-        return E("Xml_attr(%s, %s)" % (self.conv(obj, "XML"), key), "String")
+        # kind "attr": an E4X attribute (an XMLList in AS3) held as its text; == compares it as text (x_Binary_inner)
+        return E("Xml_attr(%s, %s)" % (self.conv(obj, "XML"), key), "String", kind="attr")
 
     def x_Descend(self, n):
         obj = self.expr(n.object)

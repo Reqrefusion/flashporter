@@ -1213,10 +1213,10 @@ def cmd_azahar(a):
     if a.stereo:
         cmd += ["-Stereo"]
     sd = azahar_sdmc() / "3ds" / DATA_ROOT.split("/")[-1]
-    for old in ("screen_top.bmp", "screen_bottom.bmp", "stderr.txt"):
+    for old in ("screen_top.bmp", "screen_top_right.bmp", "screen_bottom.bmp", "stderr.txt"):
         (sd / old).unlink(missing_ok=True)
     # last run's pictures too: a run that writes none must not leave an old one to compare (audit DER-06)
-    for old in ("azahar_screen_top.png", "azahar_screen_bottom.png"):
+    for old in ("azahar_screen_top.png", "azahar_screen_top_right.png", "azahar_screen_bottom.png"):
         (OUT / old).unlink(missing_ok=True)
     # The saves on the SD card are put aside for the run and back afterwards, as they were: the game starts
     # clean, as the PC runner does, and a player's save is never written over by a test. Before, Anodyne's
@@ -1250,7 +1250,7 @@ def cmd_azahar(a):
                 print("saves put back: %s" % ", ".join(moved))
     # what the console's screens showed at the frozen frame, next to the PC pictures (out/ or translated/out/)
     from PIL import Image
-    for name in ("screen_top", "screen_bottom"):
+    for name in ("screen_top", "screen_top_right", "screen_bottom"):  # top_right: the right eye (3D on)
         if (sd / (name + ".bmp")).exists():
             Image.open(sd / (name + ".bmp")).save(OUT / ("azahar_%s.png" % name))
             print("saved", OUT / ("azahar_%s.png" % name))

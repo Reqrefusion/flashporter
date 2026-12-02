@@ -55,7 +55,8 @@ package
 			trace(cc.self == cc, cc.name);
 			var x:XML = <a b="1"><c>t</c></a>;
 			var xc:XML = copy(x) as XML;
-			trace(xc != x, xc.@b, xc.c);
+			// a new object (!==): E4X == compares XML by content, a copy is == to the original (T_XmlEqualsE4X)
+			trace(xc !== x, xc.@b, xc.c);
 			var box:Box = new Box();
 			box.size = 9;
 			var bc:Object = copy(box);

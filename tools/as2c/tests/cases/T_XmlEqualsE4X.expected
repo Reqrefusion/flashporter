@@ -1,0 +1,11 @@
+xml==xml simple true true true false
+xml==xml complex true false
+attr==bool true false true true true false
+attr strict false
+list two true false
+bool var true true true
+typed bool true true
+as object true true
+cond y
+filter 2
+strict false true

@@ -201,17 +201,131 @@ static void note(const char *line)
 extern u32 __ctru_heap_size;
 /* diagnosis (runtime.log at an OUT OF MEMORY): malloc's own view of the heap */
 extern char *fake_heap_start, *fake_heap_end;
+
+/* THE HEAP MAP (runtime.log at an OUT OF MEMORY): newlib's malloc chunks walked from the start of the heap
+   to its top chunk: the free memory by the size of its holes, the largest holes with what lies on either
+   side of them (as3_gc_memory_kind: P the collector's pool, B its large blocks, ? other C memory), and a
+   picture of the heap, a letter for each MAP_CELL bytes (what fills most of it; . free). Snailiad's NEW
+   GAME found no room for 1.9 MB with 33 MB free in holes (Azahar, 2026-12-02): where are the holes? */
+#define MAP_CELL (512u << 10)
+static void heap_map(void)
+{
+	extern char *__malloc_sbrk_base;
+	extern void *__malloc_av_[];
+	char *p = __malloc_sbrk_base, *top = __malloc_av_[2];
+	if (p == NULL || p == (char *)-1 || top == NULL || top < p)
+		return;
+	if (((uintptr_t)p + 8u) & 7u)
+		p += 8u - (((uintptr_t)p + 8u) & 7u);
+	char *start = p;
+	static const size_t edge[] = {16u << 10, 64u << 10, 256u << 10, 1u << 20, 2u << 20};
+	enum { BUCKETS = 6, LARGEST = 6, CELLS = 256 };
+	uint32_t count[BUCKETS] = {0};
+	size_t bytes[BUCKETS] = {0}, used[3] = {0};
+	struct Hole {
+		char *at;
+		size_t size, beforeSize, afterSize;
+		char before, after;
+	} largest[LARGEST];
+	memset(largest, 0, sizeof largest);
+	static uint32_t cell[CELLS][4]; /* KB of P, B, ?, free in each cell */
+	memset(cell, 0, sizeof cell);
+	size_t cellBytes = MAP_CELL;
+	while ((size_t)(top - start) / cellBytes >= CELLS)
+		cellBytes *= 2;
+	char *prev = NULL;
+	size_t prevSize = 0;
+	char prevKind = '?';
+	bool lost = false;
+	for (uint32_t guard = 0; p < top && guard < 4000000u; guard++) {
+		size_t size = ((size_t *)p)[1] & ~(size_t)3;
+		if (size < 16 || p + size > top) {
+			lost = true;
+			break;
+		}
+		char *next = p + size;
+		bool inUse = next < top ? (((size_t *)next)[1] & 1u) != 0 : true;
+		char kind = inUse ? as3_gc_memory_kind(p + 8, size - 8) : '.';
+		int k = kind == 'P' ? 0 : kind == 'B' ? 1 : kind == '?' ? 2 : 3;
+		size_t c0 = (size_t)(p - start) / cellBytes, c1 = (size_t)(next - 1 - start) / cellBytes;
+		for (size_t c = c0; c <= c1 && c < CELLS; c++) {
+			char *lo = start + c * cellBytes, *hi = lo + cellBytes;
+			char *a = p > lo ? p : lo, *b = next < hi ? next : hi;
+			cell[c][k] += (uint32_t)((size_t)(b - a) / 1024u);
+		}
+		if (inUse) {
+			used[k] += size;
+		} else {
+			int bk = 0;
+			while (bk < BUCKETS - 1 && size >= edge[bk])
+				bk++;
+			count[bk]++, bytes[bk] += size;
+			/* its place among the largest (the one after it is read below, when the walk gets there) */
+			int at = LARGEST;
+			while (at > 0 && largest[at - 1].size < size)
+				at--;
+			if (at < LARGEST) {
+				memmove(&largest[at + 1], &largest[at], sizeof largest[0] * (size_t)(LARGEST - 1 - at));
+				largest[at] = (struct Hole){p, size, prevSize, 0, prev != NULL ? prevKind : '-', '-'};
+			}
+		}
+		for (int i = 0; i < LARGEST; i++)
+			if (largest[i].at != NULL && largest[i].at + largest[i].size == p)
+				largest[i].after = kind, largest[i].afterSize = size;
+		prev = p, prevSize = size, prevKind = kind;
+		p = next;
+	}
+	size_t topSize = ((size_t *)top)[1] & ~(size_t)3;
+	char line[300];
+	snprintf(line, sizeof line, "heap map: in use pool %lu KB, large blocks %lu KB, other %lu KB; top chunk %lu KB%s",
+		(unsigned long)(used[0] / 1024), (unsigned long)(used[1] / 1024), (unsigned long)(used[2] / 1024),
+		(unsigned long)(topSize / 1024), lost ? " (the walk lost its way: what follows is partial)" : "");
+	note(line);
+	snprintf(line, sizeof line, "   free holes: <16K %lu (%lu KB), <64K %lu (%lu KB), <256K %lu (%lu KB), <1M %lu (%lu KB), <2M %lu (%lu KB), >=2M %lu (%lu KB)",
+		(unsigned long)count[0], (unsigned long)(bytes[0] / 1024), (unsigned long)count[1], (unsigned long)(bytes[1] / 1024),
+		(unsigned long)count[2], (unsigned long)(bytes[2] / 1024), (unsigned long)count[3], (unsigned long)(bytes[3] / 1024),
+		(unsigned long)count[4], (unsigned long)(bytes[4] / 1024), (unsigned long)count[5], (unsigned long)(bytes[5] / 1024));
+	note(line);
+	int n = snprintf(line, sizeof line, "   largest holes (before|hole|after):");
+	for (int i = 0; i < LARGEST && largest[i].at != NULL && n < (int)sizeof line - 40; i++)
+		n += snprintf(line + n, sizeof line - (size_t)n, " %c%lu|%lu|%c%lu", largest[i].before,
+			(unsigned long)(largest[i].beforeSize / 1024), (unsigned long)(largest[i].size / 1024), largest[i].after,
+			(unsigned long)(largest[i].afterSize / 1024));
+	note(line);
+	char map[CELLS + 1];
+	size_t cells = (size_t)(top - start) / cellBytes + 1;
+	if (cells > CELLS)
+		cells = CELLS;
+	for (size_t c = 0; c < cells; c++) {
+		int best = 3;
+		for (int k = 0; k < 3; k++)
+			if (cell[c][k] > cell[c][best])
+				best = k;
+		map[c] = "PB?."[best];
+	}
+	map[cells] = 0;
+	snprintf(line, sizeof line, "   heap picture, %lu KB a letter (P pool, B large blocks, ? other, . free):", (unsigned long)(cellBytes / 1024));
+	note(line);
+	for (size_t c = 0; c < cells; c += 100) {
+		snprintf(line, sizeof line, "   %.100s", map + c);
+		note(line);
+	}
+}
+
 static void heap_report(void)
 {
 	if (recFile != NULL)
 		fflush(recFile); /* the recorded play up to here: it can be played again */
 	struct mallinfo mi = mallinfo();
-	char line[200];
+	char line[300];
 	char *top = sbrk(0);
-	snprintf(line, sizeof line, "heap: arena %lu KB, in use %lu KB, free inside %lu KB, top %p of %p..%p (%lu KB never taken)",
+	/* fake_heap_end is the bottom of the pool's region (the two-ended heap): the KB between are free for either */
+	snprintf(line, sizeof line, "heap: arena %lu KB, in use %lu KB, free inside %lu KB, top %p of %p..%p (%lu KB never taken); pool region %lu KB above",
 		(unsigned long)(mi.arena / 1024), (unsigned long)(mi.uordblks / 1024), (unsigned long)(mi.fordblks / 1024), (void *)top,
-		(void *)fake_heap_start, (void *)fake_heap_end, (unsigned long)((size_t)(fake_heap_end - top) / 1024));
+		(void *)fake_heap_start, (void *)fake_heap_end, (unsigned long)((size_t)(fake_heap_end - top) / 1024),
+		(unsigned long)(as3_gc_region_bytes() / 1024));
 	note(line);
+	heap_map();
 	/* where the program was: the words on the stack that look like return addresses into the code
 	   (arm-none-eabi-addr2line -f -e build/translated/3ds/<name>.elf <addresses>) */
 	char calls[600];
@@ -230,10 +344,17 @@ static void heap_report(void)
 	note(calls);
 }
 
+/* where malloc's memory ends now (the two-ended heap, as3.h as3_gc_heap_region) */
+static char *malloc_end(void)
+{
+	return sbrk(0);
+}
+
 static uint32_t free_memory_kb(void)
 {
 	struct mallinfo mi = mallinfo();
-	size_t used = (size_t)mi.uordblks;
+	/* the pool's region at the top of the heap is not malloc's: mallinfo does not count it */
+	size_t used = (size_t)mi.uordblks + as3_gc_region_bytes();
 	return used < __ctru_heap_size ? (uint32_t)((__ctru_heap_size - used) / 1024) : 0;
 }
 
@@ -434,6 +555,9 @@ int main(void)
 	as3_gc_now_us = clock_us;
 	as3_gc_free_kb = free_memory_kb;
 	as3_gc_oom_hook = heap_report;
+	/* the two-ended heap (as3.h): the pool's superblocks from the top of the heap down, malloc below them;
+	   newlib's sbrk reads fake_heap_end at every call, so the line moves with the pool */
+	as3_gc_heap_region(fake_heap_end, &fake_heap_end, malloc_end);
 	Flash_profClock = clock_us;
 
 	gfxInitDefault();
