@@ -3322,6 +3322,10 @@ const char *XmlList_toXMLString(const As3List *l)
 			if (i != 0)
 				sb_add(&out, "\n");
 			xml_write(&out, x, 0);
+		} else if (LIST_AT(l, i).tag == ANY_T_STR) { /* a text node (Xml_text) */
+			if (i != 0)
+				sb_add(&out, "\n");
+			xml_escape_into(&out, LIST_AT(l, i).u.s, false);
 		}
 	}
 	return sb_done(&out);
@@ -3329,6 +3333,8 @@ const char *XmlList_toXMLString(const As3List *l)
 
 const char *XmlList_toString(const As3List *l)
 {
+	if (l != NULL && l->length == 1 && LIST_AT(l, 0).tag == ANY_T_STR)
+		return LIST_AT(l, 0).u.s; /* x.text() as a String was "" (2026-12-03, T_ArrayEqNum) */
 	if (l != NULL && l->length == 1 && xml_item(l, 0) != NULL)
 		return Xml_toString(xml_item(l, 0));
 	return XmlList_toXMLString(l);

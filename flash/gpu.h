@@ -177,6 +177,10 @@ void Gpu_playSoftwareView(const GpuList *list, BitmapData *dst, const BitmapData
    reads map columns x + 8). */
 extern int Gpu_waterSlope; /* 3D water: extra right-eye shift (px) reached at the screen bottom: 0 mirror, 2 soft, 4 tilt */
 extern int Gpu_waterSeg; /* 4, 8 or 16; 8 on the host and New 3DS, 16 on Old 3DS (cost: ~700 more commands at 8) */
+/* the strips of one surface's DisplacementMapFilter w x h source pixels instead of Gpu_waterSeg x 1 (w a multiple of 8;
+   0, 0: the usual), from this frame on while the filter is applied every frame: a large one need not be as fine
+   (KingdomGen's deep water on the lower screen: 5000 strips, 700 of 32 x 2) */
+void Gpu_rippleStrip(const BitmapData *surface, int w, int h);
 extern const BitmapData *Gpu_stereoWater;
 /* right-eye shift of the water at a screen row (0 if the water was not recorded yet this frame) */
 int Gpu_stereoWaterDxAt(Number screenY);

@@ -1188,6 +1188,12 @@ class Emitter:
                 if strict:
                     return E("((void)%s, (void)%s, %s)" % (self.paren(a.c), self.paren(b.c), "true" if neg else "false"), "Boolean")
                 return E("%sas3_streq(%s, %s)" % (neg, s.c, self.conv(other, "String")), "Boolean")
+            if (act == "As3List *" and bct in num_like) or (bct == "As3List *" and act in num_like):
+                # a typed Array against a number or Boolean: its text read as a number ([5] == 5, [] == 0: any_eq, as
+                # when it is untyped); the pointer was compared. Never ===
+                if strict:
+                    return E("((void)%s, (void)%s, %s)" % (self.paren(a.c), self.paren(b.c), "true" if neg else "false"), "Boolean")
+                return E("%sany_eq(%s, %s)" % (neg, self.conv(a, "*", "Any"), self.conv(b, "*", "Any")), "Boolean")
             if (act == "const char *" and bct in num_like) or (bct == "const char *" and act in num_like) or \
                     (act == "bool" and bct in NUM_CT) or (bct == "bool" and act in NUM_CT):
                 if strict:
@@ -2245,6 +2251,11 @@ class Emitter:
         if callee.kind == "Name" and self.cls is not None and not self.fn_static and self.lookup_local(callee.name) is None \
                 and self.array_member(self.cls.name, callee.name) and w.find("Array", callee.name) is not None:
             return self.x_Call(Node("Call", n.line, callee=Node("Member", n.line, object=Node("This", n.line), name=callee.name), args=n.args))
+        if callee.kind == "Name" and getattr(self, "e4x_item", None) and callee.name in self.XML_M and self.lookup_local(callee.name) is None:
+            # inside xmlList.(condition) the node tested is in front of every other scope: x.item.(text() == "5") calls
+            # its method. It was an unknown function, the filter found nothing
+            item = Node("CText", n.line, c=self.e4x_item, t="XML", ct="As3Xml *")
+            return self.x_Call(Node("Call", n.line, callee=Node("Member", n.line, object=item, name=callee.name), args=n.args))
         if callee.kind == "Name":
             name = callee.name
             if self.lookup_local(name) is None and w.find(self.cls.name, name) is None:

@@ -918,9 +918,11 @@ static void restart_queue(void)
 	Gpu3ds_frameRestarts++;
 }
 
+static bool surfaceClip; /* the scissor of the surface being drawn into is on (surface_cmd) */
 static void begin(C3D_RenderTarget *target)
 {
 	int was = prof_to(PROF_BEGIN);
+	surfaceClip = false;
 	C2D_Flush();
 	Gpu3ds_targetSwitches++;
 	if (inRender && ++splits >= SPLIT_BUDGET) {
@@ -1340,10 +1342,22 @@ static void surface_cmd(const GpuCmd *c, Target *s, int eye)
 	int was = prof_to(PROF_SURFACE);
 	profCmds[profEye][PROF_SURFACE]++;
 	if (s->fresh) { /* a new bitmap starts transparent */
+		if (surfaceClip) {
+			C2D_Flush();
+			C3D_SetScissor(GPU_SCISSOR_DISABLE, 0, 0, 0, 0);
+			surfaceClip = false;
+		}
 		blend(100);
 		C2D_DrawRectSolid(0, 0, 0.5f, (float)s->tw, (float)s->th, C2D_Color32(0, 0, 0, 0));
 		s->fresh = false;
 		seed(s, c->target);
+	}
+	if (!surfaceClip) {
+		/* a bitmap ends at its edge; its texture is larger, and what was drawn past the edge stayed there. A picture
+		   drawn smoothed and scaled reads half of the next row: KingdomGen's last row was one of two shades, by what
+		   had piled up below the camera's picture (Azahar, 2026-12-03) */
+		scissor(s, 0, 0, (float)c->target->width, (float)c->target->height);
+		surfaceClip = true;
 	}
 	float dx = eye ? c->dx : 0; /* a surface filled again for the right eye (eye_shifted) */
 	if (c->op == GPUCMD_FILL) {

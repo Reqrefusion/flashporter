@@ -380,3 +380,11 @@ errors name the override's own lines. `translated/` and the AS3 sources stay as 
     --skip 13 --seconds 45`): a window that stopped early blamed the tile map; the mini map's
     `FlxSprite.play` was 57 % of Snailiad's 11 s. `while (i < n) { if (list[i].name == key) ... i++; }` is
     one call now (`emit.py name_search`, `List_seek_site`), and `split` reads short numbers as it goes.
+27. **A surface's texture is larger than its bitmap.** Draws past the bitmap's edge stayed in the padding,
+    and a smoothed, scaled picture reads half of the next row: one row of KingdomGen had one of two shades
+    from run to run. `platform/3ds/gpu.c surface_cmd` clips to the bitmap. When a picture differs between
+    two runs of the SAME build, look for memory nobody clears before blaming the change under test.
+28. **A picture a game's port/ makes again needs everything the original does after it.** KingdomGen's deep
+    water had the scene but not the lights' stamps, the DisplacementMapFilter or PlayState.draw's colour
+    matrix. A large rippled surface takes coarser strips (`flash/gpu.h Gpu_rippleStrip`), and a map that
+    ends early makes the rest one piece.
