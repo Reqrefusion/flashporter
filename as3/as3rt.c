@@ -248,10 +248,11 @@ static const char *small_num_str(int v)
 /* the number of s when s is one of the shared number strings (its first byte), else -1 */
 static inline int small_num_of(const char *s)
 {
-	uintptr_t off = (uintptr_t)s - (uintptr_t)smallNum[0];
-	if ((uintptr_t)s < (uintptr_t)smallNum[0] || off >= sizeof smallNum || off % SMALL_NUM_SIZE != 0)
+	uintptr_t off = (uintptr_t)s - (uintptr_t)smallNum[0]; /* below the table: wraps to more than its size */
+	if (off >= sizeof smallNum)
 		return -1;
-	return (int)(off / SMALL_NUM_SIZE);
+	uintptr_t v = off / SMALL_NUM_SIZE;
+	return v * SMALL_NUM_SIZE == off ? (int)v : -1;
 }
 
 const char *as3_num_str(Number n)
@@ -909,7 +910,7 @@ int32_t as3_str_search(const char *s, Any pattern)
 
 /* ---- Any ---------------------------------------------------------------------------------- */
 
-Number any_to_num(Any a)
+Number any_to_num_slow(Any a)
 {
 	switch (a.tag) {
 	case ANY_T_NUM: return a.u.n;
@@ -1436,7 +1437,7 @@ Any list_item_rect(const As3List *cl, uint32_t i)
 	return a;
 }
 
-uint32_t List_push(As3List *l, Any v)
+uint32_t List_push_slow(As3List *l, Any v)
 {
 	/* an Array with room: the item and the length (List_set's checks, growth and sync are not needed;
 	   a tile map pushes a million items: Snailiad, 2026-11-26) */
@@ -1957,16 +1958,42 @@ As3List *as3_str_split(const char *s, const char *sep, int32_t limit)
 	}
 	/* the pieces counted first: the list is made once at its size, and each piece (a string, never a short
 	   number) is written into it directly. Through List_push (growth, boxing, the compact-list checks) a
-	   CSV's million pieces were a fifth of Snailiad's world setup in Azahar (2026-11-26). A one-byte
-	   separator is found with strchr. */
+	   CSV's million pieces were a fifth of Snailiad's world setup in Azahar (2026-11-26). */
 	uint32_t pieces = 1;
-	for (const char *q = s; (q = k == 1 ? strchr(q, sep[0]) : strstr(q, sep)) != NULL && (int32_t)pieces < limit; q += k)
-		pieces++;
+	if (k == 1)
+		for (const char *q = s; *q; q++)
+			pieces += *q == sep[0];
+	else
+		for (const char *q = s; (q = strstr(q, sep)) != NULL && (int32_t)pieces < limit; q += k)
+			pieces++;
 	if (limit >= 0 && (int32_t)pieces > limit)
 		pieces = (uint32_t)limit;
 	list_widen(out);
 	list_reserve(out, pieces);
 	const char *p = s;
+	/* a one-byte separator: the short numbers are read while the separator is looked for. A strchr, the digits
+	   read again and a call for every "0" of a CSV were a fifth of that setup again (2026-12-03). The shared
+	   number strings are no blocks: no barrier for them. */
+	if (k == 1 && pieces > 1)
+		while (out->length < pieces) {
+			const char *q = p;
+			uint32_t v = 0;
+			while ((unsigned)(*q - '0') <= 9u && *q != sep[0] && q - p < 4) /* the separator may be a digit */
+				v = v * 10 + (uint32_t)(*q++ - '0');
+			bool end = *q == 0;
+			if (q == p || !(end || *q == sep[0]) || (p[0] == '0' && q - p > 1) || v >= SMALL_NUMS) {
+				while (*q && *q != sep[0])
+					q++;
+				end = *q == 0;
+				const char *piece = bytes_dup(p, (size_t)(q - p));
+				out->items[out->length] = any_box(as3_wb_any_at(&out->items[out->length], any_str(piece)));
+			} else
+				out->items[out->length] = any_box(any_str(small_num_str((int)v)));
+			out->length++;
+			if (end)
+				return out;
+			p = q + 1;
+		}
 	while ((int32_t)out->length < limit) {
 		const char *hit = k == 1 ? strchr(p, sep[0]) : strstr(p, sep);
 		size_t n = hit != NULL ? (size_t)(hit - p) : strlen(p);
@@ -3979,6 +4006,45 @@ Any dyn_get_site_slow(As3DynSite *site, const As3Class *scope, Any object, const
 		}
 	}
 	return dyn_get_in(scope, object, name);
+}
+
+uint32_t List_seek_site(As3DynSite *site, const As3Class *scope, const As3List *l, uint32_t i, uint32_t n, const char *name, const char *key)
+{
+	if (l == NULL || key == NULL || l->compact)
+		return i;
+	uint32_t end = n < l->length ? n : l->length;
+	/* a key that is a short number ("187"): its shared string. Two different shared number strings are different
+	   numbers: an item whose name is one is not read at all */
+	const char *shared = small_num_of(key) >= 0 ? key : split_small_number(key, strnlen(key, 5));
+	const As3Class *klass = NULL; /* the last item's class, its field a plain String one at `offset` */
+	size_t offset = 0;
+	const AnyBox *items = l->items;
+	for (; i < end; i++) {
+		uint64_t v = items[i].v;
+		if ((uint32_t)(v >> 47) != ANY_T_OBJ)
+			return i;
+		const As3Object *o = (const As3Object *)(uintptr_t)(v & ANYBOX_PTR);
+		if (o->klass != klass || klass == NULL) {
+			if (o->klass != site->klass || site->klass == NULL) {
+				const As3FieldInfo *f = plain_instance(o->klass) ? find_field(o->klass, name, false, scope) : NULL;
+				if (f == NULL)
+					return i;
+				site->klass = o->klass, site->hit = f;
+			}
+			const As3FieldInfo *f = (const As3FieldInfo *)site->hit;
+			if (f->address != NULL || f->type != 's')
+				return i;
+			klass = o->klass, offset = f->offset;
+		}
+		const char *s = *(const char *const *)((const char *)o + offset);
+		if (s == key || s == shared)
+			return i; /* (a null name is never the key) */
+		if (s == NULL || (shared != NULL && (uintptr_t)s - (uintptr_t)smallNum[0] < sizeof smallNum))
+			continue;
+		if (s[0] == key[0] && strcmp(s, key) == 0)
+			return i;
+	}
+	return i;
 }
 
 Any dyn_set_site(As3DynSite *site, const As3Class *scope, Any object, const char *name, Any value)

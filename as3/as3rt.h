@@ -172,7 +172,9 @@ static inline bool any_is_str(Any a) { return a.tag == ANY_T_STR; }
 static inline bool any_is_bool(Any a) { return a.tag == ANY_T_BOOL; }
 static inline void *any_to_obj(Any a) { return a.tag >= ANY_T_OBJ ? a.u.p : NULL; }
 
-Number any_to_num(Any a);
+Number any_to_num_slow(Any a);
+/* a Number is itself (no call) */
+static inline Number any_to_num(Any a) { return a.tag == ANY_T_NUM ? a.u.n : any_to_num_slow(a); }
 bool any_to_bool(Any a);
 const char *any_to_str_slow(Any a);
 /* a String value is itself (no call: `any_to_str(o.name)` in a search over names, 2026-11-26) */
@@ -393,7 +395,25 @@ static inline Any list_item(const As3List *l, uint32_t i)
 		return list_item_rect(l, i);
 	return any_unbox(b);
 }
-static inline Any List_get(const As3List *l, int32_t i) { return (l != NULL && (uint32_t)i < l->length) ? list_item(l, (uint32_t)i) : List_getMiss(l, i); }
+/* An item that is a string or an object is read here, without the call and the cases of list_item: a search over
+   animation names and a tile map's CSV are millions of such reads (Snailiad's 11 s world setup on the 3DS: list_item
+   was 8 % of it, 2026-12-03) */
+static inline Any List_get(const As3List *l, int32_t i)
+{
+	if (l == NULL || (uint32_t)i >= l->length)
+		return List_getMiss(l, i);
+	if (!l->compact) {
+		uint64_t v = l->items[i].v;
+		uint32_t tag = (uint32_t)(v >> 47);
+		if (tag == ANY_T_STR || tag == ANY_T_OBJ) {
+			Any a = {.tag = (uint8_t)tag};
+			a.u.n = 0;
+			a.u.p = (void *)(uintptr_t)(v & ANYBOX_PTR);
+			return a;
+		}
+	}
+	return list_item(l, (uint32_t)i);
+}
 /* an item read as an object (as2c: `members[i] as FlxObject`, a typed local from an Array): the pointer
    straight from its box when the item is an object, else as any_to_obj(List_get) (the same value).
    list_item was not inlined at those reads: a call and an Any for every member of every group each
@@ -414,7 +434,18 @@ As3List *Vector_make(As3List *l, bool fixed);
 bool Vector_get_fixed(const As3List *l);
 void Vector_set_fixed(As3List *l, bool fixed);
 Any List_set(As3List *l, int32_t i, Any v);
-uint32_t List_push(As3List *l, Any v);
+uint32_t List_push_slow(As3List *l, Any v);
+/* a short whole number pushed on a list of them (As3List.compact) with room: no call (a tile map pushes a
+   million, 2026-12-03) */
+static inline uint32_t List_push(As3List *l, Any v)
+{
+	int16_t s;
+	if (v.tag == ANY_T_NUM && l != NULL && l->compact && !l->vector && l->source == NULL && l->length < l->capacity && list_short_of(v, &s)) {
+		((int16_t *)(void *)l->items)[l->length] = s;
+		return ++l->length;
+	}
+	return List_push_slow(l, v);
+}
 uint32_t List_unshift(As3List *l, Any v);
 uint32_t List_pushAll(As3List *l, uint32_t n, const Any *items);
 uint32_t List_unshiftAll(As3List *l, uint32_t n, const Any *items);
@@ -761,6 +792,10 @@ static inline Any dyn_get_site(As3DynSite *site, const As3Class *scope, Any obje
 	}
 	return dyn_get_site_slow(site, scope, object, name);
 }
+/* the search `while (i < n) { if (list[i].name == key) ... i++; }` (as2c name_search): the first index from i on,
+   below n, whose item may match; n when none does. An item that is not an object with a plain String field of that
+   name ends it too (the loop's own code reads that one, with its errors) */
+uint32_t List_seek_site(As3DynSite *site, const As3Class *scope, const As3List *l, uint32_t i, uint32_t n, const char *name, const char *key);
 Any dyn_set_site(As3DynSite *site, const As3Class *scope, Any object, const char *name, Any value);
 Any dyn_callv_site(As3DynSite *site, const As3Class *scope, Any object, const char *name, int argc, const Any *argv);
 Any dyn_get_in(const As3Class *scope, Any object, const char *name);

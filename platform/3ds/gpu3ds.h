@@ -20,6 +20,12 @@ extern bool Gpu3ds_showSurfaces;
    Can be called without Gpu3ds_render: the last pictures stay (pause). */
 void Gpu3ds_present(C3D_RenderTarget *top, C3D_RenderTarget *topRight, C3D_RenderTarget *bottom, bool stretch, bool mirror);
 extern uint32_t Gpu3ds_uploadedBytes;
+/* linear memory (textures, sounds) with room made for it (gpu.c linear_give): NULL only when nothing idle is left */
+void *Gpu3ds_linearAlloc(size_t bytes);
+extern uint32_t Gpu3ds_gaveTextures, Gpu3ds_gaveSounds, Gpu3ds_compactions; /* given back for that so far; textures put together (runtime.log) */
+extern uint32_t Gpu3ds_parks, Gpu3ds_unparks; /* surfaces moved to linear memory and back (gpu.c surfaces_prepare) */
+/* media.c: the memory of one sound (or stream buffer) that is not playing given back; false: none left */
+bool Media3ds_giveOne(void);
 void Gpu3ds_textureReport(char *out, size_t size); /* the live textures (linear memory) by size, the 8 largest */
 extern int Gpu3ds_targetSwitches; /* render target switches */
 extern int Gpu3ds_frameRestarts; /* GX queue emptied in the middle of a frame (too many target switches) */

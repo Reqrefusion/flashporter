@@ -344,7 +344,8 @@ static void empty_quarantine(const char *when)
 }
 #define GIVE_BACK(h) bury(h)
 #else
-#define GIVE_BACK(h) free(big_of(h))
+static void big_give_back(GcHeader *h);
+#define GIVE_BACK(h) big_give_back(h)
 #endif
 
 void as3_gc_check_all(const char *when)
@@ -603,6 +604,14 @@ size_t as3_gc_region_bytes(void)
 	return (size_t)(regionTop - regionFloor);
 }
 
+/* entry i taken out; the place left is emptied: the array is in the globals the collector scans, and an old address in
+   it, the inside of a large block now (region_run), kept that block alive for ever (@heap_region) */
+static void region_unlist(uint32_t i)
+{
+	regionFree[i] = regionFree[--regionFreeCount];
+	regionFree[regionFreeCount] = NULL;
+}
+
 static void *region_take(void)
 {
 	if (regionTop == NULL)
@@ -613,7 +622,7 @@ static void *region_take(void)
 			if (regionFree[i] > regionFree[best])
 				best = i;
 		char *p = regionFree[best];
-		regionFree[best] = regionFree[--regionFreeCount];
+		region_unlist(best);
 		return p;
 	}
 	char *below = regionFloor - SUPER_BYTES;
@@ -646,7 +655,7 @@ static void region_give(char *p)
 		moved = false;
 		for (uint32_t i = 0; i < regionFreeCount; i++)
 			if (regionFree[i] == regionFloor) {
-				regionFree[i] = regionFree[--regionFreeCount];
+				region_unlist(i);
 				regionFloor += SUPER_BYTES;
 				moved = true;
 				break;
@@ -654,6 +663,47 @@ static void region_give(char *p)
 	}
 	if (regionMallocLimit != NULL)
 		*regionMallocLimit = regionFloor;
+}
+
+/* A LARGE BLOCK IN THE REGION. When a world dies the pool's superblocks between the few that stay are free, but they are
+   above the line: malloc cannot use them, and a block of 1 MB found no room with 20 MB of them there. A large block
+   malloc has no room for takes the free superblocks that lie next to each other (whole ones: up to 256 KB of it is
+   unused, so only then). big_give_back gives them back one by one. */
+static uint32_t region_index(const char *p)
+{
+	uint32_t i = 0;
+	while (i < regionFreeCount && regionFree[i] != p)
+		i++;
+	return i;
+}
+
+static uint32_t supers_for(size_t bytes)
+{
+	return (uint32_t)((bytes + SUPER_BYTES - 1) / SUPER_BYTES);
+}
+
+static char *region_run(size_t bytes)
+{
+	uint32_t need = supers_for(bytes);
+	char *best = NULL;
+	for (uint32_t i = 0; i < regionFreeCount; i++) { /* the lowest run: the pool keeps to the top */
+		char *p = regionFree[i];
+		if (best != NULL && p > best)
+			continue;
+		uint32_t n = 1;
+		while (n < need && region_index(p + (size_t)n * SUPER_BYTES) < regionFreeCount)
+			n++;
+		if (n == need)
+			best = p;
+	}
+	for (uint32_t n = 0; best != NULL && n < need; n++)
+		region_unlist(region_index(best + (size_t)n * SUPER_BYTES));
+	return best;
+}
+
+size_t as3_gc_region_free_bytes(void)
+{
+	return (size_t)regionFreeCount * SUPER_BYTES;
 }
 
 static void free_super(void *p)
@@ -1046,6 +1096,27 @@ static void finish_sweep(void)
 }
 #endif
 
+#ifndef AS3_GC_CHECK
+static void big_give_back(GcHeader *h)
+{
+	char *base = (char *)big_of(h);
+#ifdef GC_POOL
+	if (region_has(base)) {
+		for (uint32_t n = supers_for(BIGX + HDR + h->size + TAIL); n > 0; n--)
+			region_give(base + (size_t)(n - 1) * SUPER_BYTES);
+		return;
+	}
+#endif
+	free(base);
+}
+#endif
+
+bool as3_gc_failBig; /* tests: malloc has no room for a large block */
+static char *big_calloc(size_t bytes)
+{
+	return as3_gc_failBig ? NULL : calloc(1, bytes);
+}
+
 /* After a collection made for a block malloc could not give: sweep the whole pool now (it is swept a
    little at a time otherwise), every chunk left empty back to its superblock and every empty superblock
    back to malloc. Without this the pool's dead stayed in 31 MB of superblocks scattered over the heap,
@@ -1394,14 +1465,19 @@ void *as3_gc_alloc(size_t size, unsigned flags)
 		}
 	}
 #endif
-	char *base = calloc(1, BIGX + HDR + size + TAIL);
+	size_t bytes = BIGX + HDR + size + TAIL;
+	char *base = big_calloc(bytes);
 	if (base == NULL) {
 		/* out of memory: free what is dead and try once more */
 		give_back_dead(UINT32_MAX);
-		base = calloc(1, BIGX + HDR + size + TAIL);
+		base = big_calloc(bytes);
 	}
+#ifdef GC_POOL
+	if (base == NULL && (base = region_run(bytes)) != NULL) /* the pool's free superblocks */
+		memset(base, 0, bytes);
+#endif
 	if (base == NULL && rush())
-		base = calloc(1, BIGX + HDR + size + TAIL);
+		base = big_calloc(bytes);
 	if (base == NULL) {
 		reserve_give_up();
 		if (as3_gc_enabled) {
@@ -1409,7 +1485,11 @@ void *as3_gc_alloc(size_t size, unsigned flags)
 			as3_gc_collect();
 		}
 		give_back_all();
-		base = calloc(1, BIGX + HDR + size + TAIL);
+		base = big_calloc(bytes);
+#ifdef GC_POOL
+		if (base == NULL && (base = region_run(bytes)) != NULL)
+			memset(base, 0, bytes);
+#endif
 		if (base == NULL)
 			out_of_memory(size);
 	}
@@ -1528,7 +1608,7 @@ void *as3_gc_grow(void *p, size_t size)
 		return p;
 #if !defined(AS3_GC_CHECK)
 #ifdef GC_POOL
-	bool small = (h->flags & GC_SMALL) != 0;
+	bool small = (h->flags & GC_SMALL) != 0 || region_has(big_of(h)); /* (in the region: not malloc's to grow) */
 #else
 	bool small = false;
 #endif
@@ -2386,7 +2466,8 @@ static bool build_index(void)
 #endif
 	cycleSortedMs = now_ms();
 	if (blockCount > 0) {
-		lowest = (uintptr_t)payload(sorted[0]);
+		lowest = (uintptr_t)sorted[0]; /* its header, not its payload: these are globals, and the collector scans those: the block at the lowest
+		                                  address, and all it points to, was never freed (@heap_region, 2026-12-03) */
 		highest = (uintptr_t)payload(sorted[blockCount - 1]) + sorted[blockCount - 1]->size + 1;
 	} else
 		lowest = UINTPTR_MAX, highest = 0;
@@ -4068,3 +4149,21 @@ char as3_gc_memory_kind(const void *p, size_t n)
 	}
 	return '?';
 }
+
+#ifndef GC_POOL
+/* no pool (the check builds, the address sanitizer): no superblocks, so no region; malloc keeps the whole heap */
+void as3_gc_heap_region(char *top, char **mallocLimit, char *(*mallocTop)(void))
+{
+	(void)top, (void)mallocLimit, (void)mallocTop;
+}
+
+size_t as3_gc_region_bytes(void)
+{
+	return 0;
+}
+
+size_t as3_gc_region_free_bytes(void)
+{
+	return 0;
+}
+#endif

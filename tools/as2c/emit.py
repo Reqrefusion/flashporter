@@ -1504,7 +1504,7 @@ class Emitter:
             name = "_ds%d" % (len(decls) + 1)
             decls.append("\tstatic As3DynSite %s;" % name)
             return "%s(&%s, " % (m.group(1).replace("_in", "_site"), name)
-        out = [re.sub(r"\b(dyn_get_in|dyn_set_in|dyn_callv_in)\(", sub, line) for line in lines]
+        out = [re.sub(r"\b(dyn_get_in|dyn_set_in|dyn_callv_in|List_seek_in)\(", sub, line) for line in lines]
         return decls, out
 
     def ffdec_flag_ternary(self, n):
@@ -2880,9 +2880,32 @@ class Emitter:
         else:
             out = self.with_pre(ind, "%swhile (%s) {" % (ind, c))
         self.scopes.append({})
-        out += self.block_lines(n.body, ind + "\t")
+        body = self.block_lines(n.body, ind + "\t")
         self.scopes.pop()
-        return self.end_label(out, ind, info)
+        if not cpre:
+            body = self.name_search(c, body, ind + "\t") + body
+        return self.end_label(out + body, ind, info)
+
+    def name_search(self, cond, body, ind):
+        """`while (i < n) { if (list[i].name == key) { ... } i++; }`, the search for a named item (FlxSprite.play
+        of every Flixel): the items before the first that may match are passed over in one call (as3rt.h
+        List_seek_site), which reads only plain String fields, so nothing the program can see is left out.
+        Snailiad's mini map searches 572 x 240 times, 57 % of its 10 s world setup on the 3DS (2026-12-03).
+        Returns the lines to put before the body, or []."""
+        m = re.match(r"(\w+) < (\w+)$", cond)
+        if m is None or len(body) < 3:
+            return []
+        i, n = m.groups()
+        f = re.match(re.escape(ind) + r"if \(as3_streq\(any_to_str\(dyn_get_in\((\w+|&\w+), List_get\(((?:self->)?\w+), \(int32_t\)\(%s\)\), "
+                     r"(\"\w+\")\)\), ((?:self->)?\w+)\)\) \{$" % re.escape(i), body[0])
+        if f is None or body[-1] != "%s%s++;" % (ind, i):
+            return []
+        # one statement before the step: the if, without an else (only its closing line stands at this depth)
+        if [l for l in body[1:-1] if not l.startswith(ind + "\t")] != [ind + "}"]:
+            return []
+        scope, lst, name, key = f.groups()
+        return ["%s%s = List_seek_in(%s, %s, %s, %s, %s, %s);" % (ind, i, scope, lst, i, n, name, key),
+                "%sif (!(%s))" % (ind, cond), ind + "\tbreak;"]
 
     def s_DoWhile(self, n, ind):
         info = self.begin_label(n)

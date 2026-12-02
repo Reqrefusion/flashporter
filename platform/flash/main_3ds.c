@@ -46,7 +46,10 @@ u32 __stacksize__ = 1024 * 1024;
    full, citro3d's command buffers) is 32 MB by default, and 30 of them stayed free. The translated
    games' short sounds are at most ~5 MB (Anodyne); the rest goes to the heap, where the program's
    objects are: Snailiad's world map needs it (OUT OF MEMORY entering the game, 2026-11-22). */
-u32 __ctru_linear_heap_size = 16 * 1024 * 1024;
+#ifndef PORT_LINEAR_HEAP_KB /* PORT_CFLAGS=-DPORT_LINEAR_HEAP_KB=4096: a small one, to test what happens when it is full (gpu.c linear_give) */
+#define PORT_LINEAR_HEAP_KB (16 * 1024)
+#endif
+u32 __ctru_linear_heap_size = PORT_LINEAR_HEAP_KB * 1024;
 
 extern const char *TextField_fontRoot;
 extern const char *Embed_root;
@@ -354,7 +357,7 @@ static uint32_t free_memory_kb(void)
 {
 	struct mallinfo mi = mallinfo();
 	/* the pool's region at the top of the heap is not malloc's: mallinfo does not count it */
-	size_t used = (size_t)mi.uordblks + as3_gc_region_bytes();
+	size_t used = (size_t)mi.uordblks + as3_gc_region_bytes() - as3_gc_region_free_bytes();
 	return used < __ctru_heap_size ? (uint32_t)((__ctru_heap_size - used) / 1024) : 0;
 }
 
@@ -947,7 +950,9 @@ int main(void)
 					if (Flash_gpu) { /* linear memory: the live textures by size (platform/3ds/gpu.c) */
 						char tex[400];
 						Gpu3ds_textureReport(tex, sizeof tex);
-						fprintf(rlog, "   linear %lu KB free; %s\n", (unsigned long)(linearSpaceFree() / 1024), tex);
+						fprintf(rlog, "   linear %lu KB free (given back for others: %lu textures, %lu sounds; put together %lu times; surfaces parked %lu, back %lu; VRAM %lu KB free); %s\n", (unsigned long)(linearSpaceFree() / 1024),
+							(unsigned long)Gpu3ds_gaveTextures, (unsigned long)Gpu3ds_gaveSounds, (unsigned long)Gpu3ds_compactions,
+							(unsigned long)Gpu3ds_parks, (unsigned long)Gpu3ds_unparks, (unsigned long)(vramSpaceFree() / 1024), tex);
 					}
 					{ /* sound: plays, failures, and what the DSP plays now (platform/3ds/media.c) */
 						void Media3ds_report(char *out, size_t size);

@@ -1,0 +1,13 @@
+6 1|0|187|4095|4096|12345 1 false string
+10 07|00|0|-1|1.5| 2|3 |x||9 7 false string
+3 || 0 false string
+1 5 5 true string
+2 5| 5 false string
+2 |5 0 true string
+3 1|2|3 1 false string
+4 ||| 0 false string
+3 1|2b3|4 1 false string
+1|2 1|2|3|4 0
+3 70000 4294967291 7 0 32767 32768 7
+3 70000 -5 7 1.5   s true 9 -4
+1 2 3 3

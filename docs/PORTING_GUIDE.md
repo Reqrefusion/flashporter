@@ -364,3 +364,19 @@ errors name the override's own lines. `translated/` and the AS3 sources stay as 
     false (a picked-up weapon was gone after a restart) and Anodyne's `xml.@alive == true` too.
     `as3rt.c any_eq` / `e4x_eq`, attributes in `emit.py` (kind "attr"); tests T_XmlEqualsBool,
     T_XmlEqualsE4X. Identity is `===`.
+24. **The GPU's two memories run short without an error.** Linear memory (16 MB: textures, short sounds,
+    stream buffers): a texture without room was simply not drawn. `platform/3ds/gpu.c` linear_give now
+    gives back idle textures, then sounds that are not playing, and tries again; room in holes is put
+    together (linear_compact); what still fails is `LINEAR MEMORY FULL` in runtime.log. Video memory
+    (6 MB, render targets): a surface not used for 30 frames is parked in linear memory when another one
+    finds no room (surfaces_prepare). The memory lines of runtime.log count all of these. To try them:
+    `PORT_CFLAGS=-DPORT_LINEAR_HEAP_KB=7168`, `-DPORT_VRAM_TAKE_KB=640`, `-DPARK_TEST=1` (parks all the
+    time: the pictures must stay the same). Less memory than one frame draws cannot be helped.
+25. **The collector scans its own variables.** A global that holds a block's address keeps the block alive:
+    `largeLo`, the start of the lowest large block, pinned that block and all it pointed to for ever.
+    Keep a header's address (never the payload's), or empty the entry (`region_unlist`). Found by
+    `@heap_region`.
+26. **One long frame: profile it whole.** Sample Azahar until the frame has ENDED (`azahar_profile.py
+    --skip 13 --seconds 45`): a window that stopped early blamed the tile map; the mini map's
+    `FlxSprite.play` was 57 % of Snailiad's 11 s. `while (i < n) { if (list[i].name == key) ... i++; }` is
+    one call now (`emit.py name_search`, `List_seek_site`), and `split` reads short numbers as it goes.

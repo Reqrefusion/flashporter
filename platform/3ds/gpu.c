@@ -292,6 +292,105 @@ static void free_retired(void)
 	}
 }
 
+/* LINEAR MEMORY SHORT (the 16 MB the GPU and the DSP read: textures, sounds, stream buffers). A texture that found no
+   room was not made: the picture was not drawn, every frame, without a word, while textures nobody had drawn for
+   seconds and sounds played once held the memory (found reading the code, 2026-12-03). Now room is made, one
+   allocation at a time, and the new one tried again: first the textures not drawn for ROOM_IDLE frames (the longest
+   idle first), then sounds that are not playing (read from the file again when played), then every texture the GPU
+   cannot still be reading (two frames, as free_retired). A freed texture is uploaded again when it is drawn. */
+#define ROOM_IDLE 60
+uint32_t Gpu3ds_gaveTextures, Gpu3ds_gaveSounds;
+static bool give_texture(uint32_t idle)
+{
+	Tex *oldest = NULL;
+	for (Tex *t = texList; t != NULL; t = t->next)
+		if (renderFrame - t->usedFrame >= idle && (oldest == NULL || renderFrame - t->usedFrame > renderFrame - oldest->usedFrame))
+			oldest = t;
+	if (oldest == NULL)
+		return false;
+	oldest->owner->gpu = NULL;
+	free_tex(oldest);
+	Gpu3ds_gaveTextures++;
+	return true;
+}
+
+static bool linear_give(void)
+{
+	if (give_texture(ROOM_IDLE))
+		return true;
+	if (Media3ds_giveOne()) {
+		Gpu3ds_gaveSounds++;
+		return true;
+	}
+	return give_texture(2);
+}
+
+/* Enough is free but in holes (textures of many sizes coming and going between the sounds): the textures are put
+   together. All of them are given back at the start of the next game frame, when the GPU has nothing left to do, and
+   made again, next to each other, as they are drawn: one slow frame, at most one in COMPACT_EVERY. */
+#define COMPACT_EVERY 300
+static bool linearScattered;
+uint32_t Gpu3ds_compactions;
+static void linear_compact(void)
+{
+	static uint32_t last;
+	if (!linearScattered || (last != 0 && renderFrame - last < COMPACT_EVERY))
+		return;
+	linearScattered = false;
+	last = renderFrame;
+	Gpu3ds_compactions++;
+	for (Tex *t = texList, *next; t != NULL; t = next) {
+		next = t->next;
+		t->owner->gpu = NULL;
+		free_tex(t);
+	}
+	while (retired != NULL) {
+		Tex *t = retired;
+		retired = t->next;
+		tex_count(t, -1);
+		for (int i = 0; i < t->cols * t->rows; i++)
+			C3D_TexDelete(&t->page[i].tex);
+		free(t);
+	}
+}
+
+static void linear_failed(size_t bytes, const char *what)
+{
+	Gpu_wantCollect = true; /* dead bitmaps may hold textures */
+	if (linearSpaceFree() >= bytes)
+		linearScattered = true;
+	static int said;
+	if (said >= 8)
+		return;
+	said++;
+	char line[400];
+	int n = snprintf(line, sizeof line, "LINEAR MEMORY FULL: no %lu KB for a %s (free %lu KB in holes); ", (unsigned long)(bytes / 1024), what,
+		(unsigned long)(linearSpaceFree() / 1024));
+	Gpu3ds_textureReport(line + n, sizeof line - (size_t)n);
+	Port_note(line);
+}
+
+void *Gpu3ds_linearAlloc(size_t bytes)
+{
+	void *p;
+	while ((p = linearAlloc(bytes)) == NULL)
+		if (!linear_give()) {
+			linear_failed(bytes, "sound");
+			return NULL;
+		}
+	return p;
+}
+
+static bool tex_init(C3D_Tex *tex, int w, int h)
+{
+	while (!C3D_TexInit(tex, (u16)w, (u16)h, GPU_RGBA8))
+		if (!linear_give()) {
+			linear_failed((size_t)w * (size_t)h * 4, "texture");
+			return false;
+		}
+	return true;
+}
+
 /* ARGB (straight alpha) -> RGBA8 premultiplied texel */
 static inline uint32_t tex_px(uint32_t p, bool transparent)
 {
@@ -476,7 +575,7 @@ static Tex *texture_upload_now(BitmapData *bd, int form)
 				Page *pg = &t->page[r * cols + c];
 				pg->pw = narrow ? NARROW : cw[c];
 				pg->ph = rh[r];
-				if (!C3D_TexInit(&pg->tex, (u16)pg->pw, (u16)pg->ph, GPU_RGBA8)) {
+				if (!tex_init(&pg->tex, pg->pw, pg->ph)) {
 					for (int i = 0; i < r * cols + c; i++)
 						C3D_TexDelete(&t->page[i].tex);
 					free(t);
@@ -620,18 +719,27 @@ typedef struct Target {
 	bool fresh; /* just created: must be cleared before the first use */
 	uintptr_t owner; /* surfaces: AS3_HIDE(the bitmap it stands for), 0 = free slot. Hidden: a weak
 	                    reference, the memory collector must not keep the bitmap alive for it */
+	bool parked;        /* a surface whose texture is in linear memory (tex), without a render target: it can be drawn,
+	                       not drawn into (surfaces_prepare) */
+	uint32_t usedFrame; /* surfaces: renderFrame it was last drawn, or drawn into */
 } Target;
 
 static Target scene[2];
 static Target small; /* the scene at 1/stride size while a mosaic is drawn (GPUCMD_MOSAIC) */
 static Target lower; /* the lower screen's picture (320x240), kept between frames */
-#define MAX_SURFACES 16
+#define MAX_SURFACES 32 /* (16 before parking: video memory ran out first anyway) */
 static Target surfaces[MAX_SURFACES];
 
 /* Gpu_surfaceRoom: two free slots at least (one stays for a bitmap that must become a surface: a GPU
    surface copied into it), and a block of video memory for its texture (target_make: VRAM only; the
    two 3 MB banks are separate, so the free total says little: Split Screen had 1373 KB free and no
    1 MB block). The block is taken and given back at once. */
+static uint32_t vramWanted; /* bytes of a surface that found no video memory: surfaces_prepare makes room */
+static void vram_wanted(int w, int h)
+{
+	uint32_t bytes = (uint32_t)pow2(w, 64) * (uint32_t)pow2(h, 64) * 4;
+	vramWanted = bytes > vramWanted ? bytes : vramWanted;
+}
 static bool surface_room(int w, int h)
 {
 	int open = 0;
@@ -646,6 +754,7 @@ static bool surface_room(int w, int h)
 	void *probe = vramAlloc((size_t)pow2(w, 64) * (size_t)pow2(h, 64) * 4);
 	if (probe == NULL) {
 		Gpu_wantCollect = true; /* dead bitmaps may hold video memory */
+		vram_wanted(w, h);
 		return false;
 	}
 	vramFree(probe);
@@ -691,7 +800,8 @@ static void target_free(Target *t)
 	if (t->target != NULL) {
 		C3D_RenderTargetDelete(t->target);
 		C3D_TexDelete(&t->tex);
-	}
+	} else if (t->parked)
+		C3D_TexDelete(&t->tex);
 	memset(t, 0, sizeof *t);
 }
 
@@ -704,9 +814,9 @@ static uint32_t retiredTFrame[RETIRED_TARGETS];
 
 static void retire_target(Target *t)
 {
-	if (t->target != NULL)
+	if (t->target != NULL || t->parked)
 		for (int i = 0; i < RETIRED_TARGETS; i++)
-			if (retiredT[i].target == NULL) {
+			if (retiredT[i].target == NULL && !retiredT[i].parked) {
 				retiredT[i] = *t;
 				retiredTFrame[i] = renderFrame;
 				memset(t, 0, sizeof *t);
@@ -718,7 +828,7 @@ static void retire_target(Target *t)
 static void free_retired_targets(void)
 {
 	for (int i = 0; i < RETIRED_TARGETS; i++)
-		if (retiredT[i].target != NULL && renderFrame - retiredTFrame[i] >= 2)
+		if ((retiredT[i].target != NULL || retiredT[i].parked) && renderFrame - retiredTFrame[i] >= 2)
 			target_free(&retiredT[i]);
 }
 
@@ -873,8 +983,10 @@ static void surface_failed(const BitmapData *bd, const char *why)
 static Target *surface_of(const BitmapData *bd, bool create)
 {
 	for (int i = 0; i < MAX_SURFACES; i++)
-		if (surfaces[i].owner == AS3_HIDE(bd))
+		if (surfaces[i].owner == AS3_HIDE(bd)) {
+			surfaces[i].usedFrame = renderFrame;
 			return &surfaces[i];
+		}
 	if (!create)
 		return NULL;
 	for (int i = 0; i < MAX_SURFACES; i++)
@@ -882,10 +994,13 @@ static Target *surface_of(const BitmapData *bd, bool create)
 			surfaces[i].owner = AS3_HIDE(bd);
 			if (!target_make(&surfaces[i], bd->width, bd->height)) {
 				surfaces[i].owner = 0;
+				if (bd->width > 0 && bd->height > 0 && bd->width <= 1024 && bd->height <= 1024)
+					vram_wanted(bd->width, bd->height);
 				surface_failed(bd, bd->width > 1024 || bd->height > 1024 ? "larger than 1024" :
 					bd->width <= 0 || bd->height <= 0 ? "empty bitmap" : "no video memory left");
 				return NULL;
 			}
+			surfaces[i].usedFrame = renderFrame;
 			return &surfaces[i];
 		}
 	surface_failed(bd, "all surface slots in use (a bitmap was not disposed?)");
@@ -911,6 +1026,10 @@ bool Gpu3ds_init(void)
 	   took VRAM from every game */
 	/* the right eye's scene is made when 3D is first wanted (Gpu3ds_prepare): a game without 3D (a
 	   translated Flash program) keeps that video memory for its own surfaces */
+#ifdef PORT_VRAM_TAKE_KB /* PORT_CFLAGS=-DPORT_VRAM_TAKE_KB=512: less video memory, to test surfaces_prepare */
+	for (int i = 0; i < PORT_VRAM_TAKE_KB; i += 64)
+		(void)vramAlloc(64 * 1024);
+#endif
 	return target_make(&scene[0], 400, 240) && target_make(&lower, 320, 240);
 }
 
@@ -1454,7 +1573,7 @@ typedef struct Lazy {
 	const BitmapData *bd;
 	Target *t;      /* NULL: no surface could be made (its commands are dropped, the owner is told) */
 	int next;       /* its first command not played yet */
-	uint32_t reads; /* the lazies its waiting commands read (bit = index in lazy[]) */
+	uint64_t reads; /* the lazies its waiting commands read (bit = index in lazy[]: LAZY_MAX 64) */
 } Lazy;
 static Lazy lazy[LAZY_MAX];
 static int lazyCount;
@@ -1483,6 +1602,8 @@ static int lazy_index(const BitmapData *bd, bool create)
 	}
 	if (lazy[k].t == NULL) {
 		lazy[k].t = surface_of(bd, create);
+		if (lazy[k].t != NULL && create && lazy[k].t->target == NULL)
+			lazy[k].t = NULL; /* parked, and surfaces_prepare found no video memory for it */
 		if (lazy[k].t == NULL && create) {
 			((BitmapData *)bd)->gpuLost = true; /* the owner draws it again next frame */
 			Gpu_wantCollect = true; /* dead bitmaps may hold surface slots */
@@ -1551,14 +1672,14 @@ static void play(const GpuList *list, int eye)
 				}
 				/* waiting readers of this surface first */
 				for (int r = 0; r < lazyCount; r++)
-					if (r != li && (lazy[r].reads & (1u << li))) {
+					if (r != li && (lazy[r].reads & (1ull << li))) {
 						lazy_flush(list, r, i, eye);
 						lazy[r].reads = 0;
 					}
 				if (c->src != NULL && c->src != c->target && c->src->gpuSurface) {
 					int ui = lazy_index(c->src, false);
 					if (ui >= 0)
-						lazy[li].reads |= 1u << ui;
+						lazy[li].reads |= 1ull << ui;
 				}
 				if (reads_scene(c)) {
 					lazy_flush(list, li, i + 1, eye);
@@ -1610,11 +1731,95 @@ static void play(const GpuList *list, int eye)
 	lazyCount = 0;
 }
 
+/* PARKED SURFACES. Video memory holds a few large surfaces (6 MB in two banks), and a surface kept it as long as its
+   bitmap lived, also when nothing drew it any more (a menu's picture behind the game): a new one then found no room and
+   went to the CPU, 10 to 50 times slower. Now, when one was refused, the surface not used for the longest time (at
+   least PARK_IDLE frames) moves its texture to linear memory, until a block of the wanted size is free. A parked
+   surface is drawn from there; before a frame that draws INTO it, it moves back. Both copies are made by the GPU
+   between two frames (the same tiles, so a plain copy). */
+#ifndef PARK_IDLE
+#define PARK_IDLE 30
+#endif
+uint32_t Gpu3ds_parks, Gpu3ds_unparks;
+static void tiles_copy(C3D_Tex *from, C3D_Tex *to)
+{
+	C3D_SyncTextureCopy((u32 *)from->data, 0, (u32 *)to->data, 0, from->size, 8); /* 8: copy as it is */
+}
+
+static bool park_one(const Target *keep, uint32_t idle)
+{
+	Target *oldest = NULL;
+	for (int i = 0; i < MAX_SURFACES; i++) {
+		Target *s = &surfaces[i];
+		if (s == keep || s->owner == 0 || s->target == NULL || s->fresh || renderFrame - s->usedFrame < idle)
+			continue;
+		if (oldest == NULL || renderFrame - s->usedFrame > renderFrame - oldest->usedFrame)
+			oldest = s;
+	}
+	C3D_Tex tex;
+	if (oldest == NULL || !tex_init(&tex, oldest->tw, oldest->th))
+		return false;
+	/* no dirty line of what was there before may be written over the copy later (the CPU never reads it) */
+	GSPGPU_FlushDataCache(tex.data, tex.size);
+	tiles_copy(&oldest->tex, &tex);
+	C3D_TexSetFilter(&tex, oldest->smooth ? GPU_LINEAR : GPU_NEAREST, oldest->smooth ? GPU_LINEAR : GPU_NEAREST);
+	C3D_TexSetWrap(&tex, GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
+	C3D_RenderTargetDelete(oldest->target);
+	C3D_TexDelete(&oldest->tex);
+	oldest->target = NULL;
+	oldest->tex = tex;
+	oldest->parked = true;
+	Gpu3ds_parks++;
+	return true;
+}
+
+static void surfaces_prepare(void)
+{
+#ifdef PARK_TEST /* frames: every surface not used for so many is parked: pictures must not change */
+	while (park_one(NULL, PARK_TEST))
+		;
+#endif
+	if (vramWanted != 0) {
+		void *probe;
+		while ((probe = vramAlloc(vramWanted)) == NULL && park_one(NULL, PARK_IDLE))
+			;
+		if (probe != NULL)
+			vramFree(probe);
+		vramWanted = 0;
+	}
+	/* the parked ones this frame draws into */
+	for (int i = 0; i < Gpu_list.count; i++) {
+		const BitmapData *bd = Gpu_list.cmds[i].target;
+		if (bd == NULL || (i > 0 && Gpu_list.cmds[i - 1].target == bd))
+			continue;
+		Target *s = NULL;
+		for (int k = 0; k < MAX_SURFACES && s == NULL; k++)
+			if (surfaces[k].parked && surfaces[k].owner == AS3_HIDE(bd))
+				s = &surfaces[k];
+		if (s == NULL)
+			continue;
+		Target n = *s;
+		n.target = NULL;
+		bool made;
+		while (!(made = target_new(&n, s->tw, s->th)) && park_one(s, PARK_IDLE))
+			;
+		if (!made)
+			continue; /* (lazy_index: lost, as a surface that could not be made) */
+		tiles_copy(&s->tex, &n.tex);
+		C3D_TexDelete(&s->tex); /* (the copy is done: C3D_SyncTextureCopy waits; nothing draws between two frames) */
+		n.parked = false;
+		n.fresh = false;
+		*s = n;
+		Gpu3ds_unparks++;
+	}
+}
+
 void Gpu3ds_prepare(void)
 {
 	/* render targets are deleted only here, outside a frame: C3D_RenderTargetDelete inside one is a
 	   panic (svcBreak in citro3d's renderqueue.c; Mode in Azahar, 2026-11-27) */
 	free_retired_targets();
+	surfaces_prepare();
 	/* a game picture of another size (e.g. 400x300) needs bigger scene textures. Textures that
 	   the GPU may still be using must not be deleted in the middle of a frame, so this is done
 	   before C3D_FrameBegin. */
@@ -1674,7 +1879,7 @@ static void show_surfaces(void)
 	for (int i = 0; i < MAX_SURFACES && cell < 6; i++) {
 		Target *s = &surfaces[i];
 		const BitmapData *bd = AS3_UNHIDE(const BitmapData *, s->owner);
-		if (s->owner == 0 || s->target == NULL || bd == NULL)
+		if (s->owner == 0 || (s->target == NULL && !s->parked) || bd == NULL)
 			continue;
 		float cw = 106, ch = 120, k = fminf(cw / (float)bd->width, ch / (float)bd->height);
 		GpuCmd c;
@@ -1701,6 +1906,7 @@ void Gpu3ds_render(const GpuList *list, bool game, const BitmapData *bottomView)
 	profOn = Gpu3ds_profiling;
 	profFrames++;
 	if (game && scene[0].target != NULL) {
+		linear_compact(); /* before the first command: C3D_FrameBegin has waited for the last frame */
 		play(list, 0);
 		if (Port_stereo && scene[1].target != NULL)
 			play(list, 1);

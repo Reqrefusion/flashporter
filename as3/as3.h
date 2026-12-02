@@ -182,6 +182,7 @@ extern void (*as3_gc_oom_hook)(void); /* platform: more about the heap, written 
    took that way (malloc's own counts, mallinfo, do not include it). */
 void as3_gc_heap_region(char *top, char **mallocLimit, char *(*mallocTop)(void));
 size_t as3_gc_region_bytes(void);
+size_t as3_gc_region_free_bytes(void); /* of them, superblocks nothing is in (a large block can take them: region_run) */
 /* the platform's heap map (that hook): what malloc'd memory [p, p + n) holds, 'P' the collector's pool, 'B' one
    of its large blocks, '?' other C memory */
 char as3_gc_memory_kind(const void *p, size_t n);
@@ -238,6 +239,7 @@ static inline void *as3_wb_ptr(const void *p)
 extern bool as3_gc_nursery;        /* the platform: young blocks and minor collections */
 extern bool as3_gc_failTables;     /* tests (@weak_full, @final_full): the weak and finalizer tables cannot grow */
 extern bool as3_gc_tablesNeedReserve; /* tests (@gc_table_reserve): the collector's tables cannot grow while any of its reserves (the reserve, the table reserve) is held: both must be given up */
+extern bool as3_gc_failBig;         /* tests (@heap_region): malloc has no room for a large block */
 extern bool as3_gc_noPageIndex;    /* tests (run_tests.py @find_nopage): the marking without its page index */
 extern bool as3_gc_remembering;    /* nursery on and no major marking (as3gc.c) */
 extern size_t as3_gc_nurseryBytes; /* a minor collection after this many young bytes */
