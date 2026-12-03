@@ -98,6 +98,55 @@ static void stuck(uint32_t frame, int seconds)
 	problem("stuck", text);
 }
 
+/* the saves (as3rt.h NativeFile_wake): a thread writes them while the game goes on. Above the game's thread, as the
+   log's: it waits for the card nearly all the time, and a game that hangs would never let it finish a save. */
+static LightLock saveLocks[2];
+static LightEvent saveWake;
+
+static void save_guard(int lock, bool take)
+{
+	if (take) {
+		LightLock_Lock(&saveLocks[lock]);
+	} else {
+		LightLock_Unlock(&saveLocks[lock]);
+	}
+}
+
+static void save_wake(void)
+{
+	LightEvent_Signal(&saveWake);
+}
+
+static void saves_main(void *arg)
+{
+	(void)arg;
+	for (;;) {
+		LightEvent_Wait(&saveWake);
+		NativeFile_settle();
+	}
+}
+
+static void saves_start(void)
+{
+	LightLock_Init(&saveLocks[0]);
+	LightLock_Init(&saveLocks[1]);
+	LightEvent_Init(&saveWake, RESET_ONESHOT);
+	s32 prio = 0x30;
+	svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
+	if (threadCreate(saves_main, NULL, 16 * 1024, prio > 0x19 ? prio - 1 : prio, -2, true) != NULL) {
+		NativeFile_guard = save_guard;
+		NativeFile_wake = save_wake;
+	}
+}
+
+/* the program is ending itself: its thread may hold a lock, so the saves' own thread is waited for, not helped */
+static void saves_crash(void)
+{
+	for (int i = 0; i < 60 && NativeFile_unsaved(); i++) {
+		svcSleepThread(50000000LL);
+	}
+}
+
 /* abort() (an AS3 error nobody caught, no memory, the collector's checks) ends the program at once: what the log's thread
    has not written yet would be lost */
 static void on_abort(int sig)
@@ -105,6 +154,7 @@ static void on_abort(int sig)
 	(void)sig;
 	problem("crash", "the program ended itself (abort): the last lines of runtime.log and stderr.txt say why");
 	AsyncLog_crash();
+	saves_crash();
 }
 
 /* the HOME menu and sleep: aptMainLoop returns only after them; the game gets Event.DEACTIVATE and
@@ -123,6 +173,7 @@ static void apt_hook(APT_HookType type, void *param)
 			fflush(rlog);
 		}
 		AsyncLog_sync();
+		NativeFile_settle();
 	} else if (type == APTHOOK_ONRESTORE || type == APTHOOK_ONWAKEUP) {
 		AsyncLog_away(false);
 	}
@@ -410,6 +461,7 @@ static void on_crash(ERRF_ExceptionInfo *e, CpuRegisters *r)
 		fflush(rlog);
 	}
 	AsyncLog_crash();
+	saves_crash();
 	svcExitProcess();
 }
 
@@ -592,6 +644,7 @@ int main(void)
 	PlayLog_line("# game built " __DATE__ " " __TIME__); /* (a replay on another build may go another way) */
 	rlog = AsyncLog_open(PORT_DATA_ROOT "/runtime.log", 64 * 1024);
 	AsyncLog_onStuck(6, stuck);
+	saves_start();
 	signal(SIGABRT, on_abort);
 	as3_problemHook = problem;
 	/* what the runtime writes on stderr (an uncaught AS3 error, a missing file) to stderr.txt */
@@ -1130,6 +1183,7 @@ int main(void)
 		}
 	}
 
+	NativeFile_settle();
 	if (rlog != NULL) {
 		fprintf(rlog, "the game was left at frame %lu: %lu frames of 34 ms or more, the longest %lu ms\n", (unsigned long)frames,
 			(unsigned long)slowFrames, (unsigned long)slowLongest);

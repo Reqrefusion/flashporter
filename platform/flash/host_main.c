@@ -102,6 +102,10 @@ static int by_pixels(const void *a, const void *b)
 	return x < y ? 1 : x > y ? -1 : 0;
 }
 
+static void save_wake(void)
+{
+}
+
 int main(int argc, char **argv)
 {
 	volatile char stackBase = 0;
@@ -205,7 +209,9 @@ int main(int argc, char **argv)
 	double clockMs = 0;
 	uint64_t cmdSum = 0;
 	int cmdMax = 0;
+	NativeFile_wake = save_wake;
 	for (uint32_t frame = 0; frame < frames; frame++) {
+		NativeFile_settle(); /* what the last frame saved (the 3DS: a thread) */
 		As3_fixedClockMs = (int32_t)clockMs; /* each frame 1000 / stage.frameRate ms (it may change) */
 		clockMs += 1000.0 / Flash_frameRate();
 		Flash_commandFrame = frame;
@@ -362,6 +368,7 @@ int main(int argc, char **argv)
 		as3_gc_lastLiveKB, as3_gc_lastFreedKB);
 	printf("nursery: %u minor collections, the last kept %u KB, freed %u KB\n", as3_gc_minors, as3_gc_lastMinorKeptKB,
 		as3_gc_lastMinorFreedKB);
+	NativeFile_settle();
 	/* the GPU commands a frame (what the 3DS records and plays; 0 with --cpu 1) */
 	printf("gpu commands a frame: avg %.0f, max %d\n", frames ? (double)cmdSum / frames : 0.0, cmdMax);
 	if (Script_checks > 0) { /* tools/plays.py reads this */

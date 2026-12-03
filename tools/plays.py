@@ -45,6 +45,14 @@ def last_frame(text):
     return last
 
 
+def frames_of(text):
+    """how many frames to play: a recording's own; a play written by hand has no clock: a second longer than its last input"""
+    if last_frame(text) >= 0:
+        return last_frame(text) + 1
+    inputs = [int(m.group(1)) for m in re.finditer(r"^(\d+) \S", text, re.M)]
+    return max(inputs) + 60 if inputs else 0
+
+
 def until(text, frame):
     """the recording up to that frame"""
     out = []
@@ -92,7 +100,7 @@ def errors_of(stderr):
 def run_pc(folder, frame_limit=None, name="play"):
     """plays it again on the PC. -> dict(crashed, errors, same: "the same" / "DIFFERENT from frame N" / "", picture, err)"""
     text = (folder / "play.txt").read_text(errors="replace")
-    frames = last_frame(text) + 1
+    frames = frames_of(text)
     if frame_limit is not None:
         frames = min(frames, frame_limit + 1)
     text = until(text, frames - 1)
@@ -116,7 +124,7 @@ def run_pc(folder, frame_limit=None, name="play"):
 def run_azahar(folder, sd, frame_limit, wait):
     """plays it again in the emulator with the play's own save files; the card's are put back afterwards"""
     text = (folder / "play.txt").read_text(errors="replace")
-    frames = last_frame(text) + 1 if frame_limit is None else min(frame_limit, last_frame(text)) + 1
+    frames = frames_of(text) if frame_limit is None else min(frame_limit + 1, frames_of(text))
     text = until(text, frames - 1)
     work = port.BUILD / "plays" / "azahar"
     shutil.rmtree(work, ignore_errors=True)

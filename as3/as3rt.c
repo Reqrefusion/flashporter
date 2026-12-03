@@ -2492,6 +2492,7 @@ const char *NativeFile_read(const char *path)
 
 static const char *data_read(const char *name, bool legacy)
 {
+	NativeFile_settle();
 	char path[600];
 	data_path(path, sizeof path, name, legacy);
 	const char *text = read_whole(path);
@@ -2520,10 +2521,9 @@ const char *NativeFile_readData(const char *name)
 /* the new text goes to <name>.sol.new first and takes the old file's place only when it was written
    and closed whole: "wb" on the save itself emptied it at once, and a short write (card full, removed)
    left a piece of the new save instead of the old one (audit EKT-01, 2026-11-25) */
-bool NativeFile_writeData(const char *name, const char *text)
+static bool write_file(const char *path, const char *text)
 {
-	char path[600], tmp[620], old[620];
-	data_path(path, sizeof path, name, false);
+	char tmp[620], old[620];
 	snprintf(tmp, sizeof tmp, "%s.new", path);
 	snprintf(old, sizeof old, "%s.old", path);
 	FILE *f = fopen(tmp, "wb");
@@ -2560,10 +2560,108 @@ bool NativeFile_writeData(const char *name, const char *text)
 	return true;
 }
 
+/* the saves that wait for the background (as3rt.h): the files written in this run, each with its newest text */
+void (*NativeFile_wake)(void);
+void (*NativeFile_guard)(int lock, bool take);
+#define SAVES 16
+static struct {
+	char path[600];
+	char *volatile text; /* waits; NULL: nothing */
+	volatile bool failed;
+} saves[SAVES];
+static int saveCount;
+static volatile bool saveBusy;
+
+static void save_guard(int lock, bool take)
+{
+	if (NativeFile_guard != NULL) {
+		NativeFile_guard(lock, take);
+	}
+}
+
+bool NativeFile_writeWaiting(void)
+{
+	save_guard(1, true); /* (a write of the other thread ends first) */
+	save_guard(0, true);
+	int at = 0;
+	while (at < saveCount && saves[at].text == NULL)
+		at++;
+	char *text = NULL;
+	if (at < saveCount) {
+		saveBusy = true;
+		text = saves[at].text;
+		saves[at].text = NULL;
+	}
+	save_guard(0, false);
+	bool any = text != NULL;
+	if (any) {
+		if (!write_file(saves[at].path, text)) {
+			saves[at].failed = true;
+		}
+		free(text);
+		saveBusy = false;
+	}
+	save_guard(1, false);
+	return any;
+}
+
+void NativeFile_settle(void)
+{
+	while (NativeFile_writeWaiting()) {
+	}
+}
+
+bool NativeFile_unsaved(void)
+{
+	for (int i = 0; i < saveCount; i++)
+		if (saves[i].text != NULL) {
+			return true;
+		}
+	return saveBusy;
+}
+
+bool NativeFile_writeData(const char *name, const char *text)
+{
+	char path[600];
+	data_path(path, sizeof path, name, false);
+	text = text ? text : "";
+	int at = 0;
+	while (at < saveCount && strcmp(saves[at].path, path) != 0)
+		at++;
+	if (NativeFile_wake != NULL && at < saveCount && !saves[at].failed) {
+		size_t n = strlen(text) + 1;
+		char *copy = malloc(n);
+		if (copy != NULL) {
+			memcpy(copy, text, n);
+			save_guard(0, true);
+			char *before = saves[at].text;
+			saves[at].text = copy;
+			save_guard(0, false);
+			free(before);
+			NativeFile_wake();
+			return true;
+		}
+	}
+	NativeFile_settle();
+	save_guard(1, true);
+	bool ok = write_file(path, text);
+	save_guard(1, false);
+	if (at < saveCount) {
+		saves[at].failed = !ok;
+	} else if (ok && NativeFile_wake != NULL && saveCount < SAVES) {
+		snprintf(saves[at].path, sizeof saves[at].path, "%s", path);
+		save_guard(0, true);
+		saveCount++;
+		save_guard(0, false);
+	}
+	return ok;
+}
+
 /* File.deleteFile / moveTo: the file goes (it was emptied before, and an empty file still exists;
    audit AUD-039, T_AuditFile) */
 bool NativeFile_deleteData(const char *name)
 {
+	NativeFile_settle();
 	char path[600];
 	data_path(path, sizeof path, name, false);
 	char old[620];

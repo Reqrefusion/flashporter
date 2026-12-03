@@ -140,6 +140,8 @@ collector stress, and runs every scenario.
 * The test script is `tests/play_translated.txt`, else `tests/play.txt`, or `--script`. Lines:
   `<frame> btn A down`, `<frame> btn A up`, `<frame> touch X Y`, `<frame> touch up`; the full list is in
   `platform/common/script.h`. Make the script start the game and press every important button.
+* `check` plays the game WITHOUT its `port/` overrides. For menus that `port/` moved to the lower screen write
+  `tests/plays/<name>/play.txt` (the same lines, `random 1` first): `check` plays those with the overrides.
 * Scenarios: `tests/scenarios/<name>.txt`, a test script with `# freeze N` (the frame to check). With an
   approved picture `tests/golden/<name>_top.png` the top picture is compared with it; a difference fails
   `check` only with `"like_native": true` (a hand port may frame its screen differently).
@@ -398,8 +400,10 @@ function in the game's `port/` (`fearless-3ds/port/common/FlxSprite.c`). Check b
     Snailiad's death loop and its out-of-memory at frame ~1800 were both found this way in minutes.
 19. **A save that is written is not yet a save that loads.** Snailiad's build wrote its save for days,
     but the save held a ByteArray that the runtime stored as an empty object: the title never offered
-    LOAD GAME. Test the whole way: save, quit, start again, load. (`SharedObject.flush()` writes
-    synchronously, NativeFile.writeData: on a real 3DS that can take up to a second.)
+    LOAD GAME. Test the whole way: save, quit, start again, load. (`SharedObject.flush()` goes
+    through NativeFile.writeData: the first write of each file happens at once and can fail with Error #2130; later ones wait in
+    memory, the newest text per file, and a thread of their own writes them on the 3DS, so a game that saves 30 times in one frame
+    does not stand still. Reading the file, sleep, HOME, the end and a crash all wait for what is not written yet.)
 20. **"Buttons do nothing" can be an error in a listener, every frame.** In Fear Less! no button of the
     results screen worked: an uncaught TypeError stopped the frame's listener before the buttons ran,
     every frame; Flash Player goes on, so the only sign was one stderr line. The cause was in the

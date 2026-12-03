@@ -127,6 +127,7 @@ def write_main(tests):
              "\t\th = (xml_sum(c, h) ^ (c->parentNode == x)) * 16777619u;", "\t}", "\treturn h;", "}",
              "static uint32_t playLogState;", "static uint32_t play_log_state(void) { return playLogState; }", "void Game_static_init(void);",
              "void host_gc_roots(void); /* platform/host/gcroots.c */", "",
+             "static int saveWakes; /* @save_queue */", "static void save_wake(void) { saveWakes++; }", "",
              "/* @pack_dead: bitmaps with pixels (in flash.c's pack list), then dropped. After a collection they are",
              "   dead, but the pool is swept lazily: their finalizers have not run, their pixels (large blocks) are",
              "   dead already. packIdle must skip them (as3_gc_doomed); it read the freed pixels (2026-11-23). */",
@@ -336,6 +337,42 @@ def write_main(tests):
               "\t\tconst char *after = NativeFile_readData(\"as2c_ds01\");",
               "\t\tprintf(\"before %s, write %d, after %s\\n\", before ? before : \"(none)\", (int)wrote, after ? after : \"(none)\");",
               "\t\tif (before == NULL || strcmp(before, \"kept\") != 0 || wrote || after == NULL || strcmp(after, \"kept\") != 0) return 1;",
+              "\t\tprintf(\"ok\\n\");", "\t\treturn 0;", "\t}"]
+    # Saves written in the background (2026-12-03): one save of Snailiad writes its file three times, its "default
+    # controls" 34 times in one frame (11.5 s in the emulator). The last text of a file is the one that must be there.
+    lines += ["\tif (strcmp(argv[1], \"@save_queue\") == 0) { /* as3rt.c NativeFile_writeData, NativeFile_writeWaiting */",
+              "\t\tint bad = 0, n = 0;", "\t\tAs3_dataRoot = \".\";",
+              "\t\t#define SAVED(want) do { FILE *f = fopen(\"./as2c_queue.sol\", \"rb\"); char b[40] = \"\"; if (f) { b[fread(b, 1, 39, f)] = 0; fclose(f); } \\",
+              "\t\t\tif (strcmp(b, want) != 0) { printf(\"%d: the file has '%s' instead of '%s'\\n\", __LINE__, b, want); bad++; } } while (0)",
+              "\t\t#define OK(c) do { if (!(c)) { printf(\"%d: %s\\n\", __LINE__, #c); bad++; } } while (0)",
+              "\t\tOK(NativeFile_writeData(\"as2c_queue\", \"a\")); SAVED(\"a\");",
+              "\t\tOK(NativeFile_writeData(\"as2c_queue\", \"b\")); SAVED(\"b\"); /* no thread: at once */",
+              "\t\tNativeFile_wake = save_wake;",
+              "\t\tOK(NativeFile_writeData(\"as2c_queue\", \"c\")); SAVED(\"c\"); /* the first of a file at once: is the card there? */",
+              "\t\tOK(saveWakes == 0 && !NativeFile_unsaved());",
+              "\t\tOK(NativeFile_writeData(\"as2c_queue\", \"d\")); OK(NativeFile_writeData(\"as2c_queue\", \"e\")); OK(NativeFile_writeData(\"as2c_queue\", \"f\"));",
+              "\t\tSAVED(\"c\"); OK(saveWakes == 3 && NativeFile_unsaved());",
+              "\t\twhile (NativeFile_writeWaiting()) n++;",
+              "\t\tOK(n == 1); SAVED(\"f\"); OK(!NativeFile_unsaved());",
+              "\t\tOK(NativeFile_writeData(\"as2c_queue\", \"g\"));",
+              "\t\tconst char *r = NativeFile_readData(\"as2c_queue\"); OK(r != NULL && strcmp(r, \"g\") == 0); /* read after write */",
+              "\t\tOK(NativeFile_writeData(\"as2c_queue\", \"h\")); OK(NativeFile_deleteData(\"as2c_queue\"));",
+              "\t\tOK(!NativeFile_writeWaiting()); OK(NativeFile_readData(\"as2c_queue\") == NULL);",
+              "\t\tOK(NativeFile_writeData(\"as2c_queue\", \"i\")); while (NativeFile_writeWaiting()) {} SAVED(\"i\");",
+              "\t\t/* a write in the background that failed: the next one is at once and tells it (Error #2130) */",
+              "\t\tOK(system(\"mkdir as2c_queue.sol.new\") == 0);",
+              "\t\tOK(NativeFile_writeData(\"as2c_queue\", \"j\")); while (NativeFile_writeWaiting()) {} SAVED(\"i\");",
+              "\t\tOK(!NativeFile_writeData(\"as2c_queue\", \"k\")); OK(!NativeFile_writeData(\"as2c_queue\", \"l\"));",
+              "\t\tOK(system(\"rmdir as2c_queue.sol.new\") == 0);",
+              "\t\tOK(NativeFile_writeData(\"as2c_queue\", \"m\")); SAVED(\"m\");",
+              "\t\tOK(NativeFile_writeData(\"as2c_queue\", \"n\")); SAVED(\"m\"); NativeFile_settle(); SAVED(\"n\");",
+              "\t\t/* more files than places: those are written at once */",
+              "\t\tfor (int k = 0; k < 40; k++) { char name[40], v[8]; snprintf(name, sizeof name, \"as2c_queue%d\", k); snprintf(v, sizeof v, \"v%d\", k);",
+              "\t\t\tOK(NativeFile_writeData(name, \"x\")); OK(NativeFile_writeData(name, v)); }",
+              "\t\tfor (int k = 0; k < 40; k++) { char name[40], v[8]; snprintf(name, sizeof name, \"as2c_queue%d\", k); snprintf(v, sizeof v, \"v%d\", k);",
+              "\t\t\tr = NativeFile_readData(name); OK(r != NULL && strcmp(r, v) == 0); NativeFile_deleteData(name); }",
+              "\t\tNativeFile_deleteData(\"as2c_queue\");",
+              "\t\tif (bad) return 1;",
               "\t\tprintf(\"ok\\n\");", "\t\treturn 0;", "\t}"]
     # Kingdom's GC pauses (PF-07/PF-08, 2026-11-26): an incremental collection paced by the free memory only
     # (lots of it) reached the in-frame limit first, and the rest of its marking (1.2-1.8 M words) took 44-62 ms
@@ -1580,7 +1617,7 @@ def run_pool_checks():
     problems = []
     env = dict(os.environ, FLASH_PACK_CHECK="1")
     cases = inflate_cases()
-    runs = [(exe, ["@pack_dead"]), (exe, ["@pack_view"]), (exe, ["@pack_age"]), (exe, ["@gfx02"]), (exe, ["@gc_paced"]), (exe, ["@save_old"]), (exe, ["@inflate", str(cases)]), (exe, ["@list_tail"]),
+    runs = [(exe, ["@pack_dead"]), (exe, ["@pack_view"]), (exe, ["@pack_age"]), (exe, ["@gfx02"]), (exe, ["@gc_paced"]), (exe, ["@save_old"]), (exe, ["@save_queue"]), (exe, ["@inflate", str(cases)]), (exe, ["@list_tail"]),
             (exe, ["@gc_young_marking"]), (exe, ["@gc_young_final"]), (exe, ["@gfx_gradient"]), (exe, ["@draw_same"]), (exe, ["@gc_minor_pace"]), (exe, ["@gfx_canvas_again"]), (exe, ["@gfx_canvas_back"]), (exe, ["@gfx_canvas_pixels"]), (exe, ["@stereo_canvas"]), (exe, ["@stereo_cleared"]), (exe, ["@stereo_ripple"]), (exe, ["@floor_same"]), (exe, ["@blend_same"]), (exe, ["@xml_same"]), (exe, ["@play_log"]), (exe, ["@pen"]), (exe, ["@gfx_turned"]), (exe, ["@gfx_copy_outside"]), (exe, ["@gfx_canvas_early"]), (exe, ["@noise_same"]), (exe, ["@rows_uniform"]), (exe, ["@gfx_strip_shared"]), (exe, ["@gfx_ripple"]), (exe, ["@blend_div"]), (exe, ["@pack_same"]),
             (exe, ["@ct_small"]), (exe, ["@find_nopage"]), (exe, ["@dstack"]), (exe, ["@bytes_self"]), (exe, ["@list_source"]), (exe, ["@weak_full"]), (exe, ["@final_full"]), (exe, ["@gc_table_reserve"]), (exe, ["@heap_region"]), (exe, ["@gc_grow_twice"]), (exe, ["@gfx_tint_settle"]), (exe, ["@embed_damaged"]), (exe, ["@view_tint"]), (exe, ["@bake_idle"]), (exe, ["@ripple_five"]), (exe, ["@ripple_bands"]), (exe, ["@gfx_copymask"]), (exe, ["@gfx_frame_view"]), (exe, ["@gfx_surface_alias"])]
     if ASAN:  # the decoder under the address sanitizer too; and the read of a freed big block (only it sees that)
