@@ -971,7 +971,7 @@ int main(void)
 					(unsigned long)(linearLowest / 1024), (unsigned long)as3_gc_runs, (unsigned long)as3_gc_lastMs,
 					(unsigned long)as3_gc_minors, (unsigned long)as3_gc_lastMinorMs, (unsigned long)as3_gc_lastMinorKeptKB,
 					(unsigned long)as3_gc_lastMinorFreedKB);
-				if (Flash_bottom() != NULL) { /* the game's own lower screen (port_hooks.h), inside "game" */
+				if (Flash_bottomView() != NULL) { /* the game's own lower screen (port_hooks.h), inside "game" */
 					fprintf(rlog, "   lower screen: %.1f ms/frame\n", Flash_bottomUs / 1000.0 / (double)STAT_FRAMES);
 				}
 				Flash_bottomUs = 0;

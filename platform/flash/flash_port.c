@@ -29,7 +29,7 @@ bool Flash_gpu, Flash_gpuReference;
 /* what the GPU player reads (platform/common/gpuview.h) */
 PortView Port_views[PORT_MAX_VIEWS];
 int Port_viewCount, Port_sceneW, Port_sceneH;
-bool Port_stereo, Port_windowed;
+bool Port_stereo, Port_windowed, Port_tall;
 int Port_windowX, Port_windowY;
 float Port_mirrorScale, Port_mirrorX, Port_mirrorY;
 void (*Flash_noteHook)(const char *line);
@@ -589,7 +589,7 @@ static void focus_point(Number *fx, Number *fy)
 /* once a frame: the window glides towards the focus point (at most 4 pixels a frame) */
 static void window_update(void)
 {
-	windowOn = Flash_game.focus.state != NULL && (Flash_stageW > FLASH_SCREEN_W || Flash_stageH > FLASH_SCREEN_H);
+	windowOn = Flash_game.focus.state != NULL && !Flash_game.tall && (Flash_stageW > FLASH_SCREEN_W || Flash_stageH > FLASH_SCREEN_H);
 	if (!windowOn) {
 		return;
 	}
@@ -628,6 +628,7 @@ static void gpu_stage(void)
 	}
 	/* the top-screen window: the scene is the whole stage 1:1, the GPU player shows the window of it */
 	Port_windowed = windowOn;
+	Port_tall = Flash_game.tall;
 	Port_windowX = windowOn ? (int)windowX : 0;
 	Port_windowY = windowOn ? (int)windowY : 0;
 	Port_viewCount = 1;
@@ -692,6 +693,14 @@ static void bottom_frame(void)
 
 BitmapData *Flash_bottom(void)
 {
+	if (Flash_game.tall && !bottomOwn && bottomPicture != NULL) { /* (PC: the picture of the lower half) */
+		Number s, ox, oy;
+		Flash_fitBottom(&s, &ox, &oy);
+		Matrix m = {s, 0, 0, s, ox, oy};
+		BitmapData_fillRect(bottomPicture, Rectangle_new(0, 0, FLASH_BOTTOM_W, FLASH_BOTTOM_H), 0xFF000000u);
+		BitmapData_draw(bottomPicture, Flash_stagePicture(), &m, NULL, NULL, NULL, false);
+		return bottomPicture;
+	}
 	return bottomOwn ? bottomPicture : NULL;
 }
 
@@ -939,6 +948,12 @@ static void fit(int w, int h, Number *scale, Number *ox, Number *oy)
 
 void Flash_fit(Number *scale, Number *ox, Number *oy)
 {
+	if (Flash_game.tall) {
+		*scale = 1;
+		*ox = (FLASH_SCREEN_W - Flash_stageW) / 2;
+		*oy = FLASH_SCREEN_H + FLASH_BOTTOM_H - Flash_stageH;
+		return;
+	}
 	if (windowOn) {
 		/* the top-screen window: 1:1, the window's corner at the middle of the screen */
 		*scale = 1;
@@ -951,6 +966,12 @@ void Flash_fit(Number *scale, Number *ox, Number *oy)
 
 void Flash_fitBottom(Number *scale, Number *ox, Number *oy)
 {
+	if (Flash_game.tall) { /* (a stage wider than this screen loses as much at both sides) */
+		*scale = 1;
+		*ox = (FLASH_BOTTOM_W - Flash_stageW) / 2;
+		*oy = FLASH_BOTTOM_H - Flash_stageH;
+		return;
+	}
 	fit(FLASH_BOTTOM_W, FLASH_BOTTOM_H, scale, ox, oy);
 }
 

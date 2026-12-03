@@ -95,6 +95,11 @@ translate), every class left out and every run-time class lookup. 0 TODOs is the
 The game is a Flash program on a 400x240 top screen (the stage scaled to fit, or a 1:1 window of it).
 The console buttons become Flash key events; the stylus on the lower screen is the mouse.
 
+**A portrait game over both screens.** `"screens": "tall"` in port.json's `translated`: the stage (at most 400x480) is shown 1:1,
+its last 240 rows on the lower screen and the rest above (The Blocks Cometh, 320x480: half its size before). The stylus is the
+mouse in the lower part; a button in the upper part needs a key. 3D is only in the upper part: keep what moves between the
+screens at depth 0.
+
 **No mouse pointer.** A console has no mouse: never make the player steer a pointer with the Circle Pad.
 
 * The lower screen shows the stage again; the stylus points at what it shows (MouseEvent). A game that

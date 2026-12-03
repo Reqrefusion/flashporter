@@ -60,6 +60,9 @@ typedef struct FlashGame {
 	   NULL-terminated, "*" = everywhere; NULL = none */
 	const char *const *clickOnRelease;
 	bool noCursor; /* the game's own mouse picture is not shown either (the standard arrow never is) */
+	/* port.json "screens": "tall": a portrait stage, at most 400 x 480, 1:1 over both screens: its last 240 rows are the lower
+	   screen, what is above them the upper one */
+	bool tall;
 } FlashGame;
 extern const FlashGame Flash_game;
 /* the default: D-pad -> arrow keys, A -> X, B -> C, X -> Z, Y -> SPACE, L -> SHIFT, R -> CONTROL,

@@ -470,7 +470,7 @@ bool PortHooks_layer(void *object, float *depth)
 BUTTON_NAMES = ["A", "B", "X", "Y", "L", "R", "ZL", "ZR", "UP", "DOWN", "LEFT", "RIGHT", "SELECT", "START", "TOUCH"]
 
 
-def flash_game_c(title, doc, w, h, color, fps, keys, focus=None, touch=None):
+def flash_game_c(title, doc, w, h, color, fps, keys, focus=None, touch=None, screens=None):
     """translated/game/flash_game.c: Flash_game (platform/flash/flash_port.h)"""
     lines = ["/* written by tools/port.py --mode translated from the [SWF] metadata and port.json: do not edit */",
              '#include "platform/flash/flash_port.h"', ""]
@@ -499,9 +499,13 @@ def flash_game_c(title, doc, w, h, color, fps, keys, focus=None, touch=None):
         fail('port.json translated.touch.click_on_release: a list of FlxState class names, or ["*"]')
     if release:
         lines.append("static const char *const clickOnRelease[] = {%s, NULL};" % ", ".join('"%s"' % s for s in release))
-    lines.append('const FlashGame Flash_game = {"%s", "%s", %d, %d, 0x%06X, %r, %s, %s, %s, %s};' % (
+    if screens not in (None, "tall"):
+        fail('port.json translated.screens: "tall" (a portrait stage over both screens) or nothing')
+    if screens == "tall" and not (w <= 400 and 240 < h <= 480):
+        fail('port.json translated.screens "tall": the stage is %dx%d; it must fit 400x480 and be higher than 240' % (w, h))
+    lines.append('const FlashGame Flash_game = {"%s", "%s", %d, %d, 0x%06X, %r, %s, %s, %s, %s%s};' % (
         title.replace('"', "'"), doc, w, h, color, float(fps), key_ref, focus_c, "clickOnRelease" if release else "NULL",
-        "false" if touch.get("cursor", True) else "true"))
+        "false" if touch.get("cursor", True) else "true", ", true" if screens == "tall" else ""))
     return "\n".join(lines) + "\n"
 
 
@@ -641,7 +645,7 @@ def cmd_gen(_a):
         keys = list(keys) + [("START", 32, None, None), ("START", 13, None, None)]
     # the top-screen window: port.json "translated": {"focus"}, else the native port's (game/port.c)
     focus = TCFG.get("focus") or native_focus()
-    write_if_changed(TR / "game/flash_game.c", flash_game_c(TITLE, *doc, keys, focus, TCFG.get("touch")))
+    write_if_changed(TR / "game/flash_game.c", flash_game_c(TITLE, *doc, keys, focus, TCFG.get("touch"), TCFG.get("screens")))
     report = gen / "gen_report.txt"
     todo = sum(f.read_text(encoding="utf-8", errors="replace").count("AS2C_TODO(\"") for f in gen.glob("*.c"))
     print("gen: %d files, document %s %dx%d, %d AS2C_TODO%s" % (len(new), doc[0], doc[1], doc[2], todo,

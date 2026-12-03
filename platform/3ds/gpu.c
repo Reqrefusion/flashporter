@@ -2693,7 +2693,9 @@ void Gpu3ds_present(C3D_RenderTarget *top, C3D_RenderTarget *topRight, C3D_Rende
 		if (scene[eye].fresh) {
 			continue; /* not drawn yet (play() clears it): the black screen, not what video memory held (code scan KS-64) */
 		}
-		if (Port_windowed) {
+		if (Port_tall) { /* the part above the lower screen's (which shows the same picture, 240 rows further up) */
+			show(eye, 0, 0, w, h, (400 - w) / 2, 480 - h, 1);
+		} else if (Port_windowed) {
 			/* a sharp 1:1 window of a picture that is larger than the screen (Flash_game.focus) */
 			float ww = w < 400 ? w : 400, wh = h < 240 ? h : 240;
 			show(eye, (float)Port_windowX, (float)Port_windowY, ww, wh, (400 - ww) / 2, (240 - wh) / 2, 1);
