@@ -960,10 +960,19 @@ static bool frame_nearly_full(void)
 }
 
 static bool surfaceClip; /* the scissor of the surface being drawn into is on (surface_cmd) */
+static C3D_RenderTarget *drawingInto;
+static struct { bool on; u32 left, top, right, bottom; } clipNow; /* the scissor, to set it again (room) */
+static void clip_off(void)
+{
+	clipNow.on = false;
+	C3D_SetScissor(GPU_SCISSOR_DISABLE, 0, 0, 0, 0);
+}
+
 static void begin(C3D_RenderTarget *target)
 {
 	int was = prof_to(PROF_BEGIN);
 	surfaceClip = false;
+	drawingInto = target;
 	C2D_Flush();
 	Gpu3ds_targetSwitches++;
 #ifdef PORT_SPLIT_TARGETS
@@ -985,10 +994,30 @@ static void begin(C3D_RenderTarget *target)
 	   REAL console it still holds the Homebrew Launcher's values: citro2d's depth test then threw
 	   away our pixels and its picture stayed on the lower screen (Azahar starts with zeros) */
 	C3D_DepthTest(false, GPU_ALWAYS, GPU_WRITE_COLOR);
-	C3D_SetScissor(GPU_SCISSOR_DISABLE, 0, 0, 0, 0);
+	clip_off();
 	currentBlend = -1;
 	C2D_SetTintMode(C2D_TintMult);
 	blend(GPUBLEND_NORMAL);
+}
+
+/* room for n more quads in the middle of a target: a quad that does not fit is not drawn (C2D_DrawImage), so the frame
+   is ended here and drawing goes on in the same target, with the same clip and blend. begin() alone was not enough: with
+   a small buffer one picture of 1500 strips ran past the end and its last strips were missing (right eye, 2026-12-03).
+   More than the whole buffer in one go: strips_target asks again as it draws. */
+static void room(u32 n)
+{
+	if (!inRender || drawingInto == NULL || !buffers_known())
+		return;
+	const C2dBuffers *b = &__C2Di_Context;
+	if (b->vtxPos + n * 4 <= b->vtxSize && b->idxPos + n * 6 <= b->idxSize && gpuCmdBufOffset < gpuCmdBufSize / 8 * 7)
+		return;
+	if (b->vtxPos == 0)
+		return; /* empty already */
+	C2D_Flush();
+	restart_queue();
+	C2D_SceneBegin(drawingInto);
+	if (clipNow.on) /* (C2D_SceneBegin sets the viewport, which takes the scissor away) */
+		C3D_SetScissor(GPU_SCISSOR_NORMAL, clipNow.left, clipNow.top, clipNow.right, clipNow.bottom);
 }
 
 /* clip to a rectangle of a texture target (picture coordinates, y down). The GPU's
@@ -999,10 +1028,12 @@ static void scissor(const Target *t, float x, float y, float w, float h)
 	x0 = x0 < 0 ? 0 : x0, y0 = y0 < 0 ? 0 : y0;
 	x1 = x1 > t->tw ? t->tw : x1, y1 = y1 > t->th ? t->th : y1;
 	C2D_Flush();
+	clipNow.on = true;
 	if (x1 <= x0 || y1 <= y0)
-		C3D_SetScissor(GPU_SCISSOR_NORMAL, 0, 0, 1, 1);
+		clipNow.left = clipNow.top = 0, clipNow.right = clipNow.bottom = 1;
 	else
-		C3D_SetScissor(GPU_SCISSOR_NORMAL, (u32)x0, (u32)(t->th - y1), (u32)x1, (u32)(t->th - y0));
+		clipNow.left = (u32)x0, clipNow.top = (u32)(t->th - y1), clipNow.right = (u32)x1, clipNow.bottom = (u32)(t->th - y0);
+	C3D_SetScissor(GPU_SCISSOR_NORMAL, clipNow.left, clipNow.top, clipNow.right, clipNow.bottom);
 }
 
 /* the first time a surface cannot be made, runtime.log says why (once: it is tried every frame) */
@@ -1108,6 +1139,7 @@ static void quad(C3D_Tex *tex, int pw, int ph, float ox, float oy, const GpuCmd 
 {
 	if (c->sw <= 0 || c->sh <= 0)
 		return;
+	room(1);
 	profQuads[profEye]++;
 	float u = c->sx - ox, v = c->sy - oy;
 	Tex3DS_SubTexture sub = {(u16)c->sw, (u16)c->sh, u / pw, 1.0f - v / ph, (u + c->sw) / pw, 1.0f - (v + c->sh) / ph};
@@ -1237,6 +1269,7 @@ static void strips_target(Target *t, float ox, float oy, const GpuCmd *c, const 
 	C2D_PlainImageTint(&tint, C2D_Color32f(c->tint[0] * pl->tint[0] * ta, c->tint[1] * pl->tint[1] * ta, c->tint[2] * pl->tint[2] * ta, ta), 1.0f);
 	Tex3DS_SubTexture sub;
 	C2D_Image image = {&t->tex, &sub};
+	room((u32)c->segN < GPU3DS_MAX_OBJECTS ? (u32)c->segN : GPU3DS_MAX_OBJECTS);
 	boundTex = &t->tex;
 	C2dBuffers *b = &__C2Di_Context;
 	bool direct = false, tried = !buffers_known();
@@ -1265,8 +1298,15 @@ static void strips_target(Target *t, float ox, float oy, const GpuCmd *c, const 
 		bool plain = pw > 0 && ph > 0;
 		if (direct && plain) {
 			u32 at = b->vtxPos, ix = b->idxPos;
-			if (at + 4 > b->vtxSize || ix + 6 > b->idxSize)
-				return; /* full: as C2D_DrawImage, which draws nothing then */
+			if (at + 4 > b->vtxSize || ix + 6 > b->idxSize) {
+				direct = tried = false; /* the buffer starts again: the next first strip through C2D_DrawImage */
+				k--, g--;
+				profQuads[profEye]--;
+				room(1);
+				if (b->vtxPos + 4 > b->vtxSize)
+					return; /* (no new frame can begin here: presenting) */
+				continue;
+			}
 			strip_quad(b->vtx + at * 8, b->vtx + firstAt * 8, px, py, px + pw, py + ph, u0, v0, u1, v1);
 			u16 *i = b->idx + ix;
 			i[0] = (u16)at, i[1] = (u16)(at + 2), i[2] = (u16)(at + 1), i[3] = (u16)(at + 1), i[4] = (u16)(at + 2), i[5] = (u16)(at + 3);
@@ -1395,7 +1435,7 @@ static bool scene_to_copy(Target *s)
 	q.tint[0] = q.tint[1] = q.tint[2] = q.tint[3] = 1;
 	q.sw = (float)s->tw, q.sh = (float)s->th, q.a = q.d = 1;
 	begin(copyT.target);
-	C3D_SetScissor(GPU_SCISSOR_DISABLE, 0, 0, 0, 0);
+	clip_off();
 	blend(100);
 	quad_target(s, 0, 0, &q, 0, &plain);
 	return true;
@@ -1404,6 +1444,7 @@ static bool scene_to_copy(Target *s)
 static void draw_cmd(const GpuCmd *c, float dx, const Place *pl, int eye)
 {
 	if (c->op == GPUCMD_FILL) {
+		room(1);
 		blend(GPUBLEND_NORMAL);
 		C2D_DrawRectSolid(pl->ox + (c->fx + dx) * pl->scale, pl->oy + c->fy * pl->scale, 0.5f, c->fw * pl->scale, c->fh * pl->scale,
 			premul(c->color, pl));
@@ -1444,7 +1485,7 @@ static void surface_cmd(const GpuCmd *c, Target *s, int eye)
 	if (s->fresh) { /* a new bitmap starts transparent */
 		if (surfaceClip) {
 			C2D_Flush();
-			C3D_SetScissor(GPU_SCISSOR_DISABLE, 0, 0, 0, 0);
+			clip_off();
 			surfaceClip = false;
 		}
 		blend(100);
@@ -1461,6 +1502,7 @@ static void surface_cmd(const GpuCmd *c, Target *s, int eye)
 	}
 	float dx = eye ? c->dx : 0; /* a surface filled again for the right eye (eye_shifted) */
 	if (c->op == GPUCMD_FILL) {
+		room(1);
 		blend(100);
 		C2D_DrawRectSolid(c->fx + dx, c->fy, 0.5f, c->fw, c->fh, premul(c->color, &plain));
 	} else if (c->op == GPUCMD_IMAGE)
@@ -1666,7 +1708,7 @@ static void color_matrix_surface(const GpuList *list, const GpuCmd *c, Target *s
 	if (y + h > bd->height)
 		h = (float)bd->height - y;
 	color_matrix_into(list, c, s, x, y, w, h);
-	C3D_SetScissor(GPU_SCISSOR_DISABLE, 0, 0, 0, 0);
+	clip_off();
 	begin(s->target);
 }
 
@@ -1838,7 +1880,7 @@ static void play(const GpuList *list, int eye)
 				lazy_flush(list, k, list->count, eye);
 	}
 	C2D_Flush();
-	C3D_SetScissor(GPU_SCISSOR_DISABLE, 0, 0, 0, 0);
+	clip_off();
 	/* lazy[] is a root of the collector (.bss): its bitmaps of this frame must not stay alive after it, nor
 	   the surfaces they hold (code scan KS-09: only lazyCount was reset) */
 	memset(lazy, 0, sizeof lazy);

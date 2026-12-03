@@ -27,7 +27,9 @@ extern uint32_t Gpu3ds_parks, Gpu3ds_unparks; /* surfaces moved to linear memory
 /* media.c: the memory of one sound (or stream buffer) that is not playing given back; false: none left */
 bool Media3ds_giveOne(void);
 void Gpu3ds_textureReport(char *out, size_t size); /* the live textures (linear memory) by size, the 8 largest */
+#ifndef GPU3DS_MAX_OBJECTS /* PORT_CFLAGS=-DGPU3DS_MAX_OBJECTS=3000: frames ended in the middle (gpu.c restart_queue), to test that */
 #define GPU3DS_MAX_OBJECTS 6144 /* C2D_Init: quads a frame (128 bytes of linear memory each, and 12 of indices) */
+#endif
 extern int Gpu3ds_targetSwitches; /* render target switches */
 extern int Gpu3ds_frameRestarts; /* GPU frames ended in the middle (vertex or command buffer nearly full) */
 extern u64 Gpu3ds_restartWaitTicks; /* CPU ticks spent waiting for the GPU in those restarts (runtime.log) */
