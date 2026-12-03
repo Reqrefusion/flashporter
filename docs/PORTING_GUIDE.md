@@ -311,6 +311,9 @@ errors name the override's own lines. `translated/` and the AS3 sources stay as 
   2. the game's own sprites: while they are drawn, put `PortHooks_canvas(w, h)` in the place of the camera's buffer, show
      `PortHooks_canvasPicture()` below, and let the stylus be the mouse in it with `PortHooks_touchStage` (`anodyne-3ds`, `levelup-3ds`);
   3. `PortHooks_view(x, y, w, h)`: the upper screen shows only the part of the stage without the panel (`pathfinding-3ds`).
+  Use the game's OWN look: its pictures, frames, fonts, colours and cursors (`FlxG_addBitmap` gives an embedded picture; look at the
+  original menu first: the plain `<name>-tr_host.exe` shows it). `PortHooks_button` is for demos that have no look of their own.
+  A map is readable: it follows the player and can be pulled and made larger (`PortHooks_map`, `MapView_zoom`).
   Also: `PortHooks_picture`, `PortHooks_textBox` (lines split between words), `PortHooks_start` (a title that waits for a click). An
   action that changes the menu is done after all of it is drawn, else one half picture is seen. At most 64 areas for one picture.
 * `PortHooks_layer(object, &depth)` (Flixel 2.5) is asked before each sprite, text, button and tile map is drawn: -1 out of the

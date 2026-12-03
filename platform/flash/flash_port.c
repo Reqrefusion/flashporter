@@ -339,6 +339,7 @@ static char areaDown[64];
    was when the touch began. stageKept: the last touch was one, the mouse stays where it ended */
 static struct Area stageArea;
 static bool stageTouch, stageKept;
+static int stylusX, stylusY; /* where the stylus is on the lower screen while it touches (PortHooks_map) */
 /* PortHooks_key: the keys of the game's own lower screen, of its last picture */
 enum { MAX_OWN_KEYS = 8 };
 static uint32_t ownKeys[MAX_OWN_KEYS];
@@ -447,6 +448,7 @@ void Flash_input(uint32_t buttons, bool touching, int touchX, int touchY)
 	static bool ownTouch, touched; /* (a touch that began on another kind of lower screen is not one of this) */
 	bool begins = touching && !touched;
 	touched = touching;
+	stylusX = touchX, stylusY = touchY;
 	if (!touching || !bottomOwn) {
 		ownTouch = false, areaDown[0] = 0, stageTouch = false;
 		if (!bottomOwn) {
@@ -863,6 +865,22 @@ void PortHooks_picture(BitmapData *dst, const BitmapData *picture, Number x, Num
 	BitmapData_draw(dst, picture, &m, alpha < 1 ? &ct : NULL, NULL, NULL, scale != floor(scale));
 }
 
+void PortHooks_map(MapView *v, int x, int y, int w, int h, Number mapW, Number mapH, Number hereX, Number hereY, int *left, int *top)
+{
+	bool touching = PortHooks_touchArea(x, y, w, h, "#portmap");
+	MapView_step(v, w, h, mapW, mapH, hereX, hereY, touching, stylusX, stylusY, left, top);
+	*left += x, *top += y;
+}
+
+void PortHooks_pictureIn(BitmapData *dst, const BitmapData *picture, Number left, Number top, Number scale, int x, int y, int w, int h)
+{
+	if (picture != NULL && scale > 0) {
+		Matrix m = {scale, 0, 0, scale, left, top};
+		Rectangle window = Rectangle_new(x, y, w, h);
+		BitmapData_draw(dst, picture, &m, NULL, NULL, &window, false);
+	}
+}
+
 /* what the game draws for its lower screen while it draws its frame (port_hooks.h) */
 static BitmapData *canvas;
 static uint32_t canvasFrame;
@@ -925,33 +943,47 @@ int PortHooks_textBox(BitmapData *dst, int x, int y, int w, const char *text, in
 	return y - top;
 }
 
+/* Flixel's own button (org/flixel/data/button.png) at any size: up, under the pointer, pressed */
+static void bevel(BitmapData *dst, int x, int y, int w, int h, int state)
+{
+	static const uint32_t COLORS[3][5] = { /* the rim's upper left and lower right; the face's light edge, the face, its dark edge */
+		{0xFFA2A2A2u, 0xFF3B3B3Bu, 0xFFF2F2F2u, 0xFFC0C0C0u, 0xFF878787u},
+		{0xFFA2A2A2u, 0xFF3B3B3Bu, 0xFFFBFBFBu, 0xFFD3D3D3u, 0xFFA5A5A5u},
+		{0xFFA2A2A2u, 0xFF747474u, 0xFF747474u, 0xFFA1A1A1u, 0xFFA1A1A1u}};
+	const uint32_t *c = COLORS[state];
+	PortHooks_rect(dst, x, y, w, h, 0xFF000000u);
+	PortHooks_rect(dst, x + 1, y + 1, w - 2, h - 2, 0xFF747474u);
+	PortHooks_rect(dst, x + 1, y + 1, w - 2, 1, c[0]);
+	PortHooks_rect(dst, x + 1, y + h - 2, w - 2, 1, c[1]);
+	PortHooks_rect(dst, x + 2, y + 2, w - 4, h - 4, 0xFF000000u);
+	PortHooks_rect(dst, x + 3, y + 3, w - 6, h - 6, c[3]);
+	PortHooks_rect(dst, x + 3, y + 3, w - 6, 1, c[2]);
+	PortHooks_rect(dst, x + 3, y + h - 4, w - 6, 1, c[4]);
+}
+
 bool PortHooks_button(BitmapData *dst, int x, int y, int w, int h, const char *label, const char *text, bool on)
 {
 	bool lit = PortHooks_touchArea(x, y, w, h, label);
 	if (text == NULL) {
 		text = label;
 	}
-	PortHooks_rect(dst, x, y, w, h, lit || on ? 0xFFFFFFFFu : 0xFF8FA3B8u);
-	PortHooks_rect(dst, x + 1, y + 1, w - 2, h - 2, lit ? 0xFF0090E9u : on ? 0xFF35618Cu : 0xFF2B3A4Au);
-	PortHooks_rect(dst, x + 1, y + h - 3, w - 2, 2, 0x50000000u);
+	bevel(dst, x, y, w, h, lit || on ? 2 : 0);
 	int wide = 0;
 	for (const char *c = text; *c; c++)
 		wide += TextRender_advance("system", 16, (unsigned char)*c);
 	int size = wide + 8 > w || h < 24 ? 8 : 16;
-	PortHooks_text(dst, x, y + (h - size - 4) / 2, w, text, size, 0xFFFFFFFFu, "center", NULL);
+	PortHooks_text(dst, x, y + (h - size - 4) / 2, w, text, size, on && !lit ? 0xFFFFFFFFu : 0xFF333333u, "center", NULL);
 	return lit;
 }
 
 void PortHooks_start(BitmapData *dst, const char *title, const char *keys)
 {
-	PortHooks_rect(dst, 0, 0, 320, 240, 0xFF131C28u);
-	PortHooks_text(dst, 0, 14, 320, title, 16, 0xFFFFFFFFu, "center", NULL);
-	PortHooks_rect(dst, 40, 38, 240, 1, 0xFF3A506Au);
+	PortHooks_rect(dst, 0, 0, 320, 240, 0xFF000000u);
+	PortHooks_text(dst, 0, 20, 320, title, 16, 0xFFFFFFFFu, "center", NULL);
 	bool lit = PortHooks_touchStage(0, 0, 320, 240, 0, 0, Flash_stageW, Flash_stageH);
-	PortHooks_rect(dst, 70, 58, 180, 56, 0xFFFFFFFFu);
-	PortHooks_rect(dst, 71, 59, 178, 54, lit ? 0xFF0090E9u : 0xFF2B5A8Au);
-	PortHooks_text(dst, 70, 76, 180, "START", 16, 0xFFFFFFFFu, "center", NULL);
-	PortHooks_text(dst, 0, 134, 320, keys, 8, 0xFFB8C8D8u, "center", NULL);
+	bevel(dst, 70, 58, 180, 56, lit ? 2 : 0);
+	PortHooks_text(dst, 70, 76, 180, "START", 16, 0xFF333333u, "center", NULL);
+	PortHooks_text(dst, 0, 134, 320, keys, 8, 0xFFFFFFFFu, "center", NULL);
 }
 
 /* the Flixel buttons in the group tree under o */

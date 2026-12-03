@@ -16,6 +16,7 @@
 #ifndef PORT_HOOKS_H
 #define PORT_HOOKS_H
 #include "game/game.h"
+#include "../common/mapview.h"
 
 bool PortHooks_drawBottom(BitmapData *dst);
 
@@ -69,6 +70,12 @@ bool PortHooks_button(BitmapData *dst, int x, int y, int w, int h, const char *l
 void PortHooks_start(BitmapData *dst, const char *title, const char *keys);
 /* every Flixel button of the state as a big touch button in this part of the screen; returns how many */
 int PortHooks_buttons(BitmapData *dst, int x, int y, int w, int h);
+/* A map in a window of the lower screen, larger than it (mapview.h): it follows hereX, hereY (in units of the map, mapW x mapH of
+   them), the stylus pulls it, MapView_zoom(v, zooms, count, +1 or -1) makes it larger or smaller. *left, *top: where the corner of
+   the map is on the screen, v->zoom: the pixels for one unit. The buttons in front of it (+ and -) are asked for before it. */
+void PortHooks_map(MapView *v, int x, int y, int w, int h, Number mapW, Number mapH, Number hereX, Number hereY, int *left, int *top);
+/* a picture with its corner at left, top, only what is in the window x, y, w, h */
+void PortHooks_pictureIn(BitmapData *dst, const BitmapData *picture, Number left, Number top, Number scale, int x, int y, int w, int h);
 /* frames shown so far (blinking) */
 extern uint32_t PortHooks_frame;
 

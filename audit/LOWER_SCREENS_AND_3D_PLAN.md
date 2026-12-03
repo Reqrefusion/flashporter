@@ -25,8 +25,11 @@
 **Karar (kullanıcı, 3 Aralık):** üst ekranda hiçbir düğme ve menü kalmaz, hepsi alt ekranda ona göre yapılır; böylece çizimler yukarıda
 rahat görünür. Anodyne'da canlar üstte kalır ama siyah şeritte değil, oyun alanının üstünde. Yeni parçalar: `docs/PORTING_GUIDE.md` 7.2.
 
-Durum: hepsi yazıldı ve PC'de betikle oynanıp resimleri gözle bakıldı. Motor değişikliği 963 testin hepsinden geçti [ölçüldü].
-**Azahar'da henüz denenmedi (hız, iki ekran, 3D), gerçek 3DS'te denenmedi.**
+Durum (3 Aralık gecesi): hepsi yazıldı, PC'de ve Azahar'da betikle oynandı, resimlere bakıldı; üst ekranda düğme kalmadı. 23 oyun
+`check build deploy` hatasız [ölçüldü]. **Gerçek 3DS'te denenmedi.** Betikler: `<oyun>-3ds/tests/plays/lower_screen` (her `check` oynar).
+
+Azahar'daki hızlar [ölçüldü]: demolar, Fearless, Canabalt, Anodyne, Snailiad 60 fps; Robot Wants Kitty 53-60; LevelUp 3D kapalıyken 57-60,
+3D sonuna kadar açıkken 46-52 (iki göz de çizilince ekran kartı komutları 5 ms yerine 8 ms tutuyor).
 
 | Oyun | Alt ekran | 3D |
 | --- | --- | --- |
@@ -39,4 +42,19 @@ Durum: hepsi yazıldı ve PC'de betikle oynanıp resimleri gözle bakıldı. Mot
 | Pathfinding, Save, Tilemap, Collisions, Particles Demo | büyük düğmeler, haritaya dokunma | vardı |
 | Replay Demo | değişmedi | vardı |
 
-Kalan: Azahar denemeleri, düğme ve dokunma yerleri değişen oyunların yeni test betikleri ve kayıtları (eski kayıtlar eski yerlere dokunuyor).
+Kalan: gerçek 3DS denemesi; LevelUp'ın 3D hızı; yükleme beklemeleri (Snailiad yeni oyun 5,7 s, LevelUp 3,1 s, Anodyne 1,9 s, Robot Wants
+Kitty 0,7 s); Canabalt'ta çalınamayan 7 ses (108'den). Snailiad'da kontrolleri sıfırlamak 34 kez kaydediyordu ve 11,5 s bekletiyordu:
+kayıtlar artık arka planda yazılıyor, 1,5 s kaldı [ölçüldü].
+
+## Oyunun kendi tarzı ve haritalar (3 Aralık gecesi)
+
+**Karar (kullanıcı):** alt ekran oyunun kendi görünüşünü korur; Anodyne dışındaki haritalar yakınlaşıp uzaklaşabilir.
+
+* **Ortak:** `PortHooks_map` ve `PortHooks_pictureIn` (platform/common/mapview.c, test `@map_view`): + ve - düğmeleri, kalemle çekme; oyuncu
+  yürüyünce harita ona döner. `PortHooks_button` ve `PortHooks_start` Flixel'in kendi gri düğmesi gibi çizilir (button.png'nin renkleri).
+* **Snailiad:** oyunun kendi kartı (Art.Subscreen), yıldızlı gece ve salyangozlu menü, öykünün sarmalları. Harita 1, 2, 3 kat; açılışta 2.
+* **Robot Wants Kitty:** oyunun duvarı, taşları, mor düğmeleri ve güç simgeleri. Harita bir kareye 2, 4, 8 nokta; açılışta 8.
+* **LevelUp:** yükleme resminin gökyüzü, tabelası ve mor etiketleri; R J H F C harfleri oyundaki gibi dolar.
+* **Mode:** bölümün kendi taşlarından harita, 0,3 / 0,5 / 1 kat; en yakında düşmanlar ve üreticiler kendi resimleriyle.
+* **Split Screen:** harita 1, 2, 3 kat. **FlxInvaders:** uzaylıların kendi resimleri. **Tilemap Demo:** tahtada oyunun kendi taşları.
+* Pathfinding ve Tilemap Demo'da yakınlaştırma yok: orada dokunmak taş koyar, bütün bölüm zaten sığıyor.

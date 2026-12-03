@@ -115,7 +115,7 @@ def translate():
 
 def write_main(tests):
     lines = ['#include "game/game.h"', '#include "flash/gpu.h"', '#include "flash/filters.h"', "#include <stdio.h>", "#include <string.h>",
-             "#include <math.h>", "#include <stdlib.h>", "#include \"platform/common/script.h\"", "#include \"platform/common/playlog.h\"", "#include \"platform/common/pen.h\"",
+             "#include <math.h>", "#include <stdlib.h>", "#include \"platform/common/script.h\"", "#include \"platform/common/playlog.h\"", "#include \"platform/common/pen.h\"", "#include \"platform/common/mapview.h\"",
              "static uint32_t xml_sum(const As3Xml *x, uint32_t h)", "{",
              "\tfor (const char *c = x->name; *c; c++) h = (h ^ (uint8_t)*c) * 16777619u;",
              "\tfor (const char *c = x->text; *c; c++) h = (h ^ (uint8_t)*c) * 16777619u;",
@@ -1141,6 +1141,28 @@ def write_main(tests):
               "\t\t}",
               "\t\tif (bad) return 1;",
               "\t\tprintf(\"ok\\n\");", "\t\treturn 0;", "\t}"]
+    # platform/common/mapview.c (2026-12-03): a map of 100 x 50 in a window of 80 x 40 pixels: it follows the player, stops at the
+    # edges, the stylus pulls it, it comes back when the player goes on, and a map smaller than the window is in the middle
+    lines += ["\tif (strcmp(argv[1], \"@map_view\") == 0) {",
+              "\t\tstatic const double zooms[3] = {1, 2, 4};",
+              "\t\tMapView v = {2}; int l = 0, t = 0, bad = 0;",
+              "#define AT(what, wantL, wantT) if (l != (wantL) || t != (wantT)) { printf(\"%s: %d, %d instead of %d, %d\\n\", what, l, t, wantL, wantT); bad++; }",
+              "#define STEP(hx, hy, on, px, py) MapView_step(&v, 80, 40, 100, 50, hx, hy, on, px, py, &l, &t)",
+              "\t\tSTEP(50, 25, false, 0, 0); AT(\"at the player\", -60, -30)",
+              "\t\tfor (int i = 0; i < 60; i++) { STEP(2, 2, false, 0, 0); } AT(\"at the edge\", 0, 0)",
+              "\t\tfor (int i = 0; i < 60; i++) { STEP(99, 49, false, 0, 0); } AT(\"at the other edge\", -120, -60)",
+              "\t\tSTEP(99, 49, true, 10, 10); AT(\"touched\", -120, -60)",
+              "\t\tSTEP(99, 49, true, 30, 15); AT(\"pulled\", -100, -55)",
+              "\t\tfor (int i = 0; i < 60; i++) { STEP(99, 49, false, 0, 0); } AT(\"stays\", -100, -55)",
+              "\t\tSTEP(99, 49, true, 70, 30); AT(\"touched elsewhere\", -100, -55)",
+              "\t\tfor (int i = 0; i < 60; i++) { STEP(50, 25, false, 0, 0); } AT(\"back to the player\", -60, -30)",
+              "\t\tif (MapView_zoom(&v, zooms, 3, 1) != true || v.zoom != 4 || MapView_zoom(&v, zooms, 3, 1) || v.zoom != 4) { printf(\"larger: %g\\n\", v.zoom); bad++; }",
+              "\t\tSTEP(50, 25, false, 0, 0); AT(\"larger\", -160, -80)",
+              "\t\tMapView_zoom(&v, zooms, 3, -1); MapView_zoom(&v, zooms, 3, -1);",
+              "\t\tif (v.zoom != 1 || MapView_zoom(&v, zooms, 3, -1)) { printf(\"smaller: %g\\n\", v.zoom); bad++; }",
+              "\t\tMapView_step(&v, 200, 100, 100, 50, 3, 3, false, 0, 0, &l, &t); AT(\"smaller than the window\", 50, 25)",
+              "\t\tif (bad) return 1;",
+              "\t\tprintf(\"ok\\n\");", "\t\treturn 0;", "\t}"]
     # platform/common/playlog.c -> script.c (2026-12-03): a recorded play comes back as it was: 5000 frames of clock,
     # buttons, stylus, focus and state, the clock once backwards and once far ahead, the file cut off in between
     lines += ["\tif (strcmp(argv[1], \"@play_log\") == 0) {",
@@ -1549,7 +1571,7 @@ def build(asan=None, name="as2c_tests"):
         files += sorted((WORK / d).glob("*.c"))
     files.append(WORK / "platform" / "host" / "media.c")  # the PC sound back end (flash/media.h)
     files += [WORK / "platform" / "common" / "script.c", WORK / "platform" / "common" / "playlog.c",  # @play_log
-              WORK / "platform" / "common" / "pen.c"]  # @pen
+              WORK / "platform" / "common" / "pen.c", WORK / "platform" / "common" / "mapview.c"]  # @pen, @map_view
     files.append(WORK / "platform" / "host" / "gcroots.c")  # the collector's roots (collector stress)
     files.append(WORK / "test_main.c")
     exe = WORK / (name + ".exe")
@@ -1618,7 +1640,7 @@ def run_pool_checks():
     env = dict(os.environ, FLASH_PACK_CHECK="1")
     cases = inflate_cases()
     runs = [(exe, ["@pack_dead"]), (exe, ["@pack_view"]), (exe, ["@pack_age"]), (exe, ["@gfx02"]), (exe, ["@gc_paced"]), (exe, ["@save_old"]), (exe, ["@save_queue"]), (exe, ["@inflate", str(cases)]), (exe, ["@list_tail"]),
-            (exe, ["@gc_young_marking"]), (exe, ["@gc_young_final"]), (exe, ["@gfx_gradient"]), (exe, ["@draw_same"]), (exe, ["@gc_minor_pace"]), (exe, ["@gfx_canvas_again"]), (exe, ["@gfx_canvas_back"]), (exe, ["@gfx_canvas_pixels"]), (exe, ["@stereo_canvas"]), (exe, ["@stereo_cleared"]), (exe, ["@stereo_ripple"]), (exe, ["@floor_same"]), (exe, ["@blend_same"]), (exe, ["@xml_same"]), (exe, ["@play_log"]), (exe, ["@pen"]), (exe, ["@gfx_turned"]), (exe, ["@gfx_copy_outside"]), (exe, ["@gfx_canvas_early"]), (exe, ["@noise_same"]), (exe, ["@rows_uniform"]), (exe, ["@gfx_strip_shared"]), (exe, ["@gfx_ripple"]), (exe, ["@blend_div"]), (exe, ["@pack_same"]),
+            (exe, ["@gc_young_marking"]), (exe, ["@gc_young_final"]), (exe, ["@gfx_gradient"]), (exe, ["@draw_same"]), (exe, ["@gc_minor_pace"]), (exe, ["@gfx_canvas_again"]), (exe, ["@gfx_canvas_back"]), (exe, ["@gfx_canvas_pixels"]), (exe, ["@stereo_canvas"]), (exe, ["@stereo_cleared"]), (exe, ["@stereo_ripple"]), (exe, ["@floor_same"]), (exe, ["@blend_same"]), (exe, ["@xml_same"]), (exe, ["@play_log"]), (exe, ["@pen"]), (exe, ["@map_view"]), (exe, ["@gfx_turned"]), (exe, ["@gfx_copy_outside"]), (exe, ["@gfx_canvas_early"]), (exe, ["@noise_same"]), (exe, ["@rows_uniform"]), (exe, ["@gfx_strip_shared"]), (exe, ["@gfx_ripple"]), (exe, ["@blend_div"]), (exe, ["@pack_same"]),
             (exe, ["@ct_small"]), (exe, ["@find_nopage"]), (exe, ["@dstack"]), (exe, ["@bytes_self"]), (exe, ["@list_source"]), (exe, ["@weak_full"]), (exe, ["@final_full"]), (exe, ["@gc_table_reserve"]), (exe, ["@heap_region"]), (exe, ["@gc_grow_twice"]), (exe, ["@gfx_tint_settle"]), (exe, ["@embed_damaged"]), (exe, ["@view_tint"]), (exe, ["@bake_idle"]), (exe, ["@ripple_five"]), (exe, ["@ripple_bands"]), (exe, ["@gfx_copymask"]), (exe, ["@gfx_frame_view"]), (exe, ["@gfx_surface_alias"])]
     if ASAN:  # the decoder under the address sanitizer too; and the read of a freed big block (only it sees that)
         runs.append((WORK / "as2c_tests.exe", ["@inflate", str(cases)]))
@@ -1715,7 +1737,9 @@ def build_3ds(tests):
                 sys.exit("3DS BUILD FAILED: %s (see %s)" % (f.name, WORK / "build_3ds.log"))
             objs.append(o)
         elf = WORK / "as2c_tests.elf"
-        r = subprocess.run([str(cc), *arch, "-specs=3dsx.specs", *map(str, objs), "-L%s" % (s / "portlibs" / "3ds" / "lib"),
+        # the object files in a file of their own: a Windows command line holds 32767 characters
+        (WORK / "objs3ds.txt").write_text("".join('"%s"\n' % o.as_posix() for o in objs), encoding="utf-8")
+        r = subprocess.run([str(cc), *arch, "-specs=3dsx.specs", "@%s" % (WORK / "objs3ds.txt").as_posix(), "-L%s" % (s / "portlibs" / "3ds" / "lib"),
                             "-L%s" % (s / "libctru" / "lib"), "-lcitro2d", "-lcitro3d", "-lctru", "-lm", "-o", str(elf)],
                            stdout=log, stderr=log)
     if r.returncode != 0:
@@ -1728,6 +1752,9 @@ def build_3ds(tests):
         shutil.rmtree(romfs)
     shutil.copytree(FILES / "pics", romfs / "pics")
     shutil.copytree(FILES / "fonts", romfs / "fonts")
+    (romfs / "expected").mkdir()
+    for n in tests:  # started by hand on a console the program compares by itself
+        shutil.copy2(CASES / (n + ".expected"), romfs / "expected" / (n + ".txt"))
     # 3dsxtool embeds a romfs only together with an SMDH (title + icon for the Homebrew Launcher)
     from PIL import Image
     icon, smdh = WORK / "icon.png", WORK / "as2c_tests.smdh"
@@ -1772,18 +1799,24 @@ UNMAPPED = re.compile(r"unmapped (\w+) (?:0x[0-9A-Fa-f]+ )?@ (0x[0-9A-Fa-f]+) at
 
 
 def bad_accesses():
-    """[(kind, address, pc, function)] from Azahar's log of the last run: what a real 3DS crashes on"""
+    """{test: [(kind, address, pc, function)]} from Azahar's log of the last run: what a real 3DS crashes on. The program
+    writes the name of each test into that log (main_3ds.c), so one run tells whose they are"""
     if not AZAHAR_LOG.exists():
-        return []
-    found = {}
-    for kind, addr, pc in UNMAPPED.findall(AZAHAR_LOG.read_text(errors="replace")):
-        found.setdefault((kind, pc), addr)
+        return {}
+    found, test = {}, ""
+    for line in AZAHAR_LOG.read_text(errors="replace").splitlines():
+        m = re.search(r"AS2C TEST (\w+);", line)
+        if m:
+            test = m.group(1)
+        m = UNMAPPED.search(line)
+        if m:
+            found.setdefault((test, m.group(1), m.group(3)), m.group(2))
     tool = devkitpro() / "devkitARM" / "bin" / "arm-none-eabi-addr2line"
-    out = []
-    for (kind, pc), addr in sorted(found.items()):
+    out = {}
+    for (test, kind, pc), addr in sorted(found.items()):
         r = subprocess.run([str(tool), "-f", "-e", str(WORK / "as2c_tests.elf"), pc], capture_output=True, text=True).stdout.split("\n")
         fn = "%s (%s)" % (r[0], r[1].replace("\\", "/").split("/")[-1]) if len(r) > 1 else "?"
-        out.append((kind, addr, pc, fn))
+        out.setdefault(test, []).append((kind, addr, pc, fn))
     return out
 
 
@@ -1795,10 +1828,11 @@ def azahar(data, start, count):
     script = WORK / "autotest_in.txt"
     script.write_text("start %d\n%s" % (start, "count %d\n" % count if count else ""), encoding="ascii")
     r = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(ENGINE / "tools" / "azahar_shot.ps1"),
-                        "-Product", "as2c_tests", "-Wait", "60", "-ScriptFile", str(script),
-                        "-DoneText", "TESTS FINISHED", "-StallSeconds", "10", "-Unthrottled",
+                        "-Product", "as2c_tests", "-Wait", "1200", "-ScriptFile", str(script),
+                        "-DoneText", "TESTS FINISHED", "-StallSeconds", "60", "-Unthrottled",
                         "-Out", str(WORK / ("azahar_%d.png" % start))], capture_output=True, text=True, errors="replace")
-    if r.returncode != 0:
+    # a test that crashed or hung: run_3ds sees it in the outputs and goes on with the next one
+    if r.returncode != 0 and "never showed" not in "".join((r.stdout + r.stderr).split("\n")):
         sys.exit("Azahar run failed: " + (r.stdout + r.stderr).strip()[-600:])
 
 
@@ -1829,16 +1863,11 @@ def run_3ds(tests):
         if nxt == start:
             results[tests[start]] = ([], "did not start on the 3DS", -1)
             nxt = start + 1
-        if bad:
-            # which test? run them one by one (only when something was found: slower)
-            for i in range(start, nxt):
-                azahar(data, i, 1)
-                mine = bad_accesses()
-                if mine:
-                    out, err, code = results.get(tests[i], ([], "", 0))
-                    msg = "Azahar logged a bad memory access (a real 3DS crashes here):\n" + "\n".join(
-                        "%s @ %s at PC %s in %s" % m for m in mine)
-                    results[tests[i]] = (out, (err + "\n" if err else "") + msg, -1)
+        for t, mine in bad.items():
+            t = t or tests[start]
+            out, err, code = results.get(t, ([], "", 0))
+            msg = "Azahar logged a bad memory access (a real 3DS crashes here):\n" + "\n".join("%s @ %s at PC %s in %s" % m for m in mine)
+            results[t] = (out, (err + "\n" if err else "") + msg, -1)
         start = nxt
     return results
 

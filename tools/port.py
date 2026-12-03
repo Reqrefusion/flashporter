@@ -130,7 +130,7 @@ def sources(platform, overrides=False):
         mapping = apply_overrides("3ds" if platform == "3ds" else "pc")
         gen = [mapping.get(f.resolve(), f) for f in gen]
     files += sorted((TR / "game").glob("*.c")) + gen
-    files += [ENG / "platform/flash/flash_port.c", ENG / "platform/common/script.c", ENG / "platform/common/pen.c"]
+    files += [ENG / "platform/flash/flash_port.c", ENG / "platform/common/script.c", ENG / "platform/common/pen.c", ENG / "platform/common/mapview.c"]
     if platform == "host":
         files += [ENG / "platform/flash/host_main.c", ENG / "platform/host/media.c", ENG / "platform/host/gcroots.c",
                   ENG / "platform/host/sampler.c"]
