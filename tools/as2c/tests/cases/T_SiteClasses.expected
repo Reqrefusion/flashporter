@@ -1,0 +1,6 @@
+bool - sub - int3 - str get - - any - plain - dyn 
+dyn - plain - any - - get str - int3 - sub - bool 
+bool - sub - int3 - str get - - any - plain - dyn 
+1,0,true,undefined,object,null,false,true,no,,3,0,true,false,true,
+101010011010100
+yes false

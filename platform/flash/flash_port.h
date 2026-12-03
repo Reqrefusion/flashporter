@@ -56,6 +56,10 @@ typedef struct FlashGame {
 	   a 400 x 240 window that glides to keep FlxG.state.<object> in view while FlxG.state is a
 	   <state>; dy moves the point down. state NULL: the whole stage, scaled (StageScaleMode.SHOW_ALL). */
 	struct { const char *state, *object; int dy; } focus;
+	/* port.json "touch": the classes of FlxG.state in which a touch is a click when it ENDS (platform/common/pen.h),
+	   NULL-terminated, "*" = everywhere; NULL = none */
+	const char *const *clickOnRelease;
+	bool noCursor; /* the game's own mouse picture is not shown either (the standard arrow never is) */
 } FlashGame;
 extern const FlashGame Flash_game;
 /* the default: D-pad -> arrow keys, A -> X, B -> C, X -> Z, Y -> SPACE, L -> SHIFT, R -> CONTROL,

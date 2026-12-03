@@ -1,0 +1,16 @@
+0 200 300 200 300
+1 15 10 10 15
+2 x, y, z
+3 x, y, z
+4 1, 2, 3
+5 1, 2, 3
+6 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3
+7 1
+8 x, y, z
+9 1, 2, 3
+10 11 22 33
+11 undefined undefined
+12 is an Error: foo
+13 is not an Error: bar
+14 true
+15 3 3 3 3 3 3 3 1 14

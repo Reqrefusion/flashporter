@@ -17,8 +17,9 @@ void Point_copyFrom(Point *p, const Point *v) { p->x = v->x, p->y = v->y; }
 void Point_normalize(Point *p, Number thickness)
 {
 	Number len = Point_get_length(p);
-	if (len == 0)
+	if (len == 0) {
 		return;
+	}
 	p->x = p->x * thickness / len;
 	p->y = p->y * thickness / len;
 }
@@ -72,22 +73,25 @@ bool Rectangle_containsPoint(const Rectangle *r, const Point *p)
 
 bool Rectangle_containsRect(const Rectangle *r, const Rectangle *s)
 {
-	if (rect_empty(s))
+	if (rect_empty(s)) {
 		return false;
+	}
 	return s->x >= r->x && s->y >= r->y && s->x + s->width <= r->x + r->width && s->y + s->height <= r->y + r->height;
 }
 
 bool Rectangle_intersects(const Rectangle *r, const Rectangle *s)
 {
-	if (rect_empty(r) || rect_empty(s))
+	if (rect_empty(r) || rect_empty(s)) {
 		return false;
+	}
 	return s->x < r->x + r->width && r->x < s->x + s->width && s->y < r->y + r->height && r->y < s->y + s->height;
 }
 
 Rectangle *Rectangle_intersection(const Rectangle *r, const Rectangle *s)
 {
-	if (!Rectangle_intersects(r, s))
+	if (!Rectangle_intersects(r, s)) {
 		return Rectangle_alloc(0, 0, 0, 0);
+	}
 	Number x0 = fmax(r->x, s->x), y0 = fmax(r->y, s->y);
 	Number x1 = fmin(r->x + r->width, s->x + s->width), y1 = fmin(r->y + r->height, s->y + s->height);
 	return Rectangle_alloc(x0, y0, x1 - x0, y1 - y0);
@@ -95,10 +99,12 @@ Rectangle *Rectangle_intersection(const Rectangle *r, const Rectangle *s)
 
 Rectangle *Rectangle_union(const Rectangle *r, const Rectangle *s)
 {
-	if (rect_empty(r))
+	if (rect_empty(r)) {
 		return Rectangle_clone(s);
-	if (rect_empty(s))
+	}
+	if (rect_empty(s)) {
 		return Rectangle_clone(r);
+	}
 	Number x0 = fmin(r->x, s->x), y0 = fmin(r->y, s->y);
 	Number x1 = fmax(r->x + r->width, s->x + s->width), y1 = fmax(r->y + r->height, s->y + s->height);
 	return Rectangle_alloc(x0, y0, x1 - x0, y1 - y0);

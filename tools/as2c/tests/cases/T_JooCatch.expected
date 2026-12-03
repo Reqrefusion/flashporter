@@ -1,0 +1,4 @@
+0 TestInterface true
+1 ClassToImport true
+2 Error: general error
+3 foo 12 3 true

@@ -64,6 +64,14 @@ def package_functions(files):
             fns[c.fn_name] = key
             packages[c.fn_name] = f.package
         f.functions = []
+        script = getattr(f, "script", None)
+        if script and f.classes:
+            # code at file level: with the file's last variable (its value is set before), else with what there is
+            own = [c for c in f.classes if c.name.startswith("pkgvar_")] or f.classes
+            own[-1 if own is not f.classes else 0].members.append(
+                Node("Function", script[0].line, name="$static", params=[], rtype="void", mods={"static"}, meta=[], accessor=None,
+                     body=Node("Block", script[0].line, body=script, end_line=script[-1].line)))
+            f.script = []
     member_of = {n: (k, "call") for n, k in fns.items()}
     member_of.update({n: (k, "value") for n, k in vars_.items()})
     if not member_of:

@@ -5,6 +5,7 @@ World            everything the emitter may ask
   .cprotos       C function name -> CProto(ret, params[(ctype, name)])   from the engine headers
   .cfields       C struct name -> {field: ctype}                          from the engine headers
 """
+import os
 import pathlib
 import re
 
@@ -135,14 +136,22 @@ class World:
     def add_source_tree(self, root, engine=False, skip=(), rel_root=None):
         """engine: declarations of C (tools/as2c/lib_native), not translated"""
         root = pathlib.Path(root)
+        parsed, included = [], set()
         for path in sorted(root.rglob("*.as")):
             rel = path.relative_to(rel_root or root).as_posix()
             if any(re.search(s, rel) for s in skip):
                 continue
             try:
                 f = parse_file(path)
+                included.update(os.path.normcase(os.path.abspath(p)) for p in f.included)
             except (ParseError, RecursionError) as e:
-                self.errors.append(str(e))
+                f = str(e)
+            parsed.append((path, rel, f))
+        for path, rel, f in parsed:
+            if os.path.normcase(os.path.abspath(path)) in included:
+                continue  # the text of an `include "file"`: part of another source (parse.py with_includes)
+            if isinstance(f, str):
+                self.errors.append(f)
                 continue
             f.rel = rel
             f.path = path
@@ -237,6 +246,11 @@ class World:
             ci = self.classes[name]
             out.append(ci)
             name = ci.extends
+        if out and out[0].interface:  # interface A extends B, C: every one of them, and theirs
+            for ci in out:  # (out grows)
+                for i in ([ci.extends] if ci.extends else []) + ci.implements:
+                    if i in self.classes and self.classes[i] not in out and len(out) < 200:
+                        out.append(self.classes[i])
         return out
 
     def find_static(self, cls, name):
@@ -276,7 +290,7 @@ class World:
         """class cls (or an ancestor) implements interface iface (directly, or an interface extending it)"""
         for ci in self.chain(cls):
             for i in ci.implements:
-                if i == iface or (depth < 20 and i in self.classes and self.implements(i, iface, depth + 1)):
+                if i == iface or (depth < 20 and i in self.classes and (any(c.name == iface for c in self.chain(i)) or self.implements(i, iface, depth + 1))):
                     return True
         return False
 
@@ -284,7 +298,7 @@ class World:
         """the classes that name iface (or an interface extending it) in `implements` themselves:
         their subclasses are found by as3_is"""
         return sorted(ci.name for ci in self.classes.values()
-                      if not ci.interface and not ci.engine and any(i == iface or (i in self.classes and self.implements(i, iface)) for i in ci.implements))
+                      if not ci.interface and not ci.engine and any(i == iface or any(c.name == iface for c in self.chain(i)) for i in ci.implements))
 
     def all_subclasses(self, name):
         out, todo = [], list(self.classes[name].subclasses) if name in self.classes else []

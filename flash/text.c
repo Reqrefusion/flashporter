@@ -26,8 +26,9 @@ static Font *fonts;
 static const char *font_file(const char *name)
 {
 	/* "system" is Flixel's embedded nokiafc22 font. */
-	if (name == NULL || name[0] == 0 || as3_streq(name, "system"))
+	if (name == NULL || name[0] == 0 || as3_streq(name, "system")) {
 		return "system";
+	}
 	return name;
 }
 
@@ -45,8 +46,9 @@ static bool font_read(Font *f, const char *name, int size)
 			f->lineHeight = header[2];
 			for (int c = 0; c < 95; c++) {
 				uint8_t g[5];
-				if (fread(g, 5, 1, in) != 1)
+				if (fread(g, 5, 1, in) != 1) {
 					break;
+				}
 				Glyph *gl = &f->glyphs[c];
 				gl->advance = g[0];
 				gl->w = g[1];
@@ -54,8 +56,9 @@ static bool font_read(Font *f, const char *name, int size)
 				gl->xoff = (int8_t)g[3];
 				gl->yoff = (int8_t)g[4];
 				gl->alpha = as3_alloc((size_t)(gl->w * gl->h) + 1);
-				if (gl->w && gl->h && fread(gl->alpha, (size_t)(gl->w * gl->h), 1, in) != 1)
+				if (gl->w && gl->h && fread(gl->alpha, (size_t)(gl->w * gl->h), 1, in) != 1) {
 					break;
+				}
 			}
 		}
 		fclose(in);
@@ -81,8 +84,9 @@ static bool font_read_near(Font *f, const char *name, int size)
 			order[j - 1] = t;
 		}
 	for (int i = 0; i < n; i++)
-		if (fontSizes[order[i]] != size && font_read(f, name, fontSizes[order[i]]))
+		if (fontSizes[order[i]] != size && font_read(f, name, fontSizes[order[i]])) {
 			return true;
+		}
 	return false;
 }
 
@@ -96,19 +100,23 @@ static Font *font_get(const char *name, int size)
 	static char lastAsked[64];
 	static int lastSize = -1;
 	static Font *last = NULL;
-	if (name == NULL)
+	if (name == NULL) {
 		name = "system"; /* null: the default font, as text.h says (it went to strcmp: code scan KS-55) */
-	if (last != NULL && size == lastSize && strcmp(name, lastAsked) == 0)
+	}
+	if (last != NULL && size == lastSize && strcmp(name, lastAsked) == 0) {
 		return last;
+	}
 	Font *found = NULL;
 	size_t askedLen = strlen(name);
 	const char *asked = name;
 	name = font_file(name);
 	for (Font *f = fonts; f != NULL && found == NULL; f = f->next)
-		if (f->size == size && strcmp(f->name, name) == 0)
+		if (f->size == size && strcmp(f->name, name) == 0) {
 			found = f;
-	if (found == NULL)
+		}
+	if (found == NULL) {
 		found = font_load(name, size);
+	}
 	if (askedLen < sizeof lastAsked) {
 		memcpy(lastAsked, asked, askedLen + 1);
 		lastSize = size;
@@ -157,8 +165,9 @@ static int text_width(Font *f, const char *s, size_t n)
 	int w = 0;
 	for (size_t i = 0; i < n; i++) {
 		unsigned char c = (unsigned char)s[i];
-		if (c >= 32 && c < 127)
+		if (c >= 32 && c < 127) {
 			w += f->glyphs[c - 32].advance;
+		}
 	}
 	return w;
 }
@@ -180,10 +189,11 @@ static void layout(NativeTextField *t)
 				size_t best = 0;
 				for (size_t i = start; i <= len; i++)
 					if (i == len || s[i] == ' ') {
-						if (text_width(f, s + start, i - start) <= maxWidth || best == 0)
+						if (text_width(f, s + start, i - start) <= maxWidth || best == 0) {
 							best = i;
-						else
+						} else {
 							break;
+						}
 					}
 				end = best > start ? best : len;
 			}
@@ -195,8 +205,9 @@ static void layout(NativeTextField *t)
 			while (start < len && s[start] == ' ')
 				start++;
 		} while (start < len && t->lineCount < TEXTFIELD_MAX_LINES);
-		if (s[len] == 0)
+		if (s[len] == 0) {
 			break;
+		}
 		s += len + 1;
 	}
 	t->lineHeight = f->lineHeight;
@@ -266,8 +277,9 @@ void TextRender_drawText(BitmapData *target, const char *font, int32_t size, con
 	Number a, Number b, Number c, Number d, Number tx, Number ty,
 	Number redMul, Number greenMul, Number blueMul, Number alphaMul, Number redOff, Number greenOff, Number blueOff, Number alphaOff)
 {
-	if (target == NULL || text == NULL)
+	if (target == NULL || text == NULL) {
 		return;
+	}
 	BITMAP_SETTLE(target);
 	BITMAP_WRITTEN(target);
 	target->solid = false;
@@ -281,18 +293,21 @@ void TextRender_drawText(BitmapData *target, const char *font, int32_t size, con
 	uint8_t have[256];
 	memset(have, 0, sizeof have);
 	for (const unsigned char *p = (const unsigned char *)text; *p; p++) {
-		if (*p < 32 || *p >= 127)
+		if (*p < 32 || *p >= 127) {
 			continue;
+		}
 		Glyph *gl = &f->glyphs[*p - 32];
 		for (int gy = 0; gy < gl->h; gy++)
 			for (int gx = 0; gx < gl->w; gx++) {
 				uint32_t al = gl->alpha[gy * gl->w + gx];
-				if (al == 0)
+				if (al == 0) {
 					continue;
+				}
 				Number px = x + gl->xoff + gx, py = y + f->ascent + gl->yoff + gy;
 				int32_t dx = Flash_ifloor(a * px + c * py + tx), dy = Flash_ifloor(b * px + d * py + ty);
-				if (dx < 0 || dy < 0 || dx >= target->width || dy >= target->height)
+				if (dx < 0 || dy < 0 || dx >= target->width || dy >= target->height) {
 					continue;
+				}
 				if (!have[al]) {
 					srcOf[al] = (uint32_t)clamp255(al * alphaMul + alphaOff) << 24 | rgb;
 					have[al] = 1;

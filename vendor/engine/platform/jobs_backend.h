@@ -72,12 +72,12 @@ static void *lume_jobs_entry(void *arg){
 static inline LumeMovieJobs *lume_jobs_create(void){
 #ifdef __3DS__
  bool newer=false;
- if(R_FAILED(APT_CheckNew3DS(&newer)) || !newer)return NULL;
- if(lume_runtime_flag("compat_decoder.flag"))return NULL;
+ if(R_FAILED(APT_CheckNew3DS(&newer)) || !newer) { return NULL; }
+ if(lume_runtime_flag("compat_decoder.flag")) { return NULL; }
 #else
- if(getenv("LUME_DISABLE_JOBS"))return NULL;
+ if(getenv("LUME_DISABLE_JOBS")) { return NULL; }
 #endif
- LumeMovieJobs *j=calloc(1,sizeof *j);if(!j)return NULL;j->core=2;
+ LumeMovieJobs *j=calloc(1,sizeof *j);if(!j) { return NULL; }j->core=2;
 #ifdef __3DS__
  LightLock_Init(&j->lock);LightEvent_Init(&j->wake,RESET_ONESHOT);LightEvent_Init(&j->done,RESET_ONESHOT);
  /* The music worker is higher priority. Never take a second system-core
@@ -93,7 +93,7 @@ static inline LumeMovieJobs *lume_jobs_create(void){
  return j;
 }
 static inline bool lume_jobs_start(LumeMovieJobs *j,void (*run)(void*),void *arg){
- if(!j)return false;
+ if(!j) { return false; }
  lume_jobs_lock(j);
  if(j->pending || j->stop || !lume_worker_claim()){lume_jobs_unlock(j);return false;}
  j->run=run;j->arg=arg;j->pending=true;
@@ -105,11 +105,11 @@ static inline bool lume_jobs_start(LumeMovieJobs *j,void (*run)(void*),void *arg
  lume_jobs_unlock(j);return true;
 }
 static inline bool lume_jobs_ready(LumeMovieJobs *j){
- if(!j)return true;
+ if(!j) { return true; }
  lume_jobs_lock(j);bool ready=!j->pending;lume_jobs_unlock(j);return ready;
 }
 static inline void lume_jobs_wait(LumeMovieJobs *j){
- if(!j)return;
+ if(!j) { return; }
  lume_jobs_lock(j);
  while(j->pending){
 #ifdef __3DS__
@@ -121,7 +121,7 @@ static inline void lume_jobs_wait(LumeMovieJobs *j){
  lume_jobs_unlock(j);
 }
 static inline void lume_jobs_close(LumeMovieJobs *j){
- if(!j)return;
+ if(!j) { return; }
  lume_jobs_wait(j);lume_jobs_lock(j);j->stop=true;
 #ifdef __3DS__
  LightEvent_Signal(&j->wake);lume_jobs_unlock(j);threadJoin(j->thread,U64_MAX);threadFree(j->thread);

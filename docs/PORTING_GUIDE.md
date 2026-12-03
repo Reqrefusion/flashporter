@@ -99,8 +99,16 @@ The console buttons become Flash key events; the stylus on the lower screen is t
 
 * The lower screen shows the stage again; the stylus points at what it shows (MouseEvent). A game that
   is played with the mouse (drag, draw, aim, click buttons) is played there.
+* **The stylus as a mouse** (`platform/common/pen.h`): a touch first moves the mouse there for one frame (over, with Flash's
+  mouseOver / rollOver events), then presses it. Between touches the mouse stays where the stylus was, so a tool tip can still
+  be read. `"touch": {"click_on_release": ["EscapeState"]}` in port.json's `translated`: while FlxG.state is one of these
+  classes (`"*"`: always) a touch is only OVER things and the click comes when it ends; slide off to change your mind. For
+  menus that show a price or a tip under the mouse and act on `justPressed` (Fear Less!'s upgrades were bought before the
+  price could be read). Not where the player draws, drags or holds the button.
+* The mouse arrow is never drawn (the game goes on believing that it is: FlxButton needs `FlxG.mouse.visible`). A cursor
+  picture of the game's own is shown while something touches the screen; `"touch": {"cursor": false}` hides it too.
 * `"keys"` in port.json: a list of `[button, key code, state, label]`. Buttons: A B X Y L R UP DOWN LEFT
-  RIGHT START SELECT (the D-pad and the Circle Pad are the same). The key code is a Flash key code
+  RIGHT START SELECT, TOUCH (a touch of a lower screen the game draws itself) (the D-pad and the Circle Pad are the same). The key code is a Flash key code
   (`flash.ui.Keyboard`), or 65536 for the mouse button at the pointer. `state` (or null): the line only
   counts while `FlxG.state` is of that class. `label` with 65536: the mouse is put on the middle of the
   Flixel button with that text while the console button is down ("click to start", menu buttons).
@@ -283,6 +291,23 @@ functions / includes / static helpers: an error, also for a platform that is not
 the merged files are written to `build/translated/port/<platform>/` with `#line` directives, so compiler
 errors name the override's own lines. `translated/` and the AS3 sources stay as they are.
 
+### 7.2 A lower screen and 3D depth of the game's own
+
+`port/common/PortHooks.c` replaces the default hooks (`platform/flash/port_hooks.h`), with the game's types at hand:
+
+* `PortHooks_drawBottom(dst)` draws the lower screen (320 x 240) with `PortHooks_rect / _text / _bar`; false = the stage as
+  usual. `PortHooks_touchArea(x, y, w, h, label)`: a touch there is a click on the Flixel button with that text;
+  `PortHooks_buttons(...)` makes every Flixel button of the state a big touch button. A touch elsewhere is the key `TOUCH`.
+* `PortHooks_layer(object, &depth)` (Flixel 2.5) is asked before each sprite, text, button and tile map is drawn: -1 out of the
+  screen, 0 on it, +1 far away; return false for what the lower screen shows already. Nothing else is needed: the engine wraps
+  Flixel's draw functions (`platform/flash/flixel25/`). Rules: the left eye is the original picture; what is drawn over another
+  thing is never behind it.
+
+Look at `ezplatformer-3ds/port/common/PortHooks.c` (short) and `flxteroids-3ds` (a radar). Other Flixel versions: wrap the draw
+function in the game's `port/` (`fearless-3ds/port/common/FlxSprite.c`). Check both eyes on the PC:
+`<name>-tr_host_port.exe --assets romfs --out DIR --frames 1001 --png-every 100 --stereo 8 --script play.txt` writes
+`frame_N_top.png`, `frame_N_right.png` and `frame_N_bottom.png`.
+
 ---
 
 ## 8. Mistakes that already happened (do not repeat them)
@@ -450,6 +475,36 @@ errors name the override's own lines. `translated/` and the AS3 sources stay as 
     textures, a wide low tile sheet is folded into one, and a quad like the last one is written straight into
     citro2d's buffer (`platform/3ds/gpu.c` SHARED, `folded`, `quad_again`): Mode with 3D 15 -> 5 ms a frame (Azahar,
     2026-12-03). `gpu_prof 1` in a test script tells the player's time by kind.
-38. **A canvas the game writes pixel by pixel goes to the CPU for a while, not for good.** Its picture is read back from
-    the GPU, and it is a surface again after 60 frames without such a write, twice as many each time
-    (`flash/gpu.c quiet_again`): Anodyne's play after a change of map 24 -> 5 ms a frame (Azahar, 2026-12-03).
+38. **A canvas the game reads or writes pixel by pixel stays on the GPU.** What was recorded so far is played in the middle
+    of the game's frame, the picture is read back once, and the game's pixels go into the surface as one picture
+    (`flash/gpu.c canvas_now`): Anodyne's fade over its title 67 -> 14 ms a frame (Azahar, 2026-12-03). Only while nothing
+    was drawn onto the stage picture or a camera view in that frame, and the pixel loop itself stays CPU work. Where that
+    is not possible the canvas goes to the CPU for a while and comes back (`quiet_again`). `canvases played early` in
+    runtime.log counts it; `is drawn on the CPU again` names a canvas that had to leave.
+39. **Video memory (6 MB) that holds nothing.** A render target has no memory for its empty rows (`platform/3ds/gpu.c
+    tex_rows`; 400x300 is 608 KB, not 1 MB; the width is still a power of two), the lower screen's picture and the right
+    eye's screen are made when a game first uses them. Split Screen 1.0 -> 3.1 MB free. When memory is short a canvas is
+    drawn on the CPU: with 2.3 MB taken away Split Screen never reached 55 fps. `PORT_CFLAGS=-DPORT_WHOLE_TARGETS` gives the
+    empty rows their memory back, to compare on a console.
+40. **The linear heap is 24 MB** (textures, sounds): Fear Less! had 1.8 of 16 left, and every game 38 MB or more of the
+    ordinary heap (2026-12-03). A game with much larger objects may want less: `PORT_LINEAR_HEAP_KB`.
+41. **3D: look at both edges of the right eye.** The shift of a layer uncovers the picture's edge; the engine fills it
+    (`flash/gpu.c stereo_extend`), also in a game's canvas since 2026-12-03: a game's `port/` must not do it as well, a
+    translucent layer is then drawn twice there (KingdomGen's haze). Not filled: a layer that is only a little wider than
+    the screen and whose outer columns are empty (KingdomGen's water, its own `port/common/FlxSprite.c`). The PC shows the
+    right eye: `<name>-tr_host_port.exe ... --stereo 8 --png-every 300` writes `frame_N_right.png`. To add depth to a game:
+    a depth for each layer around `FlxSprite_draw` (`fearless-3ds/port/common/FlxSprite.c`); what is drawn over another
+    thing is never behind it.
+42. **A bitmap of one colour never needs a canvas of its own.** `FlxCamera.fill` copies a helper bitmap over the camera
+    picture; it became a surface (video memory, two changes of the render target and a whole picture a frame): Fear Less!
+    13.9 -> 8.0 changes a frame with 3D (Azahar, 2026-12-03).
+43. **A member read by name is only fast while its place sees one class.** Robot Wants Kitty's state walks 2200 objects twice a
+    frame (219 enemies, each with an emitter and 8 particles) and asks each for `exists` by name; three of ten had another class
+    than the one before, and each of those was a search by text: a quarter of the frame in Azahar. `as3rt.c siteWays` remembers
+    the other classes of a place, `dyn_bool_site` reads a Boolean without an Any: 13.9 -> 10.2 ms of game a frame (2026-12-03).
+44. **`x is T` of an untyped x: not everything has a class at its beginning.** A class, a Point and a Rectangle have not.
+    `TweenMax.to(SomeClass, ...)` asks `target is TweenCore`: Fear Less!'s BACK buttons crashed (as3rt.h `any_to_inst`).
+45. **Press every button of every menu once.** The fault of 44 stood in a game that scripts had played for 5000 frames many
+    times: none of them ever went back from a menu.
+46. **A picture the PC draws can be wrong where the console's is right.** The PC's player cut turned pictures to an upright box
+    (FlxBloom's squares, FlxTeroids' shots): look at a PC picture of every game after a change of `play_image`.

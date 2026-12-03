@@ -52,8 +52,9 @@ int FlashMediaBackend_load(const char *embedName, Number *lengthMs)
 		if (fread(h, 1, 32, f) == 32 && memcmp(h, "DSPA", 4) == 0) {
 			uint32_t rate = h[8] | h[9] << 8 | h[10] << 16 | (uint32_t)h[11] << 24;
 			uint32_t samples = h[12] | h[13] << 8 | h[14] << 16 | (uint32_t)h[15] << 24;
-			if (rate > 0)
+			if (rate > 0) {
 				ms = samples * 1000.0 / rate;
+			}
 			channelsOf[count] = h[16] == 2 ? 2 : 1;
 		}
 		fclose(f);
@@ -76,13 +77,15 @@ int FlashMediaBackend_load(const char *embedName, Number *lengthMs)
 int FlashMediaBackend_play(int soundId, Number startTimeMs, int32_t loops, Number volume, Number pan)
 {
 	(void)volume; (void)pan;
-	if (soundId < 0 || soundId >= count)
+	if (soundId < 0 || soundId >= count) {
 		return -1;
+	}
 	plays[soundId]++;
 	int busy = 0; /* NDSP channels in use (platform/3ds/media.c CHANNELS = MAX_VOICES) */
 	for (int v = 0; v < MAX_VOICES; v++)
-		if (voices[v].used)
+		if (voices[v].used) {
 			busy += channelsOf[voices[v].sound] == 2 ? 2 : 1;
+		}
 	for (int v = 0; v < MAX_VOICES && busy + (channelsOf[soundId] == 2 ? 2 : 1) <= MAX_VOICES; v++)
 		if (!voices[v].used) {
 			voices[v].used = true;
@@ -98,12 +101,14 @@ int FlashMediaBackend_play(int soundId, Number startTimeMs, int32_t loops, Numbe
 	int stale = 0;
 	for (int v = 0; v < MAX_VOICES; v++) {
 		Number len = lengths[voices[v].sound] * (voices[v].loops + 1);
-		if (voices[v].loops < LOOP_FOREVER && as3_getTimer() - voices[v].startMs >= len + 1000)
+		if (voices[v].loops < LOOP_FOREVER && as3_getTimer() - voices[v].startMs >= len + 1000) {
 			stale++;
+		}
 	}
 	static int told;
-	if (stale > 0 && told++ < 3)
+	if (stale > 0 && told++ < 3) {
 		fprintf(stderr, "SOUND: no free voice: %d of %d voices kept after their sound ended (never given back)\n", stale, MAX_VOICES);
+	}
 	return -1;
 }
 
@@ -111,23 +116,27 @@ static int stops;
 void FlashMediaBackend_stop(int voice)
 {
 	stops++;
-	if (voice >= 0 && voice < MAX_VOICES)
+	if (voice >= 0 && voice < MAX_VOICES) {
 		voices[voice].used = false;
+	}
 }
 void FlashMediaBackend_setTransform(int voice, Number volume, Number pan) { (void)voice; (void)volume; (void)pan; }
 Number FlashMediaBackend_position(int voice)
 {
-	if (voice < 0 || voice >= MAX_VOICES || !voices[voice].used)
+	if (voice < 0 || voice >= MAX_VOICES || !voices[voice].used) {
 		return 0;
+	}
 	Number len = lengths[voices[voice].sound], t = as3_getTimer() - voices[voice].startMs;
 	return len > 0 ? fmod(t, len) : 0;
 }
 bool FlashMediaBackend_finished(int voice)
 {
-	if (voice < 0 || voice >= MAX_VOICES || !voices[voice].used)
+	if (voice < 0 || voice >= MAX_VOICES || !voices[voice].used) {
 		return true;
-	if (voices[voice].loops >= LOOP_FOREVER)
+	}
+	if (voices[voice].loops >= LOOP_FOREVER) {
 		return false;
+	}
 	Number len = lengths[voices[voice].sound] * (voices[voice].loops + 1);
 	return as3_getTimer() - voices[voice].startMs >= len;
 }
@@ -138,8 +147,9 @@ int HostMedia_plays(const char *part)
 {
 	int n = 0;
 	for (int i = 0; i < count; i++)
-		if (strstr(names[i], part))
+		if (strstr(names[i], part)) {
 			n += plays[i];
+		}
 	return n;
 }
 void HostMedia_resetPlays(void)

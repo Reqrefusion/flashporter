@@ -31,8 +31,9 @@ static size_t put_uint(char *out, uint32_t v)
 
 static void steps_out(void)
 {
-	if (stepsN == 0 || file == NULL)
+	if (stepsN == 0 || file == NULL) {
 		return;
+	}
 	char head[24];
 	size_t n = put_uint(head, stepsFrame);
 	memcpy(head + n, " steps", 6);
@@ -49,9 +50,10 @@ void PlayLog_begin(FILE *f, uint32_t seed, int64_t dateMs, float slider)
 	lastTouching = false;
 	stepsN = 0, stepsLen = 0;
 	clockKnown = false;
-	if (f != NULL)
+	if (f != NULL) {
 		fprintf(f, "# a recorded play (platform/common/script.h): tools/plays.py plays it again\nrandom %lu\ndate %lld\nslider %.2f\n",
 			(unsigned long)seed, (long long)dateMs, (double)slider);
+	}
 }
 
 void PlayLog_frame(uint32_t frame, uint32_t buttons, bool touching, int x, int y, int32_t clockMs)
@@ -61,16 +63,19 @@ void PlayLog_frame(uint32_t frame, uint32_t buttons, bool touching, int x, int y
 		{"ZL", PORT_BTN_ZL}, {"ZR", PORT_BTN_ZR}, {"UP", PORT_BTN_UP}, {"DOWN", PORT_BTN_DOWN}, {"LEFT", PORT_BTN_LEFT},
 		{"RIGHT", PORT_BTN_RIGHT}, {"SELECT", PORT_BTN_SELECT}, {"START", PORT_BTN_START},
 	};
-	if (file == NULL)
+	if (file == NULL) {
 		return;
+	}
 	if (!clockKnown || clockMs < lastClock || clockMs - lastClock > STEP_MAX) {
 		steps_out();
 		fprintf(file, "%lu clock %ld\n", (unsigned long)frame, (long)clockMs);
 	} else {
-		if (stepsN == STEPS_A_LINE || (stepsN > 0 && frame != nextFrame))
+		if (stepsN == STEPS_A_LINE || (stepsN > 0 && frame != nextFrame)) {
 			steps_out();
-		if (stepsN == 0)
+		}
+		if (stepsN == 0) {
 			stepsFrame = frame;
+		}
 		steps[stepsLen++] = ' ';
 		stepsLen += put_uint(steps + stepsLen, (uint32_t)(clockMs - lastClock));
 		stepsN++;
@@ -78,15 +83,18 @@ void PlayLog_frame(uint32_t frame, uint32_t buttons, bool touching, int x, int y
 	}
 	lastClock = clockMs;
 	clockKnown = true;
-	if (buttons != lastButtons)
+	if (buttons != lastButtons) {
 		for (size_t i = 0; i < sizeof names / sizeof names[0]; i++)
-			if ((buttons ^ lastButtons) & names[i].bit)
+			if ((buttons ^ lastButtons) & names[i].bit) {
 				fprintf(file, "%lu btn %s %s\n", (unsigned long)frame, names[i].name, (buttons & names[i].bit) ? "down" : "up");
+			}
+	}
 	lastButtons = buttons;
-	if (touching && (!lastTouching || x != lastX || y != lastY))
+	if (touching && (!lastTouching || x != lastX || y != lastY)) {
 		fprintf(file, "%lu touch %d %d\n", (unsigned long)frame, x, y);
-	else if (!touching && lastTouching)
+	} else if (!touching && lastTouching) {
 		fprintf(file, "%lu touch up\n", (unsigned long)frame);
+	}
 	lastTouching = touching, lastX = x, lastY = y;
 }
 
@@ -104,30 +112,34 @@ void PlayLog_check(uint32_t frame, uint32_t state)
 
 void PlayLog_away(uint32_t frame, int64_t dateMs)
 {
-	if (file != NULL)
+	if (file != NULL) {
 		fprintf(file, "%lu away %lld\n", (unsigned long)frame, (long long)dateMs);
+	}
 }
 
 void PlayLog_line(const char *line)
 {
-	if (file == NULL)
+	if (file == NULL) {
 		return;
+	}
 	steps_out();
 	fprintf(file, "%s\n", line);
 }
 
 void PlayLog_flush(void)
 {
-	if (file == NULL)
+	if (file == NULL) {
 		return;
+	}
 	steps_out();
 	fflush(file);
 }
 
 void PlayLog_end(uint32_t frames)
 {
-	if (file == NULL)
+	if (file == NULL) {
 		return;
+	}
 	steps_out();
 	fprintf(file, "# end: %lu frames\n", (unsigned long)frames);
 	fclose(file);

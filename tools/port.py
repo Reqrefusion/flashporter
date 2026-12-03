@@ -130,7 +130,7 @@ def sources(platform, overrides=False):
         mapping = apply_overrides("3ds" if platform == "3ds" else "pc")
         gen = [mapping.get(f.resolve(), f) for f in gen]
     files += sorted((TR / "game").glob("*.c")) + gen
-    files += [ENG / "platform/flash/flash_port.c", ENG / "platform/common/script.c"]
+    files += [ENG / "platform/flash/flash_port.c", ENG / "platform/common/script.c", ENG / "platform/common/pen.c"]
     if platform == "host":
         files += [ENG / "platform/flash/host_main.c", ENG / "platform/host/media.c", ENG / "platform/host/gcroots.c",
                   ENG / "platform/host/sampler.c"]
@@ -459,12 +459,18 @@ bool PortHooks_drawBottom(BitmapData *dst)
 	(void)dst;
 	return false; /* the lower screen shows the stage */
 }
+
+bool PortHooks_layer(void *object, float *depth)
+{
+	(void)object, (void)depth;
+	return true; /* (asked only when the game's port/ has its own: port_hooks.h) */
+}
 """
 
-BUTTON_NAMES = ["A", "B", "X", "Y", "L", "R", "ZL", "ZR", "UP", "DOWN", "LEFT", "RIGHT", "SELECT", "START"]
+BUTTON_NAMES = ["A", "B", "X", "Y", "L", "R", "ZL", "ZR", "UP", "DOWN", "LEFT", "RIGHT", "SELECT", "START", "TOUCH"]
 
 
-def flash_game_c(title, doc, w, h, color, fps, keys, focus=None):
+def flash_game_c(title, doc, w, h, color, fps, keys, focus=None, touch=None):
     """translated/game/flash_game.c: Flash_game (platform/flash/flash_port.h)"""
     lines = ["/* written by tools/port.py --mode translated from the [SWF] metadata and port.json: do not edit */",
              '#include "platform/flash/flash_port.h"', ""]
@@ -484,8 +490,18 @@ def flash_game_c(title, doc, w, h, color, fps, keys, focus=None):
     focus_c = "{NULL, NULL, 0}"
     if focus:
         focus_c = '{"%s", "%s", %d}' % (focus["state"], focus["object"], int(focus.get("dy", 0)))
-    lines.append('const FlashGame Flash_game = {"%s", "%s", %d, %d, 0x%06X, %r, %s, %s};' % (
-        title.replace('"', "'"), doc, w, h, color, float(fps), key_ref, focus_c))
+    touch = touch or {}
+    for k in touch:
+        if k not in ("click_on_release", "cursor"):
+            fail("port.json translated.touch: unknown setting %s (click_on_release, cursor)" % k)
+    release = touch.get("click_on_release") or []
+    if isinstance(release, str) or not all(isinstance(s, str) for s in release):
+        fail('port.json translated.touch.click_on_release: a list of FlxState class names, or ["*"]')
+    if release:
+        lines.append("static const char *const clickOnRelease[] = {%s, NULL};" % ", ".join('"%s"' % s for s in release))
+    lines.append('const FlashGame Flash_game = {"%s", "%s", %d, %d, 0x%06X, %r, %s, %s, %s, %s};' % (
+        title.replace('"', "'"), doc, w, h, color, float(fps), key_ref, focus_c, "clickOnRelease" if release else "NULL",
+        "false" if touch.get("cursor", True) else "true"))
     return "\n".join(lines) + "\n"
 
 
@@ -625,7 +641,7 @@ def cmd_gen(_a):
         keys = list(keys) + [("START", 32, None, None), ("START", 13, None, None)]
     # the top-screen window: port.json "translated": {"focus"}, else the native port's (game/port.c)
     focus = TCFG.get("focus") or native_focus()
-    write_if_changed(TR / "game/flash_game.c", flash_game_c(TITLE, *doc, keys, focus))
+    write_if_changed(TR / "game/flash_game.c", flash_game_c(TITLE, *doc, keys, focus, TCFG.get("touch")))
     report = gen / "gen_report.txt"
     todo = sum(f.read_text(encoding="utf-8", errors="replace").count("AS2C_TODO(\"") for f in gen.glob("*.c"))
     print("gen: %d files, document %s %dx%d, %d AS2C_TODO%s" % (len(new), doc[0], doc[1], doc[2], todo,
@@ -858,7 +874,7 @@ def cmd_host(_a, overrides=True):
         if r.returncode != 0:
             fail("PC build failed (see the errors above)")
     else:
-        flags = ["-std=gnu11", "-fwrapv", "-D_DEFAULT_SOURCE", "-O2", "-g", "-Wall", "-Wno-unused-parameter", "-Wno-misleading-indentation",
+        flags = ["-std=gnu11", "-fwrapv", "-D_DEFAULT_SOURCE", "-O2", "-g", "-Wall", "-Wno-unused-parameter", "-Werror=misleading-indentation",
                  "-Wno-override-init", f"-I{vendor}"] + ["-I%s" % d for d in include_roots()]
         run([cc, *flags, "-o", out, *files, "-lm"])
     print("BUILT", out)
@@ -1115,7 +1131,7 @@ def cmd_build(_a):
     work.mkdir(parents=True, exist_ok=True)
     arch = ["-march=armv6k", "-mtune=mpcore", "-mfloat-abi=hard", "-mtp=soft"]
     data_root = DATA_ROOT
-    flags = arch + ["-O2", "-g", "-Wall", "-Wno-unused-parameter", "-Wno-misleading-indentation", "-Wno-override-init",
+    flags = arch + ["-O2", "-g", "-Wall", "-Wno-unused-parameter", "-Werror=misleading-indentation", "-Wno-override-init",
                     "-ffunction-sections", "-fdata-sections", "-D__3DS__", "-std=gnu11", "-fwrapv",
                     f'-DPORT_DATA_ROOT="{data_root}"',
                     f"-I{ENG / 'vendor'}", *["-I%s" % d for d in include_roots()], f"-I{s / 'libctru/include'}", f"-I{s / 'portlibs/3ds/include'}"]

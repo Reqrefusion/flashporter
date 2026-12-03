@@ -207,7 +207,11 @@ void ColorTransform_set_color(ColorTransform *t, uint32_t c);
 	const void *viewOf; /* a view: the BitmapData whose block it looks at (the GPU draws the view from its texture) */ \
 	const void *gpuAlias; /* a whole copy of this GPU surface, made this frame (gpu.c alias_of): drawn from it */ \
 	uint32_t aliasFrame; /* ... Gpu_frameNo of the copy */ \
-	int32_t aliasAt; /* ... the command count then: the copy holds while nothing is drawn into the surface since */
+	int32_t aliasAt; /* ... the command count then: the copy holds while nothing is drawn into the surface since */ \
+	uint32_t aliasEpoch; /* ... Gpu_epoch then */ \
+	uint8_t cpuState; /* a GPU surface's CPU pixels (flash/gpu.c canvas_now): 0 old, 1 the surface's picture, 2 newer */ \
+	uint32_t cpuEpoch; /* ... Gpu_epoch when the command that puts them back was recorded, 0 none */ \
+	struct BitmapData *cpuPatch; /* ... the bitmap that command draws: it has the same pixels */
 typedef struct BitmapData {
 	BITMAPDATA_FIELDS
 } BitmapData;
@@ -245,6 +249,10 @@ static inline void BitmapData_fillSpan(uint32_t *p, uint32_t color, int32_t n)
    and is written on the CPU while a frame is recorded would lose that write (its pixels are on the GPU):
    it turns back into a CPU bitmap (flash/gpu.c, Gpu_cpuWrote) */
 void Gpu_cpuWrote(struct BitmapData *bd);
+extern uint32_t Gpu_epoch; /* counts every time the recorded commands were played or dropped */
+/* the CPU is about to read bd's pixels: those of a GPU surface are brought up to date first */
+void Gpu_cpuReads(const struct BitmapData *bd);
+#define BITMAP_READ(bd) do { if ((bd)->gpuAuto && (bd)->cpuState == 0) Gpu_cpuReads(bd); } while (0)
 /* the pending colour transform of bd applied to its pixels, before the CPU reads or writes them
    (flash.c BitmapData_colorTransform: Flixel's FlxSprite.calcFrame transforms its frame on every alpha or
    colour change; Snailiad's fading story pictures cost 18 ms a frame on the 3DS, 2026-11-21) */
@@ -285,7 +293,7 @@ extern void (*BitmapData_viewHook)(const struct BitmapData *bd); /* diagnosis: a
    commands take a copy of its pixels as they are now (flash/gpu.c Gpu_sourceWritten). They read the bitmap
    when played, after the write, and so drew its later pixels (audit GFX-02). */
 void Gpu_sourceWritten(struct BitmapData *bd);
-#define BITMAP_WRITTEN(bd) do { if ((bd)->gpuReadFrame != 0) Gpu_sourceWritten(bd); BITMAP_OWN(bd); (bd)->gen++; (bd)->gpuAlias = NULL; if ((bd)->gpuAuto) Gpu_cpuWrote(bd); } while (0)
+#define BITMAP_WRITTEN(bd) do { if ((bd)->gpuReadFrame != 0) Gpu_sourceWritten(bd); BITMAP_OWN(bd); (bd)->gen++; (bd)->gpuAlias = NULL; if ((bd)->gpuAuto && ((bd)->cpuState != 2 || (bd)->cpuEpoch != Gpu_epoch)) Gpu_cpuWrote(bd); } while (0)
 
 /* new BitmapData(width, height, transparent=true, fillColor=0xFFFFFFFF) */
 BitmapData *BitmapData_new(int32_t width, int32_t height, bool transparent, uint32_t fillColor);

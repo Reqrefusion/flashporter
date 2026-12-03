@@ -48,7 +48,11 @@ changed. The translator tests and `port.py check` build the plain generated C.
 
 import hashlib
 import re
+import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from braces import check_text  # noqa: E402
 
 PLATFORMS = ("3ds", "pc")
 HASH_RE = re.compile(r"as2c-base:\s*([0-9a-fA-F]+)")
@@ -268,10 +272,11 @@ def _gen_names(gen_dir):
     return names
 
 
-def _check_override(path, base_funcs, problems, gen_names=frozenset()):
+def _check_override(path, base_funcs, problems, gen_names=frozenset(), hashed=True):
     """the items of one override file, checked against the generated file's functions.
     -> (includes, helpers, replacements {name: item})"""
     text = _read(path)
+    problems += check_text(text, str(path))  # AGENTS.md rule 11
     try:
         items, _tail = scan(text, str(path))
     except OverrideError as e:
@@ -318,6 +323,9 @@ def _check_override(path, base_funcs, problems, gen_names=frozenset()):
         if norm_sig(it.sig) != norm_sig(b.sig):
             problems.append("%s:%d: the signature of %s differs from the generated one\n    port:      %s\n    generated: %s"
                             % (path, ln, it.name, norm_sig(it.sig), norm_sig(b.sig)))
+            continue
+        if not hashed:  # the engine's own wrappers (FLIXEL25): they only wrap, whatever the body is
+            repl[it.name] = it
             continue
         want = base_hash(b)
         m = HASH_RE.search(it.gap)
@@ -418,6 +426,14 @@ def _merge_one(gen_path, layers, problems):
     return "".join(out)
 
 
+# the engine's wrappers around Flixel 2.5's draw functions, for a game whose port/ defines PortHooks_layer
+FLIXEL25 = Path(__file__).resolve().parent.parent / "platform" / "flash" / "flixel25"
+
+
+def _wants_layers(files):
+    return any(re.search(r"\bPortHooks_layer\s*\(", _strip_comments(_read(p))) for p in files.get("PortHooks", {}).values())
+
+
 def merge(gen_dir, port_dir, platform, out_dir=None):
     """the generated files changed for one target. -> ({generated path: merged path}, report lines).
     out_dir None: only checked (nothing written). Raises OverrideError with every problem."""
@@ -428,6 +444,12 @@ def merge(gen_dir, port_dir, platform, out_dir=None):
     files = _port_files(port_dir, gen_dir, problems)
     gen_names = _gen_names(gen_dir) if files else set()
     mapping, report = {}, []
+    if _wants_layers(files):
+        if not (gen_dir / "FlxSprite.c").exists() or "void FlxSprite_draw(FlxSprite *self)" not in _read(gen_dir / "FlxSprite.c"):
+            problems.append("%s: PortHooks_layer needs Flixel 2.5 (a generated FlxSprite.c with FlxSprite_draw)" % port_dir)
+        for f in sorted(FLIXEL25.glob("*.c")):
+            if (gen_dir / f.name).exists() and not problems:
+                files.setdefault(f.stem, {})["engine"] = f
     for stem, by in sorted(files.items()):
         gen_path = gen_dir / (stem + ".c")
         try:
@@ -437,6 +459,9 @@ def merge(gen_dir, port_dir, platform, out_dir=None):
             continue
         base_funcs = {it.name: it for it in gitems if it.kind == "func"}
         layers = []
+        if "engine" in by:
+            inc, hel, rep = _check_override(by["engine"], base_funcs, problems, gen_names, hashed=False)
+            layers.append((by["engine"], inc, hel, rep))
         for layer in ("common",) + PLATFORMS:  # every layer is checked; only common and this platform apply
             if layer in by:
                 inc, hel, rep = _check_override(by[layer], base_funcs, problems, gen_names)

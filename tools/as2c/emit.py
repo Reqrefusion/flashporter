@@ -287,6 +287,16 @@ class Emitter:
             return c[:k] + "List_getObj(" + c[k + len("List_get("):]
         return None
 
+    as_text = False  # conv() makes a text, not a value for a String variable (text())
+
+    def text(self, e):
+        """e as a text (`+`, trace, String(x), a key): undefined is "undefined" there; conv(e, "String") is a store"""
+        saved, self.as_text = self.as_text, True
+        try:
+            return self.conv(e, "String")
+        finally:
+            self.as_text = saved
+
     def conv(self, e, t, ct=None, node=None):
         """E -> C text of type (t, ct)"""
         if ct is None:
@@ -365,7 +375,7 @@ class Emitter:
             if ct == "bool":
                 return "any_to_bool(%s)" % c
             if ct == "const char *":
-                return "any_to_str(%s)" % c
+                return "%s(%s)" % ("any_to_str" if self.as_text else "any_coerce_str", c)
             if ct in ("As3Callback0", "As3Callback2", "As3AnimCallback"):
                 return "any_to_%s(%s)" % (ct[3:].lower(), c)
             if ct in VALUE_STRUCTS:
@@ -904,6 +914,10 @@ class Emitter:
         return E("any_fn4(%s, (void *)%s, %s, %d)" % ("_env" if self.env else "NULL", cname, thunk, self.fn_length(n.function)),
                  "Function", "Any")
 
+    def x_SelfFunction(self, n):
+        """the function expression the code is in (parse.py: its own name inside it)"""
+        return E("any_fn4(_penv, (void *)%s, %s_thunk, %d)" % (self.self_fn[0], self.self_fn[0], self.self_fn[1]), "Function", "Any")
+
     def x_Cond(self, n):
         a, b = self.expr(n.a), self.expr(n.b)
         t, ct = self.common(a, b)
@@ -1064,6 +1078,12 @@ class Emitter:
         c = e.c
         return not c.endswith(")") or c.startswith("(*")
 
+    def inst(self, v):
+        """the operand of `is` / `as` as a pointer to an object with a class (as3rt.h any_to_inst), else NULL"""
+        if (v.ct or self.ctype(v.t)) == "Any":
+            return "any_to_inst(%s)" % v.c
+        return self.conv(v, "*ptr", "void *")
+
     def x_TypeOp(self, n):
         v = self.expr(n.value)
         tn = n.type.name if n.type.kind == "Name" else None
@@ -1071,19 +1091,19 @@ class Emitter:
             tn = n.type.name
         if n.op in ("is", "instanceof"):
             if tn in ("int", "uint", "Number"):
-                return E("any_is_num(%s)" % self.conv(v, "*", "Any"), "Boolean")
+                return E("any_is_%s(%s)" % ({"Number": "num"}.get(tn, tn), self.conv(v, "*", "Any")), "Boolean")
             if tn == "String":
                 return E("any_is_str(%s)" % self.conv(v, "*", "Any"), "Boolean")
             if tn == "Boolean":
                 return E("any_is_bool(%s)" % self.conv(v, "*", "Any"), "Boolean")
             if tn in ("Array", "XMLList"):  # an XMLList is a list of XML here (as3rt.h)
-                return E("as3_is(%s, &As3List_class)" % self.conv(v, "*ptr", "void *"), "Boolean")
+                return E("as3_is(%s, &As3List_class)" % self.inst(v), "Boolean")
             if tn == "Dictionary":
-                return E("as3_is(%s, &As3Dict_class)" % self.conv(v, "*ptr", "void *"), "Boolean")
+                return E("as3_is(%s, &As3Dict_class)" % self.inst(v), "Boolean")
             if tn == "XML":
-                return E("as3_is(%s, &As3Xml_class)" % self.conv(v, "*ptr", "void *"), "Boolean")
+                return E("as3_is(%s, &As3Xml_class)" % self.inst(v), "Boolean")
             if tn == "Function":
-                return E("as3_is(%s, &As3Closure_class)" % self.conv(v, "*ptr", "void *"), "Boolean")
+                return E("as3_is(%s, &As3Closure_class)" % self.inst(v), "Boolean")
             if tn == "Object":  # every value but null and undefined is an Object (strings and numbers too)
                 return E("(!any_is_null(%s))" % self.conv(v, "*", "Any"), "Boolean")
             if tn == "Class":  # a class value (LoaderMax.contentDisplayClass is Class)
@@ -1092,20 +1112,20 @@ class Emitter:
                 # ADAPTATION: Point/Rectangle objects carry no class in C: any non-null object passes
                 return E("(%s != NULL)" % self.conv(v, "*ptr", "void *"), "Boolean")
             if tn in self.w.classes and self.w.classes[tn].interface:
-                return E("as3_is_%s(%s)" % (tn, self.conv(v, "*ptr", "void *")), "Boolean")
+                return E("as3_is_%s(%s)" % (tn, self.inst(v)), "Boolean")
             if tn in self.w.classes:
-                return E("as3_is(%s, &%s_class)" % (self.conv(v, "*ptr", "void *"), tn), "Boolean")
+                return E("as3_is(%s, &%s_class)" % (self.inst(v), tn), "Boolean")
             if n.type.kind == "Name" and tn not in self.w.classes and self.lookup_local(tn) is None and self.w.find(self.cls.name, tn) is None:
                 return E(self.todo(n, "is %s" % tn), "Boolean")
             # the right side is a value (a Class in a variable): checked at run time
             return E("as3_is_value(%s, %s)" % (self.conv(v, "*", "Any"), self.conv(self.expr(n.type), "*", "Any")), "Boolean")
         # as
         if tn in self.w.classes and self.w.classes[tn].interface:
-            return E("as3_as_%s(%s)" % (tn, self.conv(v, "*ptr", "void *")), tn, tn + " *")
+            return E("as3_as_%s(%s)" % (tn, self.inst(v)), tn, tn + " *")
         if tn in VALUE_STRUCTS or (tn in self.w.classes and self.w.classes[tn].engine and not self.w.classes[tn].builtin and (tn + "_class") not in self.w.cnames):
             return E("((%s *)%s)" % (tn, self.conv(v, "*ptr", "void *")), tn, tn + " *")  # no class object in C: a plain cast
         if tn in self.w.classes and not self.w.classes[tn].builtin:
-            return E("AS3_AS(%s, %s)" % (self.conv(v, "*ptr", "void *"), tn), tn, tn + " *")
+            return E("AS3_AS(%s, %s)" % (self.inst(v), tn), tn, tn + " *")
         if tn in ("int", "uint", "Number", "String", "Boolean"):
             # AVM2: the value itself when it is of that type (3 as int, "a" as String), else null
             # (3.5 as int, "a" as Number, -1 as uint); typed already: itself
@@ -1187,7 +1207,7 @@ class Emitter:
                 s, other = (a, b) if a.kind == "attr" else (b, a)
                 if strict:
                     return E("((void)%s, (void)%s, %s)" % (self.paren(a.c), self.paren(b.c), "true" if neg else "false"), "Boolean")
-                return E("%sas3_streq(%s, %s)" % (neg, s.c, self.conv(other, "String")), "Boolean")
+                return E("%sas3_streq(%s, %s)" % (neg, s.c, self.text(other)), "Boolean")
             if (act == "As3List *" and bct in num_like) or (bct == "As3List *" and act in num_like):
                 # a typed Array against a number or Boolean: its text read as a number ([5] == 5, [] == 0: any_eq, as
                 # when it is untyped); the pointer was compared. Never ===
@@ -1208,7 +1228,7 @@ class Emitter:
             if act == "const char *" or bct == "const char *":
                 if a.c == "NULL" or b.c == "NULL":
                     return E("(%s %s %s)" % (a.c, op[:2], b.c), "Boolean")
-                return E("%sas3_streq(%s, %s)" % (neg, self.conv(a, "String"), self.conv(b, "String")), "Boolean")
+                return E("%sas3_streq(%s, %s)" % (neg, self.text(a), self.text(b)), "Boolean")
             if act == "Any" or bct == "Any":
                 if (a.c == "NULL" or b.c == "NULL") and not strict:
                     other = b if a.c == "NULL" else a
@@ -1317,8 +1337,8 @@ class Emitter:
             act, bct = a.ct or self.ctype(a.t), b.ct or self.ctype(b.t)
             if act == "const char *" or bct == "const char *":
                 chain = n.a.kind == "Binary" and n.a.op == "+" and act == "const char *" and id(n.a) not in self.no_flatten
-                left = self.cat_parts(n.a) if chain else [self.conv(a, "String")]
-                right = self.conv(b, "String")
+                left = self.cat_parts(n.a) if chain else [self.text(a)]
+                right = self.text(b)
                 # AVM2's add concatenates only when an operand IS a string at run time; a null String with
                 # a number is a number addition (null -> 0): Flixel's arrayToCSV starts with
                 # `var csv:String; csv += index`, which is "41", not "null41" (that dropped the first tile
@@ -1340,7 +1360,7 @@ class Emitter:
                 if bct == "const char *" and act == "Any" and not right.startswith('"'):
                     return ["as3_any_add_str(%s, %s)" % (a.c, right)]
                 return left + [right]
-        return [self.conv(self.expr(n), "String")]
+        return [self.text(self.expr(n))]
 
     def new_tmp(self, ct):
         self.tmp += 1
@@ -1424,11 +1444,11 @@ class Emitter:
     def x_Attr(self, n):
         if n.object is None:
             if getattr(self, "e4x_item", None):
-                key = cstr(n.name) if isinstance(n.name, str) else self.conv(self.expr(n.name), "String")
+                key = cstr(n.name) if isinstance(n.name, str) else self.text(self.expr(n.name))
                 return E("Xml_attr(%s, %s)" % (self.e4x_item, key), "String", kind="attr")
             return E(self.todo(n, "@attribute outside an E4X filter"), "String")
         obj = self.expr(n.object)
-        key = cstr(n.name) if isinstance(n.name, str) else self.conv(self.expr(n.name), "String")
+        key = cstr(n.name) if isinstance(n.name, str) else self.text(self.expr(n.name))
         # kind "attr": an E4X attribute (an XMLList in AS3) held as its text; == compares it as text (x_Binary_inner)
         return E("Xml_attr(%s, %s)" % (self.conv(obj, "XML"), key), "String", kind="attr")
 
@@ -1511,7 +1531,31 @@ class Emitter:
             decls.append("\tstatic As3DynSite %s;" % name)
             return "%s(&%s, " % (m.group(1).replace("_in", "_site"), name)
         out = [re.sub(r"\b(dyn_get_in|dyn_set_in|dyn_callv_in|List_seek_in)\(", sub, line) for line in lines]
-        return decls, out
+        return decls, [self.bool_sites(line) for line in out]
+
+    @staticmethod
+    def bool_sites(line):
+        """any_to_bool(dyn_get_site(...)) -> dyn_bool_site(...) (as3/as3rt.h), when the read is the whole argument"""
+        head = "any_to_bool(dyn_get_site("
+        k = line.find(head)
+        while k >= 0:
+            j, depth, quote = k + len(head), 1, None
+            while j < len(line) and depth:
+                ch = line[j]
+                if quote:
+                    if ch == "\\":
+                        j += 1
+                    elif ch == quote:
+                        quote = None
+                elif ch in "\"'":
+                    quote = ch
+                else:
+                    depth += (ch == "(") - (ch == ")")
+                j += 1
+            if depth == 0 and line[j:j + 1] == ")":
+                line = line[:k] + "dyn_bool_site(" + line[k + len(head):j] + line[j + 1:]
+            k = line.find(head, k + 1)
+        return line
 
     def ffdec_flag_ternary(self, n):
         """FFDec writes `frame = (this.list = flag) ? 0 : 2` (AVM2: getlocal flag; dup; setlocal; initproperty
@@ -1652,8 +1696,8 @@ class Emitter:
                 return E("List_setLength(%s, %s, %s)" % (lobj.c, self.conv(v, "uint", "uint32_t"), fill), "uint", "uint32_t")
         if target.kind == "Attr":
             obj = self.expr(target.object)
-            key = cstr(target.name) if isinstance(target.name, str) else self.conv(self.expr(target.name), "String")
-            return E("Xml_setAttr(%s, %s, %s)" % (self.conv(obj, "XML"), key, self.conv(v, "String")), "String")
+            key = cstr(target.name) if isinstance(target.name, str) else self.text(self.expr(target.name))
+            return E("Xml_setAttr(%s, %s, %s)" % (self.conv(obj, "XML"), key, self.text(v)), "String")
         setter = self.find_setter(target)
         if setter is not None:
             obj_c, m = setter
@@ -1886,11 +1930,11 @@ class Emitter:
                 return E('Xml_parse("")', "XML")
             e = self.expr(n.args[0])
             if e.t == "String":
-                return E("Xml_parse(%s)" % self.conv(e, "String"), "XML")
+                return E("Xml_parse(%s)" % self.text(e), "XML")
             # an XML / XMLList argument is copied, not turned into its text (as3rt.c Xml_new, T_XmlNew)
             return E("Xml_new(%s)" % self.conv(e, "*", "Any"), "XML")
         if name == "String":
-            return E(self.conv(self.expr(n.args[0]), "String") if n.args else '""', "String")
+            return E(self.text(self.expr(n.args[0])) if n.args else '""', "String")
         ci = w.classes.get(name)
         if ci is None:
             if self.undefined_class_name(name):
@@ -2275,6 +2319,8 @@ class Emitter:
         if f.c.startswith("dyn_get_in("):
             inner = f.c[len("dyn_get_in("):-1]
             return E("dyn_callv_in(%s, %s)" % (inner, self.argv(n.args)), "*", "Any")
+        if f.c.startswith("dyn_index_in(") and callee.kind == "Index":
+            return E("dyn_call_index_in(%s, %s)" % (f.c[len("dyn_index_in("):-1], self.argv(n.args)), "*", "Any")
         return E("any_callv(%s, %s)" % (self.conv(f, "*", "Any"), self.argv(n.args)), "*", "Any")
 
     def method_call(self, callee, f, n):
@@ -2289,7 +2335,7 @@ class Emitter:
         if m is None:
             return E(self.todo(n, "call of %s" % fn), "*", "Any")
         owner = m.owner.name
-        cname = "%s_%s" % (owner, m.name)
+        cname = self.fn_cname(m.owner, m) if getattr(m, "static_twin", False) else "%s_%s" % (owner, m.name)
         proto = w.cprotos.get(cname)
         # AS3 evaluates the object before the arguments: when both have effects (`next().copyPixels(src(),
         # ...)`), the object goes into a temporary first, in the same ordered frame as the arguments
@@ -2344,11 +2390,13 @@ class Emitter:
     def resolve_method(self, callee):
         w = self.w
         if callee.kind == "Name":
-            return w.find(self.cls.name, callee.name)
+            return (w.find_static if self.fn_static else w.find)(self.cls.name, callee.name)
         if callee.kind == "Member":
             if callee.object.kind == "Super":
                 return w.find(self.cls.extends, callee.name)
             obj = self.expr(callee.object)
+            if obj.kind == "class" and obj.t in w.classes:
+                return w.find_static(obj.t, callee.name)
             oct_ = obj.ct or self.ctype(obj.t)
             t = obj.t if obj.t in w.classes else (oct_[:-2] if oct_.endswith(" *") else oct_)
             return w.find(t, callee.name)
@@ -2358,11 +2406,11 @@ class Emitter:
         args = [self.expr(a) for a in n.args]
         if name == "getDefinitionByName" and args:
             # a class of the game or the engine by its name; ReferenceError when there is none
-            return E("as3_getDefinitionByName(%s)" % self.conv(args[0], "String"), "Class", "const As3Class *")
+            return E("as3_getDefinitionByName(%s)" % self.text(args[0]), "Class", "const As3Class *")
         if name == "trace":
             if not args:
                 return E("(void)0", "void")
-            strs = self.in_order_texts(n.args, [self.conv(x, "String") for x in args], "const char *")
+            strs = self.in_order_texts(n.args, [self.text(x) for x in args], "const char *")
             text = strs[0] if len(args) == 1 else "AS3_CAT(%s)" % ", ".join(
                 p for i, s in enumerate(strs) for p in ([s] if i == 0 else ['" "', s]))
             return E("(As3_traceOn ? as3_trace(%s) : (void)0)" % text, "void")
@@ -2376,22 +2424,22 @@ class Emitter:
             # the conversion function: String(null) == "null", String(undefined) == "undefined"
             sct = args[0].ct or self.ctype(args[0].t)
             if sct in NUM_CT or sct == "bool":
-                return E(self.conv(args[0], "String"), "String")
+                return E(self.text(args[0]), "String")
             if sct == "const char *":
                 return E("as3_String(%s)" % args[0].c, "String")
             if (sct.endswith(" *") and sct[:-2] in ("Point", "Rectangle", "Matrix", "ColorTransform")) or \
                     (sct == "As3List *" and args[0].t == "XMLList"):
                 # their own text (an XMLList's XML: as an untyped value it would be an Array's, "1,2")
-                return E("as3_String(%s)" % self.conv(args[0], "String"), "String")
+                return E("as3_String(%s)" % self.text(args[0]), "String")
             return E("any_String(%s)" % self.conv(args[0], "*", "Any"), "String")
         if name == "Boolean":
             return E(self.as_bool(args[0]), "Boolean")
         if name == "parseInt":
             if len(args) > 1:  # the radix (as3.h parseIntRadix; it was dropped: T_ParseInt)
-                return E("parseIntRadix(%s, %s)" % (self.conv(args[0], "String"), self.conv(args[1], "int", "int32_t")), "Number")
-            return E("parseInt(%s)" % self.conv(args[0], "String"), "Number")
+                return E("parseIntRadix(%s, %s)" % (self.text(args[0]), self.conv(args[1], "int", "int32_t")), "Number")
+            return E("parseInt(%s)" % self.text(args[0]), "Number")
         if name == "parseFloat":
-            return E("as3_str_num(%s)" % self.conv(args[0], "String"), "Number")
+            return E("as3_str_num(%s)" % self.text(args[0]), "Number")
         if name == "isNaN":
             return E("isnan(%s)" % self.conv(args[0], "Number", "Number"), "Boolean")
         if name == "isFinite":
@@ -2427,6 +2475,17 @@ class Emitter:
             ci = self.w.classes[name]
             if ci.builtin and name not in VALUE_STRUCTS:
                 return E(self.conv(args[0], name), name)
+            act = args[0].ct or self.ctype(args[0].t)
+            known = args[0].t in self.w.classes and any(c.name == name for c in self.w.chain(args[0].t))
+            if not known and not ci.engine and not ci.builtin and name not in VALUE_STRUCTS and (act == "Any" or act.endswith(" *")) \
+                    and act not in ("const char *", "const void *"):
+                if ci.interface:
+                    t = self.new_tmp("void *")
+                    v = self.conv(args[0], "*ptr", "void *")
+                    return E("(%s = %s, %s == NULL || as3_is_%s(%s) ? (%s *)%s : (%s *)as3_cast_fail(any_obj(%s), %s))" %
+                             (t, v, t, name, t, name, t, name, t, cstr(name)), name, name + " *")
+                return E("((%s *)%s(%s, &%s_class))" % (name, "any_cast" if act == "Any" else "as3_cast",
+                                                         args[0].c if act == "Any" else "(void *)" + self.paren(args[0].c), name), name, name + " *")
             return E("((%s *)%s)" % (name, self.conv(args[0], "*ptr", "void *")), name, name + " *")
         return E(self.todo(n, "global function %s" % name), "*", "Any")
 
@@ -2479,7 +2538,7 @@ class Emitter:
             # a method of a null String: TypeError #1009 in Flash (the as3_str_ functions take null as "")
             obj = E("AS3_NN(const char *, %s)" % obj.c, obj.t, obj.ct)
         if oct_ == "const char *" and name == "concat":
-            parts = [obj.c] + [self.conv(self.expr(a), "String") for a in n.args]
+            parts = [obj.c] + [self.text(self.expr(a)) for a in n.args]
             return E("AS3_CAT(%s)" % ", ".join(parts), "String")
         if oct_ in ("As3Array", "As3Array *") and name in self.LIST_M:
             # any other Array method on an engine array (FlxGroup.members.splice...): through a list
@@ -2537,7 +2596,7 @@ class Emitter:
                                                           self.conv(self.expr(n.args[1]), "Number")), "int")
                 return E("List_%s(%s, %s)" % (name, obj.c, self.conv(self.expr(n.args[0]), "*", "Any")), "int")
             if name == "join":
-                return E("List_join(%s, %s)" % (obj.c, self.conv(self.expr(n.args[0]), "String") if n.args else '","'), "String")
+                return E("List_join(%s, %s)" % (obj.c, self.text(self.expr(n.args[0])) if n.args else '","'), "String")
             if name == "slice":
                 a0 = self.conv(self.expr(n.args[0]), "int", "int32_t") if n.args else "0"
                 a1 = self.conv(self.expr(n.args[1]), "int", "int32_t") if len(n.args) > 1 else "16777215"
@@ -2988,13 +3047,23 @@ class Emitter:
         if n.decl is not None:
             name, typ, _ = n.decl.decls[0]
             var = E(self.declare(name, typ), typ, self.ctype(typ))
+            target = Node("Name", n.line, name=name)
         else:
             var = self.expr(n.target)
+            target = n.target
+
+        def store(item):
+            """the loop variable = item. Anything but a C local is an ordinary assignment (a field with a setter or
+            a write barrier, a variable a closure uses, `for (list[list.length] in o)`)"""
+            if target.kind == "Name" and self.lookup_local(target.name) is not None and re.match(r"^\w+$", var.c):
+                return ["%s\t%s = %s;" % (ind, var.c, self.conv(item, var.t, var.ct))]
+            value = Node("CText", n.line, c=item.c, t=item.t, ct=item.ct)
+            return self.stmt(Node("Expr", n.line, expr=Node("Assign", n.line, op="=", target=target, value=value)), ind + "\t")
         if n.each and oct_ in ("As3Array", "As3Array *"):
             arr = ("&%s" % obj.c) if oct_ == "As3Array" else obj.c
             out = self.with_pre(ind, "%sfor (%s = 0; %s < (%s)->length; %s++) {" % (ind, i, i, arr, i))
             item = E("As3Array_get(%s, %s)" % (arr, i), "*ptr", "void *")
-            out.append("%s\t%s = %s;" % (ind, var.c, self.conv(item, var.t, var.ct)))
+            out += store(item)
             self.scopes.append({})
             out += self.block_lines(n.body, ind + "\t")
             self.scopes.pop()
@@ -3011,7 +3080,7 @@ class Emitter:
             # ([undefined, 42]: audit LSCAN-11, as3rt.h ANYBOX_T_UNDEF_SET)
             out.append("%s\tif (!list_has_item(%s, %s))" % (ind, lst, i))
             out.append("%s\t\tcontinue;" % ind)
-        out.append("%s\t%s = %s;" % (ind, var.c, self.conv(item, var.t, var.ct)))
+        out += store(item)
         self.scopes.append({})
         out += self.block_lines(n.body, ind + "\t")
         self.scopes.pop()
@@ -3105,6 +3174,15 @@ class Emitter:
                 leave + [ind + "return _ret; }"]
         return self.with_pre(ind, "%sreturn %s;" % (ind, self.conv(e, rt, self.fn_rct)))
 
+    def s_Labelled(self, n, ind):
+        """`label: statement` where the statement is no loop: `break label` goes to its end"""
+        info = self.begin_label(Node("Label", n.line, label=n.label))
+        out = self.stmt(n.body, ind)
+        self.loop_labels.pop()
+        if any("goto %s;" % info["end"] in x for x in out):
+            out.append(ind + info["end"] + ": ;")
+        return out
+
     def s_Break(self, n, ind):
         label = getattr(n, "label", None)
         if label:
@@ -3149,11 +3227,11 @@ class Emitter:
             if typ in ("*", "Object", None):
                 test, vt = "true", "*"
             elif typ in PRIM_CT:
-                test = {"String": "any_is_str(%s)", "Boolean": "any_is_bool(%s)"}.get(typ, "any_is_num(%s)") % err
+                test = {"String": "any_is_str(%s)", "Boolean": "any_is_bool(%s)", "int": "any_is_int(%s)", "uint": "any_is_uint(%s)"}.get(typ, "any_is_num(%s)") % err
                 vt = typ
             elif typ in self.w.classes and not self.w.classes[typ].builtin:
                 ci = self.w.classes[typ]
-                test = ("as3_is_%s(any_to_obj(%s))" % (typ, err)) if ci.interface else ("as3_is(any_to_obj(%s), &%s_class)" % (err, typ))
+                test = ("as3_is_%s(any_to_inst(%s))" % (typ, err)) if ci.interface else ("as3_is(any_to_inst(%s), &%s_class)" % (err, typ))
                 vt = typ
             else:
                 test, vt = "((void)%s, false)" % self.todo(n, "catch of type %s" % typ), "*"  # never matches
@@ -3383,7 +3461,7 @@ class Emitter:
         return bool(found)
 
     CTX = ("fn", "fn_body", "fn_static", "fn_rtype", "fn_rct", "fn_locals", "hoisted", "tmp", "memo", "in_condition", "ctl",
-           "scopes", "pre", "captured_map", "env", "outer_names", "tracing", "nested_this", "seq_stack")
+           "scopes", "pre", "captured_map", "env", "outer_names", "tracing", "nested_this", "seq_stack", "self_fn")
 
     @staticmethod
     def fn_length(fnode):
@@ -3465,19 +3543,22 @@ class Emitter:
         resets as3_argc (a virtual call sets it for whichever override runs)."""
         if body is None or any(p[0] == "arguments" for p in params) or "arguments" in self.fn_locals \
                 or not self.uses_own(body, "Name", "arguments"):
-            return ["\tas3_argc = -1;"] if name is not None and name in self.args_names() else []
+            return ["\tas3_argc = -1, as3_argv = NULL;"] if name is not None and name in self.args_names() else []
         fixed = [self.conv(E(cid(pn), pt, None), "*", "Any") for (pn, pt, pd, rest) in params if not rest]
         rest = [cid(pn) for (pn, pt, pd, r) in params if r]
         lst = "LIST(%s)" % ", ".join(fixed) if fixed else "List_new()"
         self.scopes[0]["arguments"] = ("Array", "arguments")
-        lines = ["\tint32_t _argc = as3_argc;", "\tas3_argc = -1;", "\tAs3List *arguments = %s;" % lst]
+        lines = ["\tint32_t _argc = as3_argc;", "\tconst Any *_argv = as3_argv;", "\tas3_argc = -1, as3_argv = NULL;",
+                 "\tAs3List *arguments = %s;" % lst]
         if any(pd is not None for (pn, pt, pd, r) in params if not r):
             # left-out parameters with a default are not in `arguments` (arguments.length counts the passed ones)
             lines.append("\tif (_argc >= 0 && _argc < %d) List_setLength(arguments, (uint32_t)_argc, ANY_UNDEF);" % len(fixed))
         else:
             lines.append("\t(void)_argc;")
         if rest:
-            lines.append("\targuments = List_concat(arguments, any_obj(%s));" % rest[0])
+            lines += ["\t(void)_argv;", "\targuments = List_concat(arguments, any_obj(%s));" % rest[0]]
+        else:
+            lines += ["\tfor (int32_t _a = %d; _argv != NULL && _a < _argc; _a++) {" % len(fixed), "\t\tList_push(arguments, _argv[_a]);", "\t}"]
         return lines
 
     def args_names(self):
@@ -3520,6 +3601,7 @@ class Emitter:
                     visible[name] = (typ, text)
         self.nested_uid += 1
         cname = "%s_fn%d" % (self.cls.name, self.nested_uid)
+        self.self_fn = (cname, self.fn_length(fnode))
         try:
             params = [(p.name, p.type or "*", p.default, p.rest) for p in fnode.params]
             rtype = fnode.rtype or "*"
@@ -3594,7 +3676,7 @@ class Emitter:
             call = "%s(%s)" % (cname, ", ".join(args))
             th = ["static Any %s(void *_penv, int argc, const Any *argv)" % thunk, "{", "\t(void)argc, (void)argv;"]
             if self.uses_own(fnode.body, "Name", "arguments"):
-                th.append("\tas3_argc = argc; /* arguments.length (arguments_lines) */")
+                th.append("\tas3_argc = argc, as3_argv = argv; /* arguments (arguments_lines) */")
             if uses_this:
                 th.append("\tAny _this = as3_take_this();")
             if rct == "void":

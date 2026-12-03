@@ -1,0 +1,5 @@
+package1/, package2/, package3/ and ToplevelClassToImport.as are the language tests of the Jangaroo compiler
+(https://github.com/CoreMedia/jangaroo-libs, jangaroo-compiler-itests, CoreMedia AG, Apache License 2.0), taken on 2026-12-03.
+The T_Joo*.as call them. Their expected output is what Flash prints; where Jangaroo (JavaScript) gives something else, the line
+says so. Changed: TestStatements.breaks() added (its functions are internal), TestImport without the class of its .jar,
+TestUnqualifiedAccess without `static` inside a block (no AS3). Left out: what only works in JavaScript (joo.*, annotations, assert).

@@ -90,10 +90,11 @@ static void note_bitmap(void *object, void *arg)
 				bd->gpuView ? "camera " : "", bd->packSlot == 0 ? "not-listed " : "", bd->packAgain ? "unpacked-again " : "",
 				(unsigned)bd->packIdle, (unsigned)bd->gen);
 		}
-	} else if (bd->packed != NULL)
+	} else if (bd->packed != NULL) {
 		packedCount++, packedAsPixels += px * 4, packedBytes += px + 4u * (1u + bd->packed[0]);
-	else if (bd->viewPixels != NULL)
+	} else if (bd->viewPixels != NULL) {
 		viewCount++, viewBytes += px * 4;
+	}
 }
 static int by_pixels(const void *a, const void *b)
 {
@@ -114,13 +115,15 @@ int main(int argc, char **argv)
 	   barrier stops the program, named). AS3_GC_STRESS=N: a marking step at every N-th allocation as well */
 	as3_gc_incremental = getenv("FLASH_GC_FULL") == NULL;
 	as3_gc_verify = getenv("AS3_GC_VERIFY") != NULL;
-	if (getenv("AS3_GC_STRESS"))
+	if (getenv("AS3_GC_STRESS")) {
 		as3_gc_stress = (uint32_t)atoi(getenv("AS3_GC_STRESS"));
+	}
 	/* the nursery (as3gc.c): young blocks freed by minor collections between frames. FLASH_NO_NURSERY=1: off;
 	   AS3_GC_NURSERY_KB=<n>: a minor collection after n KB of young blocks; AS3_GC_VERIFY=1 checks each one */
 	as3_gc_nursery = getenv("FLASH_NO_NURSERY") == NULL;
-	if (getenv("AS3_GC_NURSERY_KB"))
+	if (getenv("AS3_GC_NURSERY_KB")) {
 		as3_gc_nurseryBytes = (size_t)atoi(getenv("AS3_GC_NURSERY_KB")) << 10;
+	}
 	host_gc_roots();
 	host_crash_handler();
 	/* the program's own settings (translated/game/flash_game.c); the options below override them */
@@ -131,24 +134,24 @@ int main(int argc, char **argv)
 	int treeAt = -1;
 	bool profile = false, cpu = false;
 	for (int i = 1; i + 1 < argc; i += 2) {
-		if (!strcmp(argv[i], "--frames")) frames = (uint32_t)atoi(argv[i + 1]);
-		else if (!strcmp(argv[i], "--script")) script = argv[i + 1];
-		else if (!strcmp(argv[i], "--png-every")) pngEvery = (uint32_t)atoi(argv[i + 1]);
-		else if (!strcmp(argv[i], "--out")) out = argv[i + 1];
-		else if (!strcmp(argv[i], "--assets")) Embed_root = argv[i + 1];
-		else if (!strcmp(argv[i], "--document")) doc = argv[i + 1];
-		else if (!strcmp(argv[i], "--stage")) sscanf(argv[i + 1], "%dx%d", &w, &h);
-		else if (!strcmp(argv[i], "--color")) color = (uint32_t)strtoul(argv[i + 1], NULL, 16);
-		else if (!strcmp(argv[i], "--fps")) fps = atof(argv[i + 1]);
-		else if (!strcmp(argv[i], "--tree")) treeAt = atoi(argv[i + 1]); /* print the display list at that frame */
-		else if (!strcmp(argv[i], "--cpu")) cpu = atoi(argv[i + 1]) != 0; /* 1: the old CPU drawing, not the GPU path */
-		else if (!strcmp(argv[i], "--profile")) profile = atoi(argv[i + 1]) != 0; /* where the time goes (platform/host/sampler.c) */
+		if (!strcmp(argv[i], "--frames")) { frames = (uint32_t)atoi(argv[i + 1]); }
+		else if (!strcmp(argv[i], "--script")) { script = argv[i + 1]; }
+		else if (!strcmp(argv[i], "--png-every")) { pngEvery = (uint32_t)atoi(argv[i + 1]); }
+		else if (!strcmp(argv[i], "--out")) { out = argv[i + 1]; }
+		else if (!strcmp(argv[i], "--assets")) { Embed_root = argv[i + 1]; }
+		else if (!strcmp(argv[i], "--document")) { doc = argv[i + 1]; }
+		else if (!strcmp(argv[i], "--stage")) { sscanf(argv[i + 1], "%dx%d", &w, &h); }
+		else if (!strcmp(argv[i], "--color")) { color = (uint32_t)strtoul(argv[i + 1], NULL, 16); }
+		else if (!strcmp(argv[i], "--fps")) { fps = atof(argv[i + 1]); }
+		else if (!strcmp(argv[i], "--tree")) { treeAt = atoi(argv[i + 1]); } /* print the display list at that frame */
+		else if (!strcmp(argv[i], "--cpu")) { cpu = atoi(argv[i + 1]) != 0; } /* 1: the old CPU drawing, not the GPU path */
+		else if (!strcmp(argv[i], "--profile")) { profile = atoi(argv[i + 1]) != 0; } /* where the time goes (platform/host/sampler.c) */
 		else if (!strcmp(argv[i], "--stereo")) { /* the right eye too (frame_N_right.png), this largest shift */
 			Stereo_maxShift = atoi(argv[i + 1]);
 			Port_stereo = Stereo_maxShift > 0;
 		}
-		else if (!strcmp(argv[i], "--gc-stress")) as3_gc_stress = (uint32_t)atoi(argv[i + 1]); /* collect every N allocations */
-		else fprintf(stderr, "unknown option %s\n", argv[i]);
+		else if (!strcmp(argv[i], "--gc-stress")) { as3_gc_stress = (uint32_t)atoi(argv[i + 1]); } /* collect every N allocations */
+		else { fprintf(stderr, "unknown option %s\n", argv[i]); }
 	}
 	if (doc == NULL) {
 		fprintf(stderr, "--document <class> is needed\n");
@@ -173,10 +176,12 @@ int main(int argc, char **argv)
 	   bitmap for every image it draws: -DAS3_ALLOC_STATS then shows what the game itself allocates, as on
 	   the 3DS (Snailiad: 2.4 MB a frame with it, 73 KB without) */
 	as3_gc_stackHook = print_stack; /* AS3_BIG_ALLOC=<bytes>: where the large allocations come from */
-	if (getenv("FLASH_VIEW_TRACE"))
+	if (getenv("FLASH_VIEW_TRACE")) {
 		BitmapData_viewHook = view_made; /* diagnosis: where views get pixels (flash.h) */
-	if (getenv("FLASH_NO_REFERENCE"))
+	}
+	if (getenv("FLASH_NO_REFERENCE")) {
 		Flash_gpuReference = false;
+	}
 	/* the same random numbers as the 3DS program under a test script (main_3ds.c): PC and Azahar
 	   pictures of one script can be compared (tools/compare_pictures.py azahar) */
 	Math_random_seed(Script_random >= 0 ? (uint32_t)Script_random : 1u); /* a recorded play: its own seed (script.h) */
@@ -189,11 +194,13 @@ int main(int argc, char **argv)
 	char path[600];
 	snprintf(path, sizeof path, "%s/trace.csv", out);
 	FILE *trace = fopen(path, "w");
-	if (trace)
+	if (trace) {
 		fprintf(trace, "frame,ms,state,score\n");
+	}
 	ScriptState input = {0};
-	if (profile)
+	if (profile) {
 		host_profile_start();
+	}
 	As3_fixedClockMs = 0; /* getTimer(): one frame (1000 / fps ms) per frame, as on a console that keeps up */
 	double clockMs = 0;
 	uint64_t cmdSum = 0;
@@ -203,8 +210,9 @@ int main(int argc, char **argv)
 		clockMs += 1000.0 / Flash_frameRate();
 		Flash_commandFrame = frame;
 		Script_apply(frame, &input);
-		if (input.clockSet)
+		if (input.clockSet) {
 			As3_fixedClockMs = input.clockMs; /* a recorded play: the clock the person had (script.h) */
+		}
 		if (input.away) {
 			input.away = false;
 			As3_dateStart = Script_date - As3_fixedClockMs;
@@ -214,16 +222,19 @@ int main(int argc, char **argv)
 		Flash_input(input.buttons, input.touching, input.touchX, input.touchY);
 		Flash_frame();
 		cmdSum += (uint64_t)Gpu_list.count;
-		if (Gpu_list.count > cmdMax)
+		if (Gpu_list.count > cmdMax) {
 			cmdMax = Gpu_list.count;
-		if ((int)frame == treeAt)
+		}
+		if ((int)frame == treeAt) {
 			Flash_dumpTree();
+		}
 		{
 			/* FLASH_GPU_DUMP=<frame>: that frame's GPU commands on stderr (diagnosis: what was drawn, where) */
 			static int dumpAt = -2;
-			if (dumpAt == -2)
+			if (dumpAt == -2) {
 				dumpAt = getenv("FLASH_GPU_DUMP") ? atoi(getenv("FLASH_GPU_DUMP")) : -1;
-			if ((int)frame == dumpAt)
+			}
+			if ((int)frame == dumpAt) {
 				for (int i = 0; i < Gpu_list.count; i++) {
 					const GpuCmd *c = &Gpu_list.cmds[i];
 					fprintf(stderr, "GPU %d: op %d blend %d target %p view %p src %p %dx%d src (%.1f %.1f %.1f %.1f) m (%.2f %.2f %.2f %.2f %.1f %.1f) fill %08x (%.1f %.1f %.1f %.1f)\n",
@@ -231,6 +242,7 @@ int main(int argc, char **argv)
 						c->src ? c->src->height : 0, c->sx, c->sy, c->sw, c->sh, c->a, c->b, c->c, c->d, c->tx, c->ty,
 						(unsigned)c->color, c->fx, c->fy, c->fw, c->fh);
 				}
+			}
 		}
 		as3_gc_safe_point();
 		BitmapData_packIdle(); /* flash.h: idle pixel art kept with a palette */
@@ -238,8 +250,9 @@ int main(int argc, char **argv)
 			/* FLASH_GC_LOG=1: a line per collection (live memory over the run, as the 3DS runtime.log has) */
 			static int gcLog = -1;
 			static uint32_t lastRuns;
-			if (gcLog < 0)
+			if (gcLog < 0) {
 				gcLog = getenv("FLASH_GC_LOG") != NULL;
+			}
 			if (gcLog && as3_gc_runs != lastRuns) {
 				lastRuns = as3_gc_runs;
 				char mem[400];
@@ -248,8 +261,9 @@ int main(int argc, char **argv)
 					(unsigned long)as3_gc_lastLiveKB, as3_gc_cause[0] ? "; at once: " : "", as3_gc_cause, mem);
 			}
 		}
-		if (trace)
+		if (trace) {
 			trace_row(trace, frame);
+		}
 		bool shot = (pngEvery && frame % pngEvery == 0) || frame + 1 == frames;
 		if (shot) {
 			snprintf(path, sizeof path, "%s/frame_%05u_top.png", out, frame);
@@ -267,14 +281,16 @@ int main(int argc, char **argv)
 			}
 		}
 	}
-	if (trace)
+	if (trace) {
 		fclose(trace);
+	}
 	if (getenv("FLASH_GC_BENCH")) {
 		/* FLASH_GC_BENCH=N: N collections of the memory the game has at the end, timed, and where their time
 		   goes (the profile starts here; without --profile, so that the run before is not in it) */
 		int n = atoi(getenv("FLASH_GC_BENCH"));
-		if (!profile)
+		if (!profile) {
 			host_profile_start();
+		}
 		clock_t c0 = clock();
 		for (int i = 0; i < n; i++)
 			as3_gc_collect();
@@ -282,8 +298,9 @@ int main(int argc, char **argv)
 		printf("collection: %.1f ms each, %u blocks, %u KB live\n", ms, as3_gc_lastBlocks, as3_gc_lastLiveKB);
 		profile = true;
 	}
-	if (profile)
+	if (profile) {
 		host_profile_report(stdout);
+	}
 	if (getenv("FLASH_REFERRERS")) { /* diagnosis: FLASH_REFERRERS=FlxSprite -> what keeps them alive */
 		const As3Class *k = as3_class_named(getenv("FLASH_REFERRERS"));
 		if (k != NULL) {
@@ -315,8 +332,9 @@ int main(int argc, char **argv)
 		uint64_t total = 0, lazy = 0;
 		for (uint32_t i = 0; i < bitmapCount; i++) {
 			total += (uint64_t)bitmapSizes[i].w * bitmapSizes[i].h * 4;
-			if (bitmapSizes[i].lazy) /* never used: no pixels made (flash.h BITMAP_PIXELS) */
+			if (bitmapSizes[i].lazy) { /* never used: no pixels made (flash.h BITMAP_PIXELS) */
 				lazy += (uint64_t)bitmapSizes[i].w * bitmapSizes[i].h * 4;
+			}
 		}
 		fprintf(stderr, "never used, so no pixels made: %llu KB\n", (unsigned long long)(lazy / 1024));
 		fprintf(stderr, "pixels: %lu KB made; %u packed bitmaps, %lu KB as pixels, %lu KB packed; %u views (%lu KB not made)\n",
@@ -333,9 +351,10 @@ int main(int argc, char **argv)
 			for (j = i; j < bitmapCount && bitmapSizes[j].w == bitmapSizes[i].w && bitmapSizes[j].h == bitmapSizes[i].h; j++)
 				;
 			uint64_t sum = (uint64_t)(j - i) * bitmapSizes[i].w * bitmapSizes[i].h * 4;
-			if (j - i > 1 && sum >= 256 * 1024)
+			if (j - i > 1 && sum >= 256 * 1024) {
 				fprintf(stderr, "  %5u x %4d x %4d  %6lu KB  first serial %u\n", j - i, bitmapSizes[i].w, bitmapSizes[i].h,
 					(unsigned long)(sum / 1024), bitmapSizes[i].serial);
+			}
 		}
 	}
 	as3_alloc_report(NULL); /* -DAS3_ALLOC_STATS builds: the source lines that allocated most (stderr) */
@@ -346,10 +365,11 @@ int main(int argc, char **argv)
 	/* the GPU commands a frame (what the 3DS records and plays; 0 with --cpu 1) */
 	printf("gpu commands a frame: avg %.0f, max %d\n", frames ? (double)cmdSum / frames : 0.0, cmdMax);
 	if (Script_checks > 0) { /* tools/plays.py reads this */
-		if (Script_differs > 0)
+		if (Script_differs > 0) {
 			printf("replay: DIFFERENT from frame %u on (%u of %u checks)\n", Script_differsAt, Script_differs, Script_checks);
-		else
+		} else {
 			printf("replay: the same (%u checks)\n", Script_checks);
+		}
 	}
 	{
 		/* platform/host/media.c: how many sounds were started (none: are its sounds packed?) */

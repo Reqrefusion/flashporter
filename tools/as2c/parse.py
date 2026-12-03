@@ -4,6 +4,7 @@ Only the syntax: no types, no meaning. The tree is made of Node objects:
     Node(kind, line, **fields)
 Every kind and its fields are listed next to the function that creates it.
 """
+import os
 import re
 
 
@@ -164,12 +165,57 @@ BINARY = [  # lowest first
 MODIFIERS = {"public", "private", "protected", "internal", "static", "override", "final", "native", "dynamic", "virtual"}
 
 
+def uses_name(x, name):
+    """does the code x have the name `name` in it (not as a member of something)?"""
+    if isinstance(x, Node):
+        return (x.kind == "Name" and x.name == name) or any(uses_name(v, name) for v in x.__dict__.values())
+    return isinstance(x, (list, tuple)) and any(uses_name(v, name) for v in x)
+
+
 class Parser:
     def __init__(self, src, filename="?"):
         self.filename = filename
         self.toks, self.comments = tokenize(src)
+        self.included = []  # files whose text an `include "file"` put here: no sources of their own (model.py)
+        self.toks = self.with_includes(self.toks, filename, ())
         self.p = 0
         self.no_in = False
+
+    def with_includes(self, toks, filename, outer):
+        """`include "file"`: the Flash compiler reads the file's text in its place. The path counts from the file
+        the directive is in. toks of `filename` -> the tokens with every included file's in them"""
+        if not any(t.v == "include" and t.t in ("id", "kw") for t in toks):
+            return toks
+        out, k = [], 0
+        while k < len(toks):
+            t = toks[k]
+            before = toks[k - 1] if k else None
+            if t.v == "include" and t.t in ("id", "kw") and toks[k + 1].t == "str" \
+                    and (t.nl or before is None or before.v in (";", "{", "}", "]")):
+                path = os.path.normpath(os.path.join(os.path.dirname(filename), self.string_value(toks[k + 1].v)))
+                if path in outer or len(outer) > 64:
+                    raise ParseError("%s:%d: include of itself: %s" % (filename, t.line, path))
+                try:
+                    with open(path, encoding="utf-8-sig", errors="replace") as f:
+                        src = f.read()
+                except OSError as e:
+                    raise ParseError("%s:%d: include: %s" % (filename, t.line, e))
+                self.included.append(path)
+                inner, comments = tokenize(src)
+                inner = self.with_includes(inner, path, outer + (path,))
+                if inner and inner[-1].t == "eof":
+                    inner = inner[:-1]
+                if inner:
+                    inner[0].nl = True
+                out += inner
+                k += 2
+                if toks[k].v == ";" and toks[k].t == "punct":
+                    k += 1
+                toks[k].nl = True
+                continue
+            out.append(t)
+            k += 1
+        return out
 
     # -- token helpers
     @property
@@ -239,7 +285,7 @@ class Parser:
     # -- file level
     def parse_file(self):
         """File(package, imports[], classes[Class], functions[Function])"""
-        f = Node("File", 1, package="", imports=[], classes=[], functions=[], vars=[], filename=self.filename)
+        f = Node("File", 1, package="", imports=[], classes=[], functions=[], vars=[], script=[], filename=self.filename)
         while self.tok.t != "eof":
             if self.accept("package"):
                 name = []
@@ -254,6 +300,7 @@ class Parser:
             else:
                 self.block_items(f, top=True)
         f.comments = self.comments
+        f.included = self.included
         return f
 
     def block_items(self, f, top=False):
@@ -274,6 +321,11 @@ class Parser:
                 continue
             if self.accept(";"):
                 continue
+            if self.at("{"):  # { class Helper {} } behind the package (Starling 1.x: AGALMiniAssembler)
+                self.p += 1
+                self.block_items(f, top)
+                self.expect("}")
+                continue
             meta = self.metadata()
             mods = self.modifiers()
             if self.tok.v == "namespace":
@@ -290,6 +342,8 @@ class Parser:
                 # `(global.Void = §§newclass(Void, Object)).__constructs__ = [];`): the class's static code
                 stmt = self.statement()
                 self.static_statement(f.classes[0], Node("Block", stmt.line, body=[stmt], end_line=stmt.line))
+            elif top:  # the same in a file without a class (names.py: the class of its variable or function)
+                f.script.append(self.statement())
             else:
                 self.fail("unexpected %r at file level" % self.tok.v)
 
@@ -303,8 +357,8 @@ class Parser:
             args = {}
             if self.accept("("):
                 while not self.at(")"):
-                    if self.tok.t == "str":
-                        args.setdefault("", self.string_value(self.tok.v))
+                    if self.tok.t in ("str", "num"):
+                        args.setdefault("", self.string_value(self.tok.v) if self.tok.t == "str" else self.tok.v)
                         self.p += 1
                     else:
                         k = self.name_any()
@@ -382,7 +436,7 @@ class Parser:
             if self.accept("extends"):
                 c.extends = self.type_name()
                 while self.accept(","):
-                    self.type_name()
+                    c.implements.append(self.type_name())  # interface A extends B, C
             elif self.accept("implements"):
                 c.implements.append(self.type_name())
                 while self.accept(","):
@@ -583,6 +637,10 @@ class Parser:
             s = self.statement()
             s.label = label
             return s
+        if t.t == "id" and self.peek().v == ":" and self.peek().t == "punct":  # label: { ... break label; ... }
+            label = self.ident()
+            self.p += 1
+            return Node("Labelled", line, label=label, body=self.statement())
         e = self.expression()
         self.end_statement()
         return Node("Expr", line, expr=e)
@@ -832,7 +890,11 @@ class Parser:
                 args = self.args() if self.at("(") else []
                 return Node("New", line, type=c, args=args)
             if t.v == "function":
-                return Node("FunctionExpr", line, function=self.function(set(), [], expression=True))
+                fn = self.function(set(), [], expression=True)
+                if fn.name and fn.body is not None and fn.name not in [p.name for p in fn.params] and uses_name(fn.body, fn.name):
+                    # var f = function g(n) { ... g(n - 1) ... }: g is known inside it only, as a variable of it
+                    fn.body.body.insert(0, Node("VarDecl", line, decls=[(fn.name, "Function", Node("SelfFunction", line))], const=True))
+                return Node("FunctionExpr", line, function=fn)
         if t.t == "punct":
             if t.v == "(":
                 self.p += 1

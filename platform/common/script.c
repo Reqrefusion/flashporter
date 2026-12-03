@@ -25,8 +25,9 @@ static bool add_event(const Event *e)
 	if (eventCount == eventCap) {
 		int cap = eventCap ? eventCap * 2 : 1024;
 		Event *grown = realloc(events, (size_t)cap * sizeof *grown);
-		if (grown == NULL)
+		if (grown == NULL) {
 			return false;
+		}
 		events = grown, eventCap = cap;
 	}
 	events[eventCount] = *e;
@@ -38,8 +39,9 @@ static bool add_event(const Event *e)
 static int by_frame(const void *a, const void *b)
 {
 	const Event *x = a, *y = b;
-	if (x->frame != y->frame)
+	if (x->frame != y->frame) {
 		return x->frame < y->frame ? -1 : 1;
+	}
 	return x->order < y->order ? -1 : x->order > y->order;
 }
 
@@ -49,14 +51,16 @@ static bool add_steps(uint32_t *frame, int32_t *clock, const char *at)
 	for (;;) {
 		char *end;
 		long step = strtol(at, &end, 10);
-		if (end == at)
+		if (end == at) {
 			return true;
+		}
 		Event e = {0};
 		e.frame = (*frame)++;
 		e.kind = 4;
 		e.x = *clock += (int32_t)step;
-		if (!add_event(&e))
+		if (!add_event(&e)) {
 			return false;
+		}
 		at = end;
 	}
 }
@@ -82,8 +86,9 @@ static uint32_t button_bit(const char *name)
 		{"RIGHT", PORT_BTN_RIGHT}, {"SELECT", PORT_BTN_SELECT}, {"START", PORT_BTN_START},
 	};
 	for (size_t i = 0; i < sizeof table / sizeof table[0]; i++)
-		if (strcmp(table[i].name, name) == 0)
+		if (strcmp(table[i].name, name) == 0) {
 			return table[i].bit;
+		}
 	fprintf(stderr, "script: unknown button %s\n", name);
 	return 0;
 }
@@ -91,8 +96,9 @@ static uint32_t button_bit(const char *name)
 int Script_load(const char *path)
 {
 	FILE *f = fopen(path, "r");
-	if (!f)
+	if (!f) {
 		return -1;
+	}
 	char line[1000]; /* (a steps line of 60 frames is at most 440) */
 	int32_t clock = 0; /* of the frame before: steps go on from it */
 	for (int i = 0; i < eventCount; i++)
@@ -105,8 +111,9 @@ int Script_load(const char *path)
 		char kind[16] = "", a[24] = "", b[24] = "";
 		double v;
 		unsigned u;
-		if (line[0] == '#')
+		if (line[0] == '#') {
 			continue;
+		}
 		if (sscanf(line, "seed %lf", &v) == 1) {
 			Script_seed = v;
 			continue;
@@ -155,17 +162,20 @@ int Script_load(const char *path)
 			e.frame = u;
 			e.kind = 3;
 			e.text = malloc(n + 1);
-			if (e.text == NULL)
+			if (e.text == NULL) {
 				continue;
+			}
 			memcpy(e.text, line + at, n);
 			e.text[n] = 0;
-			if (!add_event(&e))
+			if (!add_event(&e)) {
 				free(e.text);
+			}
 			continue;
 		}
 		int got = sscanf(line, "%u %15s %23s %23s", &u, kind, a, b);
-		if (got < 3)
+		if (got < 3) {
 			continue;
+		}
 		e.frame = u;
 		if (strcmp(kind, "btn") == 0) {
 			e.kind = 0;
@@ -189,13 +199,15 @@ int Script_load(const char *path)
 		} else if (strcmp(kind, "away") == 0) {
 			e.kind = 6;
 			e.date = strtoll(a, NULL, 10);
-		} else
+		} else {
 			continue;
+		}
 		add_event(&e);
 	}
 	fclose(f);
-	if (!sorted && eventCount > 1)
+	if (!sorted && eventCount > 1) {
 		qsort(events, (size_t)eventCount, sizeof *events, by_frame);
+	}
 	return eventCount;
 }
 
@@ -203,9 +215,9 @@ void Script_apply(uint32_t frame, ScriptState *state)
 {
 	while (eventNext < eventCount && events[eventNext].frame <= frame) {
 		Event *e = &events[eventNext++];
-		if (e->kind == 0)
+		if (e->kind == 0) {
 			state->buttons = e->down ? (state->buttons | e->button) : (state->buttons & ~e->button);
-		else if (e->kind == 1) {
+		} else if (e->kind == 1) {
 			state->touching = e->down;
 			if (e->down) {
 				state->touchX = e->x;
@@ -218,15 +230,18 @@ void Script_apply(uint32_t frame, ScriptState *state)
 			state->clockSet = true;
 			state->clockMs = e->x;
 		} else if (e->kind == 5) {
-			if (Script_stateFn == NULL)
+			if (Script_stateFn == NULL) {
 				continue;
+			}
 			Script_checks++;
-			if (Script_stateFn() != e->button && Script_differs++ == 0)
+			if (Script_stateFn() != e->button && Script_differs++ == 0) {
 				Script_differsAt = e->frame;
+			}
 		} else if (e->kind == 6) {
 			state->away = true;
 			Script_date = e->date;
-		} else if (Script_doHook != NULL)
+		} else if (Script_doHook != NULL) {
 			Script_doHook(e->text);
+		}
 	}
 }

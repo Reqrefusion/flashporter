@@ -36,8 +36,9 @@ const char *as3_alloc_site_name(uint32_t site)
 {
 	static char buf[160];
 	site &= 4095u;
-	if (allocSites[site].file == NULL)
+	if (allocSites[site].file == NULL) {
 		return "?";
+	}
 	snprintf(buf, sizeof buf, "%s:%d", allocSites[site].file, allocSites[site].line);
 	return buf;
 }
@@ -61,10 +62,12 @@ void as3_alloc_report(void *out)
 	for (int k = 0; k < 40; k++) {
 		int best = -1;
 		for (int i = 0; i < 4096; i++)
-			if (allocSites[i].file && allocSites[i].bytes > 0 && (best < 0 || allocSites[i].bytes > allocSites[best].bytes))
+			if (allocSites[i].file && allocSites[i].bytes > 0 && (best < 0 || allocSites[i].bytes > allocSites[best].bytes)) {
 				best = i;
-		if (best < 0)
+			}
+		if (best < 0) {
 			break;
+		}
 		fprintf(f, "  %9zu KB %8zu  %s:%d\n", allocSites[best].bytes / 1024, allocSites[best].count, allocSites[best].file, allocSites[best].line);
 		allocSites[best].bytes = 0; /* printed */
 	}
@@ -74,10 +77,12 @@ void as3_alloc_report(void *out)
 	for (int k = 0; k < 20; k++) {
 		int best = -1;
 		for (int i = 0; i < 4096; i++)
-			if (allocSites[i].file && !shown[i] && (best < 0 || allocSites[i].liveCount > allocSites[best].liveCount))
+			if (allocSites[i].file && !shown[i] && (best < 0 || allocSites[i].liveCount > allocSites[best].liveCount)) {
 				best = i;
-		if (best < 0 || allocSites[best].liveCount == 0)
+			}
+		if (best < 0 || allocSites[best].liveCount == 0) {
 			break;
+		}
 		fprintf(f, "  %9zu blocks %8zu KB  %s:%d\n", allocSites[best].liveCount, allocSites[best].live / 1024,
 			allocSites[best].file, allocSites[best].line);
 		shown[best] = true;
@@ -86,10 +91,12 @@ void as3_alloc_report(void *out)
 	for (int k = 0; k < 30; k++) {
 		int best = -1;
 		for (int i = 0; i < 4096; i++)
-			if (allocSites[i].file && allocSites[i].live > 0 && (best < 0 || allocSites[i].live > allocSites[best].live))
+			if (allocSites[i].file && allocSites[i].live > 0 && (best < 0 || allocSites[i].live > allocSites[best].live)) {
 				best = i;
-		if (best < 0)
+			}
+		if (best < 0) {
 			break;
+		}
 		fprintf(f, "  %9zu KB  %s:%d\n", allocSites[best].live / 1024, allocSites[best].file, allocSites[best].line);
 		allocSites[best].live = 0;
 	}

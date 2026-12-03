@@ -48,12 +48,15 @@ typedef double Number;
 
 static inline bool as3_streq(const char *a, const char *b)
 {
-	if (a == b)
+	if (a == b) {
 		return true;
-	if (a == NULL || b == NULL)
+	}
+	if (a == NULL || b == NULL) {
 		return false;
-	if (a[0] != b[0]) /* most names differ at once: no call (a search of animation names, 2026-11-26) */
+	}
+	if (a[0] != b[0]) { /* most names differ at once: no call (a search of animation names, 2026-11-26) */
 		return false;
+	}
 	return strcmp(a, b) == 0;
 }
 
@@ -68,8 +71,9 @@ uint32_t Math_random_where(void); /* flash.c: the generator's state, to compare 
    2026-12-03). The same value, the same -0 and NaN. (floor) is the library's. */
 static inline double as3_floor(double x)
 {
-	if (!(x > -2147483648.0 && x < 2147483647.0))
+	if (!(x > -2147483648.0 && x < 2147483647.0)) {
 		return (floor)(x);
+	}
 	double t = (double)(int32_t)x; /* toward zero */
 	return t == x ? x : t > x ? t - 1.0 : t;
 }
@@ -86,8 +90,9 @@ static inline Number Math_round(Number a)
 /* AS3 Math.pow: as C's pow, except that pow(1, NaN) and pow(+-1, +-Infinity) are NaN (C: 1) */
 static inline Number Math_pow(Number a, Number b)
 {
-	if (isnan(b) || (fabs(a) == 1 && isinf(b)))
+	if (isnan(b) || (fabs(a) == 1 && isinf(b))) {
 		return NAN;
+	}
 	return pow(a, b);
 }
 static inline Number Math_sqrt(Number a) { return sqrt(a); }
@@ -134,11 +139,13 @@ typedef struct As3Object {
 
 static inline bool as3_is(const void *object, const As3Class *klass)
 {
-	if (object == NULL)
+	if (object == NULL) {
 		return false;
+	}
 	for (const As3Class *k = ((const As3Object *)object)->klass; k != NULL; k = k->super)
-		if (k == klass)
+		if (k == klass) {
 			return true;
+		}
 	return false;
 }
 
@@ -236,11 +243,13 @@ void *as3_gc_probe_assign_ptr(void *slot, const void *p);
 static inline void *as3_wb_ptr(const void *p)
 {
 #ifdef AS3_GC_PROBE
-	if (p != NULL)
+	if (p != NULL) {
 		as3_gc_probe_store(NULL, p);
+	}
 #endif
-	if (as3_gc_marking && p != NULL)
+	if (as3_gc_marking && p != NULL) {
 		as3_gc_shade(p);
+	}
 	return (void *)p;
 }
 /* the write barrier for a pointer of type T: x->f = AS3_WB(T, value). It does not note the place (the
@@ -275,8 +284,9 @@ void as3_gc_minor_at_safe_point(void);    /* tests: a minor collection as at the
    young block made last is tested here (a constructor filling its object), the others in as3_gc_note_place */
 static inline void as3_gc_note_store(const void *slot)
 {
-	if (as3_gc_remembering && (uintptr_t)slot - as3_gc_newStart >= as3_gc_newSize)
+	if (as3_gc_remembering && (uintptr_t)slot - as3_gc_newStart >= as3_gc_newSize) {
 		as3_gc_note_place(slot);
+	}
 }
 /* field = p with the barrier and the place noted. The field and the new value are each evaluated once, like
    the ordinary assignment (memcpy: the field may be any pointer type) */
@@ -284,8 +294,9 @@ static inline void *as3_store_ptr(void *slot, const void *p)
 {
 	if (p != NULL) {
 		as3_gc_note_store(slot);
-		if (as3_gc_marking)
+		if (as3_gc_marking) {
 			as3_gc_shade(p);
+		}
 	}
 	memcpy(slot, &p, sizeof p);
 	return (void *)p;
@@ -351,14 +362,16 @@ static inline void As3Array_set_length(As3Array *a, uint32_t length)
 		while (capacity < length)
 			capacity *= 2;
 		void **items = as3_realloc(a->items, capacity * sizeof(void *)); /* not realloc: the collector must see the items */
-		if (items == NULL)
+		if (items == NULL) {
 			abort();
+		}
 		memset(items + a->capacity, 0, (capacity - a->capacity) * sizeof(void *));
 		a->items = items;
 		a->capacity = capacity;
 	}
-	if (length < a->length)
+	if (length < a->length) {
 		memset(a->items + length, 0, (a->length - length) * sizeof(void *));
+	}
 	a->length = length;
 }
 
@@ -371,16 +384,18 @@ static inline void *As3Array_get(const As3Array *a, uint32_t index)
 /* Writing past the end extends length to index+1, as in AS3. */
 static inline void As3Array_set(As3Array *a, uint32_t index, void *value)
 {
-	if (index >= a->length)
+	if (index >= a->length) {
 		As3Array_set_length(a, index + 1);
+	}
 	as3_store_ptr(&a->items[index], value); /* the barrier (as3gc.c) */
 }
 
 static inline int32_t As3Array_indexOf(const As3Array *a, const void *value)
 {
 	for (uint32_t i = 0; i < a->length; i++)
-		if (a->items[i] == value)
+		if (a->items[i] == value) {
 			return (int32_t)i;
+		}
 	return -1;
 }
 
@@ -448,8 +463,9 @@ static inline void as3_surrogate_join(char **q, const char *start, const char **
 	const unsigned char *s = (const unsigned char *)*part;
 	unsigned char *e = (unsigned char *)*q;
 	if (*k < 3 || s[0] != 0xED || (s[1] & 0xF0) != 0xB0 || e - (const unsigned char *)start < 3 ||
-		e[-3] != 0xED || (e[-2] & 0xF0) != 0xA0)
+		e[-3] != 0xED || (e[-2] & 0xF0) != 0xA0) {
 		return;
+	}
 	uint32_t hi = 0xD000u | ((e[-2] & 0x3Fu) << 6) | (e[-1] & 0x3Fu);
 	uint32_t lo = 0xD000u | ((s[1] & 0x3Fu) << 6) | (s[2] & 0x3Fu);
 	uint32_t c = 0x10000u + ((hi - 0xD800u) << 10) + (lo - 0xDC00u);
@@ -470,8 +486,9 @@ static inline char *as3_cat_n(int n, const char *const *parts)
 	for (int i = 0; i < n; i++) {
 		const char *part = parts[i] ? parts[i] : "null"; /* AS3: "a" + null is "anull" */
 		size_t k = strlen(part);
-		if ((unsigned char)part[0] == 0xED)
+		if ((unsigned char)part[0] == 0xED) {
 			as3_surrogate_join(&q, p, &part, &k);
+		}
 		memcpy(q, part, k);
 		q += k;
 	}
@@ -507,8 +524,9 @@ static inline char *as3_cat_own(As3StrOwn *o, int n, const char *const *parts)
 		for (int i = 1; i < n; i++) {
 			const char *part = parts[i] ? parts[i] : "null";
 			size_t k = strlen(part);
-			if ((unsigned char)part[0] == 0xED)
+			if ((unsigned char)part[0] == 0xED) {
 				as3_surrogate_join(&q, o->p, &part, &k);
+			}
 			memcpy(q, part, k);
 			q += k;
 		}
@@ -529,8 +547,9 @@ static inline char *as3_cat_own(As3StrOwn *o, int n, const char *const *parts)
 	for (int i = 1; i < n; i++) {
 		const char *part = parts[i] ? parts[i] : "null";
 		size_t k = strlen(part);
-		if ((unsigned char)part[0] == 0xED)
+		if ((unsigned char)part[0] == 0xED) {
 			as3_surrogate_join(&q, p, &part, &k);
+		}
 		memcpy(q, part, k);
 		q += k;
 	}
@@ -555,27 +574,32 @@ static inline char *As3Array_join(const As3Array *a, const char *sep)
    16) gave 7, and SharedObject's ByteArray (hex) came back wrong (T_SharedObjectBytes, 2026-11-23). */
 static inline Number parseIntRadix(const char *s, int32_t radix)
 {
-	if (s == NULL || (radix != 0 && (radix < 2 || radix > 36)))
+	if (s == NULL || (radix != 0 && (radix < 2 || radix > 36))) {
 		return NAN;
+	}
 	while (*s == ' ' || *s == '\t' || *s == '\n' || *s == '\r')
 		s++;
 	bool neg = *s == '-';
-	if (*s == '-' || *s == '+')
+	if (*s == '-' || *s == '+') {
 		s++;
-	if ((radix == 0 || radix == 16) && s[0] == '0' && (s[1] == 'x' || s[1] == 'X'))
+	}
+	if ((radix == 0 || radix == 16) && s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) {
 		radix = 16, s += 2; /* AS3: "0x1F" is 31 */
-	else if (radix == 0)
+	} else if (radix == 0) {
 		radix = 10;
+	}
 	Number v = 0;
 	int digits = 0;
 	for (;; s++, digits++) {
 		int d = (*s >= '0' && *s <= '9') ? *s - '0' : (*s >= 'a' && *s <= 'z') ? *s - 'a' + 10 : (*s >= 'A' && *s <= 'Z') ? *s - 'A' + 10 : 99;
-		if (d >= radix)
+		if (d >= radix) {
 			break;
+		}
 		v = v * radix + d;
 	}
-	if (digits == 0)
+	if (digits == 0) {
 		return NAN;
+	}
 	return neg ? -v : v;
 }
 
@@ -605,8 +629,9 @@ static inline As3Array *As3String_match(const char *s, const char *re)
 				memcpy(cap, g, (size_t)(p - g));
 				As3Array_push(&groups, cap);
 				r += many ? 5 : 4;
-			} else
+			} else {
 				ok = *p++ == *r++;
+			}
 		}
 		if (ok) {
 			char *whole = as3_alloc((size_t)(p - start) + 1);

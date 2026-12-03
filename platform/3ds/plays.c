@@ -15,8 +15,9 @@ static char root[160], folder[200]; /* the data folder; this play's folder, "" =
 static bool copy_file(const char *from, const char *to)
 {
 	FILE *a = fopen(from, "rb");
-	if (a == NULL)
+	if (a == NULL) {
 		return false;
+	}
 	FILE *b = fopen(to, "wb");
 	bool ok = b != NULL;
 	if (b != NULL) {
@@ -49,20 +50,24 @@ static int names_in(const char *dir, const char *suffix, char ***out)
 	struct dirent *e;
 	while (d != NULL && (e = readdir(d)) != NULL) {
 		size_t n = strlen(e->d_name);
-		if (n < s || strcmp(e->d_name + n - s, suffix) != 0 || strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0)
+		if (n < s || strcmp(e->d_name + n - s, suffix) != 0 || strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) {
 			continue;
+		}
 		if (count == cap) {
 			char **grown = realloc(names, (size_t)(cap = cap ? cap * 2 : 16) * sizeof *names);
-			if (grown == NULL)
+			if (grown == NULL) {
 				break;
+			}
 			names = grown;
 		}
-		if ((names[count] = strdup(e->d_name)) == NULL)
+		if ((names[count] = strdup(e->d_name)) == NULL) {
 			break;
+		}
 		count++;
 	}
-	if (d != NULL)
+	if (d != NULL) {
 		closedir(d);
+	}
 	*out = names;
 	return count;
 }
@@ -114,8 +119,9 @@ static int copy_saves(void)
 	for (int i = 0; i < n; i++) {
 		snprintf(from, sizeof from, "%s/%s", root, names[i]);
 		names[i][strlen(names[i]) - 4] = 0; /* without ".old" */
-		if (is_there(root, names[i], false))
+		if (is_there(root, names[i], false)) {
 			continue;
+		}
 		snprintf(to, sizeof to, "%s/%s", folder, names[i]);
 		if (!copy_file(from, to)) {
 			remove(to);
@@ -132,8 +138,9 @@ static bool log_of_play(void)
 	char path[600], text[400];
 	snprintf(path, sizeof path, "%s/runtime.log", root);
 	FILE *f = fopen(path, "rb");
-	if (f == NULL)
+	if (f == NULL) {
 		return false;
+	}
 	size_t n = fread(text, 1, sizeof text - 1, f);
 	fclose(f);
 	text[n] = 0;
@@ -150,8 +157,9 @@ FILE *Plays_begin(const char *dataRoot, uint32_t seed, int64_t dateMs, float sli
 	char **names;
 	int n = names_in(plays, "", &names);
 	for (int i = 0; i < n; i++)
-		if (count < 256 && atoi(names[i]) > 0)
+		if (count < 256 && atoi(names[i]) > 0) {
 			numbers[count++] = atoi(names[i]);
+		}
 	names_free(names, n);
 	qsort(numbers, (size_t)count, sizeof *numbers, newest_first);
 	if (count > 0) {
@@ -165,20 +173,24 @@ FILE *Plays_begin(const char *dataRoot, uint32_t seed, int64_t dateMs, float sli
 			for (size_t i = 0; i < sizeof logs / sizeof logs[0]; i++) {
 				snprintf(path, sizeof path, "%s/%s", root, logs[i]);
 				snprintf(to, sizeof to, "%s/%s", folder, logs[i]);
-				if (is_there(root, logs[i], true) && !is_there(folder, logs[i], false))
+				if (is_there(root, logs[i], true) && !is_there(folder, logs[i], false)) {
 					rename(path, to);
+				}
 			}
-			if (crashed && !is_there(folder, "problem.txt", false))
+			if (crashed && !is_there(folder, "problem.txt", false)) {
 				Plays_problem(0, "crash", "see crash.txt");
+			}
 		}
 	}
 	int problems = 0;
 	for (int i = 0; i < count; i++) {
 		snprintf(path, sizeof path, "%s/%04d", plays, numbers[i]);
-		if (i < PLAYS_KEPT - 1) /* (the new one is the last of them) */
+		if (i < PLAYS_KEPT - 1) { /* (the new one is the last of them) */
 			continue;
-		if (is_there(path, "problem.txt", false) && problems++ < PROBLEMS_KEPT)
+		}
+		if (is_there(path, "problem.txt", false) && problems++ < PROBLEMS_KEPT) {
 			continue;
+		}
 		remove_play(path);
 	}
 	snprintf(folder, sizeof folder, "%s/%04d", plays, count > 0 ? numbers[0] + 1 : 1);
@@ -189,24 +201,28 @@ FILE *Plays_begin(const char *dataRoot, uint32_t seed, int64_t dateMs, float sli
 	int failed = copy_saves();
 	snprintf(path, sizeof path, "%s/play.txt", folder);
 	FILE *f = AsyncLog_open(path, 32 * 1024);
-	if (f != NULL)
+	if (f != NULL) {
 		PlayLog_begin(f, seed, dateMs, slider);
-	if (f != NULL && failed)
+	}
+	if (f != NULL && failed) {
 		fprintf(f, "# WARNING: %d save files could not be copied: this play does not replay as it was\n", failed);
+	}
 	return f;
 }
 
 void Plays_problem(uint32_t frame, const char *kind, const char *text)
 {
 	static int count;
-	if (folder[0] == 0 || count >= 200)
+	if (folder[0] == 0 || count >= 200) {
 		return;
+	}
 	count++;
 	char path[240];
 	snprintf(path, sizeof path, "%s/problem.txt", folder);
 	FILE *f = fopen(path, "a");
-	if (f == NULL)
+	if (f == NULL) {
 		return;
+	}
 	fprintf(f, "frame %lu: %s: %s\n", (unsigned long)frame, kind, text);
 	fclose(f);
 }

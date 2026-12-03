@@ -46,8 +46,9 @@ bool Gpu3ds_profiling;
 /* from now on charge `slot`; returns the slot charged until now (to go back to) */
 static int prof_to(int slot)
 {
-	if (!profOn)
+	if (!profOn) {
 		return profSlot;
+	}
 	u64 n = svcGetSystemTick();
 	prof[profEye][profSlot] += n - profT;
 	profT = n;
@@ -67,9 +68,10 @@ void Gpu3ds_profReport(char *out, size_t size)
 		len += snprintf(out + len, size - len, "%s%s eye %.2f ms (%.0f quads):", e ? "\n   " : "", e ? "right" : "left",
 			sum / CPU_TICKS_PER_MSEC / f, profQuads[e] / f);
 		for (int s = 0; s < PROF_N && len < size; s++)
-			if (prof[e][s] > 0)
+			if (prof[e][s] > 0) {
 				len += snprintf(out + len, size - len, " %s %.2f/%.0f", profName[s], prof[e][s] / CPU_TICKS_PER_MSEC / f,
 					profCmds[e][s] / f);
+			}
 	}
 	memset(prof, 0, sizeof prof);
 	memset(profCmds, 0, sizeof profCmds);
@@ -147,8 +149,9 @@ static bool same_pixels(Tex *t, const BitmapData *bd)
 {
 	uint32_t a, b;
 	pixel_hash(bd, &a, &b);
-	if (a == t->hashA && b == t->hashB)
+	if (a == t->hashA && b == t->hashB) {
 		return true;
+	}
 	t->hashA = a, t->hashB = b;
 	return false;
 }
@@ -180,8 +183,9 @@ static int axis_pieces(int len, bool split, int16_t *starts, int *sizes)
 		starts[n] = (int16_t)at, sizes[n] = PAGE;
 		at += PAGE, n++;
 	}
-	if (len - at > PAGE)
+	if (len - at > PAGE) {
 		return 0; /* too large */
+	}
 	int rest = len - at, bestM = 1, bestSum = pow2(rest, 8);
 	for (int m = 2; split && m <= 4; m++) {
 		int r = rest, sum = 0;
@@ -189,8 +193,9 @@ static int axis_pieces(int len, bool split, int16_t *starts, int *sizes)
 			int p = k == m - 1 ? pow2(r, 8) : floor_pow2(r);
 			sum += p, r -= p;
 		}
-		if (sum < bestSum)
+		if (sum < bestSum) {
 			bestSum = sum, bestM = m;
+		}
 	}
 	for (int k = 0, r = rest; k < bestM && r > 0; k++) {
 		int p = k == bestM - 1 ? pow2(r, 8) : floor_pow2(r);
@@ -250,8 +255,9 @@ static bool shared_place(Shared *s, int cw, int ch, int *cx, int *cy)
 			int r = 0;
 			while (r < ch && (s->used[y + r] & bits << x) == 0)
 				r++;
-			if (r < ch)
+			if (r < ch) {
 				continue;
+			}
 			for (r = 0; r < ch; r++)
 				s->used[y + r] |= bits << x;
 			*cx = x, *cy = y;
@@ -263,8 +269,9 @@ static bool shared_place(Shared *s, int cw, int ch, int *cx, int *cy)
 static void shared_leave(Tex *t)
 {
 	Shared *s = t->shared;
-	if (s == NULL)
+	if (s == NULL) {
 		return;
+	}
 	const Page *pg = &t->page[0];
 	uint32_t bits = ((1u << (pg->pw >> 3)) - 1) << (pg->xo >> 3);
 	for (int r = 0; r < pg->ph >> 3; r++)
@@ -280,14 +287,16 @@ static void tex_count(const Tex *t, int sign)
 	uint32_t bytes = 0;
 	for (int i = 0; i < tex_own(t); i++)
 		bytes += t->page[i].tex.size;
-	if (t->shared != NULL)
+	if (t->shared != NULL) {
 		bytes = (uint32_t)(t->page[0].pw * t->page[0].ph * 4);
+	}
 	texCount += (uint32_t)sign, texBytes += (uint32_t)sign * bytes;
 	int k = 0;
 	while (k < TEX_SIZES && texSizes[k].count != 0 && !(texSizes[k].w == t->w && texSizes[k].h == t->h))
 		k++;
-	if (k == TEX_SIZES)
+	if (k == TEX_SIZES) {
 		return;
+	}
 	texSizes[k].w = t->w, texSizes[k].h = t->h;
 	texSizes[k].count += (uint32_t)sign, texSizes[k].bytes += (uint32_t)sign * bytes;
 	if (texSizes[k].count == 0) { /* keep the table packed: the last one in its place */
@@ -305,27 +314,32 @@ void Gpu3ds_textureReport(char *out, size_t size)
 	for (int shown = 0; shown < 8 && n > 0 && (size_t)n < size; shown++) { /* the 8 that take most */
 		int best = -1;
 		for (int k = 0; k < TEX_SIZES && texSizes[k].count != 0; k++)
-			if (texSizes[k].w >= 0 && texSizes[k].bytes > 0 && (best < 0 || texSizes[k].bytes > texSizes[best].bytes))
+			if (texSizes[k].w >= 0 && texSizes[k].bytes > 0 && (best < 0 || texSizes[k].bytes > texSizes[best].bytes)) {
 				best = k; /* not shown yet (shown ones have w < 0 until the end) */
-		if (best < 0)
+			}
+		if (best < 0) {
 			break;
+		}
 		n += snprintf(out + n, size - (size_t)n, " %ux %dx%d %luK", (unsigned)texSizes[best].count, texSizes[best].w,
 			texSizes[best].h, (unsigned long)(texSizes[best].bytes / 1024));
 		texSizes[best].w = -1 - texSizes[best].w; /* shown: marked until the end of the report */
 	}
 	for (int k = 0; k < TEX_SIZES; k++)
-		if (texSizes[k].w < 0)
+		if (texSizes[k].w < 0) {
 			texSizes[k].w = -1 - texSizes[k].w;
+		}
 }
 
 static void unlink_tex(Tex *t)
 {
-	if (t->prev)
+	if (t->prev) {
 		t->prev->next = t->next;
-	else
+	} else {
 		texList = t->next;
-	if (t->next)
+	}
+	if (t->next) {
 		t->next->prev = t->prev;
+	}
 	t->prev = t->next = NULL;
 }
 
@@ -382,10 +396,12 @@ static bool give_texture(uint32_t idle)
 {
 	Tex *oldest = NULL;
 	for (Tex *t = texList; t != NULL; t = t->next)
-		if (renderFrame - t->usedFrame >= idle && (oldest == NULL || renderFrame - t->usedFrame > renderFrame - oldest->usedFrame))
+		if (renderFrame - t->usedFrame >= idle && (oldest == NULL || renderFrame - t->usedFrame > renderFrame - oldest->usedFrame)) {
 			oldest = t;
-	if (oldest == NULL)
+		}
+	if (oldest == NULL) {
 		return false;
+	}
 	oldest->owner->gpu = NULL;
 	free_tex(oldest);
 	Gpu3ds_gaveTextures++;
@@ -394,8 +410,9 @@ static bool give_texture(uint32_t idle)
 
 static bool linear_give(void)
 {
-	if (give_texture(ROOM_IDLE))
+	if (give_texture(ROOM_IDLE)) {
 		return true;
+	}
 	if (Media3ds_giveOne()) {
 		Gpu3ds_gaveSounds++;
 		return true;
@@ -412,8 +429,9 @@ uint32_t Gpu3ds_compactions;
 static void linear_compact(void)
 {
 	static uint32_t last;
-	if (!linearScattered || (last != 0 && renderFrame - last < COMPACT_EVERY))
+	if (!linearScattered || (last != 0 && renderFrame - last < COMPACT_EVERY)) {
 		return;
+	}
 	linearScattered = false;
 	last = renderFrame;
 	Gpu3ds_compactions++;
@@ -436,11 +454,13 @@ static void linear_compact(void)
 static void linear_failed(size_t bytes, const char *what)
 {
 	Gpu_wantCollect = true; /* dead bitmaps may hold textures */
-	if (linearSpaceFree() >= bytes)
+	if (linearSpaceFree() >= bytes) {
 		linearScattered = true;
+	}
 	static int said;
-	if (said >= 8)
+	if (said >= 8) {
 		return;
+	}
 	said++;
 	char line[400];
 	int n = snprintf(line, sizeof line, "LINEAR MEMORY FULL: no %lu KB for a %s (free %lu KB in holes); ", (unsigned long)(bytes / 1024), what,
@@ -475,8 +495,9 @@ static inline uint32_t tex_px(uint32_t p, bool transparent)
 {
 	uint32_t a = transparent ? p >> 24 : 255;
 	uint32_t rr = (p >> 16) & 255, g = (p >> 8) & 255, b = p & 255;
-	if (a == 0)
+	if (a == 0) {
 		return 0;
+	}
 	if (a != 255) {
 		/* (v*a + 127) / 255 without a divide (ARM11 has none); exact for all 8-bit v, a */
 		uint32_t t;
@@ -539,12 +560,15 @@ static inline uint32_t texel_of(int form, uint32_t p, bool transparent)
 
 static int form_of(int mode)
 {
-	if (mode == GPUBLEND_OVERLAY || mode == GPUBLEND_HARDLIGHT)
+	if (mode == GPUBLEND_OVERLAY || mode == GPUBLEND_HARDLIGHT) {
 		return TEXEL_OVERLAY;
-	if (mode == GPUBLEND_DARKEN)
+	}
+	if (mode == GPUBLEND_DARKEN) {
 		return TEXEL_WHITE_UNDER;
-	if (mode == GPUBLEND_INVERT)
+	}
+	if (mode == GPUBLEND_INVERT) {
 		return TEXEL_ALPHA_WHITE;
+	}
 	return TEXEL_PLAIN;
 }
 
@@ -555,16 +579,19 @@ static int form_of(int mode)
 #define NARROW 8
 static bool rows_uniform(const BitmapData *bd)
 {
-	if (bd->width < 64 || bd->width > PAGE || bd->height > PAGE || bd->pixels == NULL)
+	if (bd->width < 64 || bd->width > PAGE || bd->height > PAGE || bd->pixels == NULL) {
 		return false;
-	if (BitmapData_rowsUniform(bd)) /* known from how it was painted (flash.h) */
+	}
+	if (BitmapData_rowsUniform(bd)) { /* known from how it was painted (flash.h) */
 		return true;
+	}
 	for (int y = 0; y < bd->height; y++) {
 		const uint32_t *row = &bd->pixels[y * bd->width];
 		uint32_t p = row[0];
 		for (int x = 1; x < bd->width; x++)
-			if (row[x] != p)
+			if (row[x] != p) {
 				return false;
+			}
 	}
 	return true;
 }
@@ -573,14 +600,16 @@ static bool rows_uniform(const BitmapData *bd)
    full-width texture: 0.8 MB more of the 3DS's linear memory in Snailiad, 80 KB left (2026-11-23) */
 static bool rows_uniform_packed(const BitmapData *bd)
 {
-	if (bd->width < 64 || bd->width > PAGE || bd->height > PAGE || bd->packed == NULL)
+	if (bd->width < 64 || bd->width > PAGE || bd->height > PAGE || bd->packed == NULL) {
 		return false;
+	}
 	const uint8_t *ix = (const uint8_t *)(bd->packed + 1 + bd->packed[0]);
 	for (int y = 0; y < bd->height; y++) {
 		const uint8_t *row = ix + (size_t)y * (size_t)bd->width;
 		for (int x = 1; x < bd->width; x++)
-			if (row[x] != row[0])
+			if (row[x] != row[0]) {
 				return false;
+			}
 	}
 	return true;
 }
@@ -590,8 +619,9 @@ static Tex *texture_upload(BitmapData *bd, int form);
 static Tex *texture_as(BitmapData *bd, int form)
 {
 	Tex *t = texture_upload(bd, form);
-	if (t != NULL)
+	if (t != NULL) {
 		t->usedFrame = renderFrame;
+	}
 	return t;
 }
 
@@ -599,8 +629,9 @@ static Tex *texture_as(BitmapData *bd, int form)
    Only between frames: none of them is in the GPU's queue. */
 static void sweep_idle(void)
 {
-	if ((renderFrame & 63) != 0)
+	if ((renderFrame & 63) != 0) {
 		return;
+	}
 	for (Tex *t = texList, *next; t != NULL; t = next) {
 		next = t->next;
 		if (renderFrame - t->usedFrame > TEX_IDLE) {
@@ -629,22 +660,26 @@ static bool shared_join(Tex *t)
 	int cx, cy;
 	Shared *s = NULL;
 	for (int i = 0; i < SHARED_MAX && s == NULL; i++)
-		if (shared[i].count > 0 && shared_place(&shared[i], pg->pw >> 3, pg->ph >> 3, &cx, &cy))
+		if (shared[i].count > 0 && shared_place(&shared[i], pg->pw >> 3, pg->ph >> 3, &cx, &cy)) {
 			s = &shared[i];
+		}
 	for (int i = 0; i < SHARED_MAX && s == NULL; i++) {
 		Shared *n = &shared[i];
-		if (n->count > 0 || n->goneFrame == renderFrame + 1)
+		if (n->count > 0 || n->goneFrame == renderFrame + 1) {
 			continue;
-		if (!C3D_TexInit(&n->tex, SHARED_SIDE, SHARED_SIDE, GPU_RGBA8))
+		}
+		if (!C3D_TexInit(&n->tex, SHARED_SIDE, SHARED_SIDE, GPU_RGBA8)) {
 			return false; /* memory is short: a texture of its own, which makes room (tex_init) */
+		}
 		C3D_TexSetFilter(&n->tex, GPU_NEAREST, GPU_NEAREST);
 		C3D_TexSetWrap(&n->tex, GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
 		memset(n->used, 0, sizeof n->used);
 		shared_place(n, pg->pw >> 3, pg->ph >> 3, &cx, &cy);
 		s = n;
 	}
-	if (s == NULL)
+	if (s == NULL) {
 		return false;
+	}
 	s->count++;
 	t->shared = s;
 	pg->xo = cx * 8, pg->yo = cy * 8, pg->tw = pg->th = SHARED_SIDE;
@@ -660,8 +695,9 @@ static Tex *texture_upload_now(BitmapData *bd, int form)
 	   its 32-bit pixels are never made for the texture (they were: Snailiad's sprite sheets got their
 	   pixels back on the heap only to be uploaded, 2026-11-23) */
 	bool fromPacked = bd->pixels == NULL && bd->packed != NULL;
-	if (!fromPacked && (t == NULL || bd->gpuGen != bd->gen || t->form != form))
+	if (!fromPacked && (t == NULL || bd->gpuGen != bd->gen || t->form != form)) {
 		BITMAP_PIXELS(bd); /* flash.h: made when first used */
+	}
 	bool narrow = (t == NULL || bd->gpuGen != bd->gen) ? (fromPacked ? rows_uniform_packed(bd) : rows_uniform(bd)) : t->narrow;
 	if (t != NULL && (t->w != bd->width || t->h != bd->height || t->narrow != narrow || (t->split && bd->gpuWhole))) {
 		retire_tex(t); /* this frame's commands may still read it */
@@ -671,8 +707,9 @@ static Tex *texture_upload_now(BitmapData *bd, int form)
 		int16_t cx[MAX_AXIS + 1], ry[MAX_AXIS + 1];
 		int cw[MAX_AXIS], rh[MAX_AXIS];
 		int cols = axis_pieces(bd->width, false, cx, cw), rows = axis_pieces(bd->height, false, ry, rh);
-		if (cols < 1 || rows < 1 || cols * rows > MAX_PAGES)
+		if (cols < 1 || rows < 1 || cols * rows > MAX_PAGES) {
 			return NULL;
+		}
 		bool split = false;
 		if (!narrow && !bd->gpuWhole && (int64_t)sum_of(cw, cols) * sum_of(rh, rows) * 4 >= SPLIT_MIN_BYTES) {
 			int16_t sx[MAX_AXIS + 1], sy[MAX_AXIS + 1];
@@ -700,8 +737,9 @@ static Tex *texture_upload_now(BitmapData *bd, int form)
 			}
 		}
 		t = calloc(1, sizeof *t);
-		if (!t)
+		if (!t) {
 			return NULL;
+		}
 		t->folded = foldH > 0;
 		t->w = bd->width, t->h = bd->height;
 		memcpy(t->colX, cx, sizeof cx), memcpy(t->rowY, ry, sizeof ry);
@@ -716,8 +754,9 @@ static Tex *texture_upload_now(BitmapData *bd, int form)
 				pg->pw = narrow ? NARROW : cw[c];
 				pg->ph = rh[r];
 				pg->tw = pg->pw, pg->th = foldH > 0 ? foldH : pg->ph, pg->yo = foldH > 0 ? c * pg->ph : 0;
-				if (foldH > 0 && c > 0)
+				if (foldH > 0 && c > 0) {
 					continue;
+				}
 				if (!tex_init(&pg->tex, pg->tw, pg->th)) {
 					for (int i = 0; i < r * cols + c; i++)
 						C3D_TexDelete(&t->page[i].tex);
@@ -732,8 +771,9 @@ static Tex *texture_upload_now(BitmapData *bd, int form)
 		tex_count(t, +1);
 		t->owner = bd;
 		t->next = texList;
-		if (texList)
+		if (texList) {
 			texList->prev = t;
+		}
 		texList = t;
 		bd->gpu = t;
 		bd->gpuGen = bd->gen - 1;
@@ -834,21 +874,24 @@ static Tex *texture_upload_now(BitmapData *bd, int form)
 						p0 = s[4] | force, p1 = s[5] | force, p2 = s[6] | force, p3 = s[7] | force;
 						tile[16] = plain_px(p0), tile[17] = plain_px(p1), tile[20] = plain_px(p2), tile[21] = plain_px(p3);
 					}
-					if (x >= x1)
+					if (x >= x1) {
 						continue;
+					}
 				}
 				uint32_t lastP = src[x], lastV = texel_of(form, lastP, bd->transparent);
 				for (; x < x1; x++) {
 					uint32_t p = src[x];
-					if (p != lastP) /* runs of equal pixels convert once */
+					if (p != lastP) { /* runs of equal pixels convert once */
 						lastP = p, lastV = texel_of(form, p, bd->transparent);
+					}
 					uint32_t lx = (uint32_t)(x - x0);
 					dst[((tileRow + (lx >> 3)) << 6) + mortonY + mortonX[lx & 7]] = lastV;
 				}
 			}
 		}
-		if (!t->hashed) /* the first upload: from the next change on, the pixels are compared first */
+		if (!t->hashed) { /* the first upload: from the next change on, the pixels are compared first */
 			t->hashed = true, pixel_hash(bd, &t->hashA, &t->hashB);
+		}
 		bd->gpuGen = bd->gen;
 		Gpu3ds_uploadedBytes += (uint32_t)(bd->width * bd->height * 4);
 	}
@@ -866,6 +909,7 @@ typedef struct Target {
 	C3D_Tex tex;
 	C3D_RenderTarget *target;
 	int tw, th;
+	int rows; /* the rows of th that have memory (tex_rows) */
 	bool smooth;
 	bool fresh; /* just created: must be cleared before the first use */
 	uintptr_t owner; /* surfaces: AS3_HIDE(the bitmap it stands for), 0 = free slot. Hidden: a weak
@@ -886,9 +930,101 @@ static Target surfaces[MAX_SURFACES];
    two 3 MB banks are separate, so the free total says little: Split Screen had 1373 KB free and no
    1 MB block). The block is taken and given back at once. */
 static uint32_t vramWanted; /* bytes of a surface that found no video memory: surfaces_prepare makes room */
+
+/* THE EMPTY ROWS OF A RENDER TARGET HAVE NO MEMORY. A texture's sides are powers of two, so a 400x300 canvas took 512x512,
+   1 MB, and half of the video memory held nothing (Split Screen 4.0 MB for 2.4 of pictures, 2026-12-03). The rows of
+   tiles lie one after the other, the first is the top of the picture: the memory ends after the rows the picture has,
+   and one more, which a smoothed draw reads at its edge (0 since the target was cleared). The frame buffer is `rows`
+   high, so nothing is drawn past them. PORT_CFLAGS=-DPORT_WHOLE_TARGETS: all rows, to compare on a console */
+static int rows_of(int h)
+{
+#ifdef PORT_WHOLE_TARGETS
+	return pow2(h, 64);
+#else
+	int rows = (h + 1 + 7) & ~7, th = pow2(h, 64);
+	return rows < th ? rows : th;
+#endif
+}
+static uint32_t target_bytes(int w, int h)
+{
+	return (uint32_t)pow2(w, 64) * (uint32_t)rows_of(h) * 4;
+}
+
+/* a tw x th texture with memory for its first `rows` rows: in video memory, or in the linear heap (a parked surface) */
+/* Video memory is two banks of 3 MB, and a block cannot span both. vramAlloc takes the emptier bank, so the screens and
+   the pictures of the screens ended up half here, half there: FlxTeroids with 3D and a lower screen of its own had 3.6 MB
+   free and no room for its 640x480 canvas (1.9 MB): the canvas went to the CPU, 60 -> 40 fps (Azahar, 2026-12-03).
+   A smaller block goes where a large canvas still fits afterwards; when no bank can keep that, into the bank that has
+   no such room anyway. */
+#define VRAM_LARGE (1024 * 480 * 4)
+static bool vram_fits(size_t bytes, vramAllocPos bank)
+{
+	void *p = vramAllocAt(bytes, bank);
+	if (p != NULL) {
+		vramFree(p);
+	}
+	return p != NULL;
+}
+static vramAllocPos vram_bank(size_t bytes)
+{
+	static const vramAllocPos banks[2] = {VRAM_ALLOC_A, VRAM_ALLOC_B};
+	int any = -1;
+	for (int i = 0; i < 2; i++) {
+		bool before = vram_fits(VRAM_LARGE, banks[i]);
+		void *p = vramAllocAt(bytes, banks[i]);
+		if (p == NULL) {
+			continue;
+		}
+		bool after = vram_fits(VRAM_LARGE, banks[i]);
+		vramFree(p);
+		if (before == after) {
+			return banks[i];
+		}
+		if (any < 0) {
+			any = i;
+		}
+	}
+	return any >= 0 ? banks[any] : VRAM_ALLOC_ANY;
+}
+static void *vram_alloc(size_t bytes)
+{
+	return bytes >= VRAM_LARGE ? vramAlloc(bytes) : vramAllocAt(bytes, vram_bank(bytes));
+}
+/* for a block that citro3d allocates itself (a screen): the other bank is taken meanwhile. vramFree the result (or NULL) */
+void *Gpu3ds_vramSteer(size_t bytes)
+{
+	vramAllocPos bank = vram_bank(bytes), other = bank == VRAM_ALLOC_A ? VRAM_ALLOC_B : VRAM_ALLOC_A;
+	void *hold = NULL;
+	if (bank != VRAM_ALLOC_ANY) {
+		for (size_t n = 3 * 1024 * 1024; n >= 64 * 1024 && hold == NULL; n -= 64 * 1024)
+			hold = vramAllocAt(n, other);
+	}
+	return hold;
+}
+
+static bool tex_rows(C3D_Tex *tex, int tw, int th, int rows, bool vram)
+{
+	if (!(vram ? C3D_TexInitVRAM(tex, (u16)tw, 8, GPU_RGBA8) : C3D_TexInit(tex, (u16)tw, 8, GPU_RGBA8))) {
+		return false;
+	}
+	size_t bytes = (size_t)tw * (size_t)rows * 4;
+	if (vram) {
+		vramFree(tex->data);
+	} else {
+		linearFree(tex->data);
+	}
+	tex->data = vram ? vram_alloc(bytes) : Gpu3ds_linearAlloc(bytes);
+	if (tex->data == NULL) {
+		return false;
+	}
+	tex->height = (u16)th;
+	tex->size = bytes;
+	return true;
+}
+
 static void vram_wanted(int w, int h)
 {
-	uint32_t bytes = (uint32_t)pow2(w, 64) * (uint32_t)pow2(h, 64) * 4;
+	uint32_t bytes = target_bytes(w, h);
 	vramWanted = bytes > vramWanted ? bytes : vramWanted;
 }
 static bool surface_room(int w, int h)
@@ -900,9 +1036,10 @@ static bool surface_room(int w, int h)
 		Gpu_wantCollect = true; /* dead bitmaps may hold slots */
 		return false;
 	}
-	if (w <= 0 || h <= 0 || w > 1024 || h > 1024)
+	if (w <= 0 || h <= 0 || w > 1024 || h > 1024) {
 		return true; /* surface_of says why */
-	void *probe = vramAlloc((size_t)pow2(w, 64) * (size_t)pow2(h, 64) * 4);
+	}
+	void *probe = vramAlloc(target_bytes(w, h));
 	if (probe == NULL) {
 		Gpu_wantCollect = true; /* dead bitmaps may hold video memory */
 		vram_wanted(w, h);
@@ -918,35 +1055,37 @@ static struct { bool on; const C3D_Tex *tex; float tint[4]; u32 firstAt, vtx, id
 
 static void blend(int mode)
 {
-	if (mode == currentBlend)
+	if (mode == currentBlend) {
 		return;
+	}
 	run.on = false;
 	C2D_Flush();
 	/* alpha is source-over for every mode */
-	if (mode == GPUBLEND_MULTIPLY)
+	if (mode == GPUBLEND_MULTIPLY) {
 		C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_DST_COLOR, GPU_ONE_MINUS_SRC_ALPHA, GPU_ONE, GPU_ONE_MINUS_SRC_ALPHA);
-	else if (mode == GPUBLEND_SCREEN)
+	} else if (mode == GPUBLEND_SCREEN) {
 		C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE_MINUS_DST_COLOR, GPU_ONE, GPU_ONE, GPU_ONE_MINUS_SRC_ALPHA);
-	else if (mode == GPUBLEND_ADD)
+	} else if (mode == GPUBLEND_ADD) {
 		C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ONE, GPU_ONE, GPU_ONE_MINUS_SRC_ALPHA);
-	else if (mode == GPUBLEND_OVERLAY || mode == GPUBLEND_HARDLIGHT) /* 2 * source * destination (see flash/gpu.h) */
+	} else if (mode == GPUBLEND_OVERLAY || mode == GPUBLEND_HARDLIGHT) { /* 2 * source * destination (see flash/gpu.h) */
 		C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_DST_COLOR, GPU_SRC_COLOR, GPU_ONE, GPU_ONE_MINUS_SRC_ALPHA);
-	else if (mode == GPUBLEND_LIGHTEN) /* max(s * a, d): a transparent texel is 0 */
+	} else if (mode == GPUBLEND_LIGHTEN) { /* max(s * a, d): a transparent texel is 0 */
 		C3D_AlphaBlend(GPU_BLEND_MAX, GPU_BLEND_ADD, GPU_ONE, GPU_ONE, GPU_ONE, GPU_ONE_MINUS_SRC_ALPHA);
-	else if (mode == GPUBLEND_DARKEN) /* min(texel, d), texel s * a + (1 - a) (TEXEL_WHITE_UNDER) */
+	} else if (mode == GPUBLEND_DARKEN) { /* min(texel, d), texel s * a + (1 - a) (TEXEL_WHITE_UNDER) */
 		C3D_AlphaBlend(GPU_BLEND_MIN, GPU_BLEND_ADD, GPU_ONE, GPU_ONE, GPU_ONE, GPU_ONE_MINUS_SRC_ALPHA);
-	else if (mode == GPUBLEND_SUBTRACT || mode == GPUBLEND_DIFFERENCE) /* d - s * a (DIFFERENCE: see flash/gpu.h) */
+	} else if (mode == GPUBLEND_SUBTRACT || mode == GPUBLEND_DIFFERENCE) { /* d - s * a (DIFFERENCE: see flash/gpu.h) */
 		C3D_AlphaBlend(GPU_BLEND_REVERSE_SUBTRACT, GPU_BLEND_ADD, GPU_ONE, GPU_ONE, GPU_ONE, GPU_ONE_MINUS_SRC_ALPHA);
-	else if (mode == GPUBLEND_INVERT) /* a * (1 - d) + (1 - a) * d, texel (a, a, a, a) */
+	} else if (mode == GPUBLEND_INVERT) { /* a * (1 - d) + (1 - a) * d, texel (a, a, a, a) */
 		C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE_MINUS_DST_COLOR, GPU_ONE_MINUS_SRC_ALPHA, GPU_ZERO, GPU_ONE);
-	else if (mode == GPUBLEND_ALPHA) /* the picture's alpha (and premultiplied colour) times the source's */
+	} else if (mode == GPUBLEND_ALPHA) { /* the picture's alpha (and premultiplied colour) times the source's */
 		C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ZERO, GPU_SRC_ALPHA, GPU_ZERO, GPU_SRC_ALPHA);
-	else if (mode == GPUBLEND_ERASE) /* ... times (1 - the source's) */
+	} else if (mode == GPUBLEND_ERASE) { /* ... times (1 - the source's) */
 		C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ZERO, GPU_ONE_MINUS_SRC_ALPHA, GPU_ZERO, GPU_ONE_MINUS_SRC_ALPHA);
-	else if (mode == 100 || mode == GPUBLEND_REPLACE) /* replace (fillRect into a surface, copyPixels without mergeAlpha) */
+	} else if (mode == 100 || mode == GPUBLEND_REPLACE) { /* replace (fillRect into a surface, copyPixels without mergeAlpha) */
 		C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ZERO, GPU_ONE, GPU_ZERO);
-	else
+	} else {
 		C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ONE_MINUS_SRC_ALPHA, GPU_ONE, GPU_ONE_MINUS_SRC_ALPHA);
+	}
 	currentBlend = mode;
 }
 
@@ -955,8 +1094,9 @@ static void target_free(Target *t)
 	if (t->target != NULL) {
 		C3D_RenderTargetDelete(t->target);
 		C3D_TexDelete(&t->tex);
-	} else if (t->parked)
+	} else if (t->parked) {
 		C3D_TexDelete(&t->tex);
+	}
 	memset(t, 0, sizeof *t);
 }
 
@@ -969,7 +1109,7 @@ static uint32_t retiredTFrame[RETIRED_TARGETS];
 
 static void retire_target(Target *t)
 {
-	if (t->target != NULL || t->parked)
+	if (t->target != NULL || t->parked) {
 		for (int i = 0; i < RETIRED_TARGETS; i++)
 			if (retiredT[i].target == NULL && !retiredT[i].parked) {
 				retiredT[i] = *t;
@@ -977,26 +1117,29 @@ static void retire_target(Target *t)
 				memset(t, 0, sizeof *t);
 				return;
 			}
+	}
 	target_free(t); /* no place left (or nothing to keep): at once, as before */
 }
 
 static void free_retired_targets(void)
 {
 	for (int i = 0; i < RETIRED_TARGETS; i++)
-		if ((retiredT[i].target != NULL || retiredT[i].parked) && renderFrame - retiredTFrame[i] >= 2)
+		if ((retiredT[i].target != NULL || retiredT[i].parked) && renderFrame - retiredTFrame[i] >= 2) {
 			target_free(&retiredT[i]);
+		}
 }
 
 /* the texture and render target of a new size into n (t's other fields kept); false: nothing made */
-static bool target_new(Target *n, int tw, int th)
+static bool target_new(Target *n, int tw, int th, int rows)
 {
 	/* video memory (VRAM, 6 MB in two banks of 3 MB; one texture cannot span both) only: citro3d's
 	   C3D_RenderTargetCreateFromTex returns NULL for a texture outside VRAM (it checks the address
 	   first: libcitro3d.a, 2026-11-25). The linear-heap fallback that was here could never make a
 	   render target: it took a block of the linear heap for nothing and said "went to linear memory"
 	   (Split Screen's 320x312 surface, Kingdom's 320x192, audit PF-06). */
-	if (!C3D_TexInitVRAM(&n->tex, (u16)tw, (u16)th, GPU_RGBA8))
+	if (!tex_rows(&n->tex, tw, th, rows, true)) {
 		return false;
+	}
 	C3D_TexSetFilter(&n->tex, GPU_NEAREST, GPU_NEAREST);
 	C3D_TexSetWrap(&n->tex, GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
 	n->target = C3D_RenderTargetCreateFromTex(&n->tex, GPU_TEXFACE_2D, 0, -1);
@@ -1004,7 +1147,8 @@ static bool target_new(Target *n, int tw, int th)
 		C3D_TexDelete(&n->tex);
 		return false;
 	}
-	n->tw = tw, n->th = th;
+	n->target->frameBuf.height = (u16)rows;
+	n->tw = tw, n->th = th, n->rows = rows;
 	n->smooth = false;
 	n->fresh = true;
 	return true;
@@ -1012,17 +1156,19 @@ static bool target_new(Target *n, int tw, int th)
 
 static bool target_make(Target *t, int w, int h)
 {
-	int tw = pow2(w, 64), th = pow2(h, 64);
-	if (t->target != NULL && t->tw == tw && t->th == th)
+	int tw = pow2(w, 64), th = pow2(h, 64), rows = rows_of(h);
+	if (t->target != NULL && t->tw == tw && t->th == th && t->rows >= rows) {
 		return true;
+	}
 	/* the size is checked before anything is freed, and the old target is freed only once the new one
 	   exists: a size that cannot be made left the scene without any target, both screens black
 	   (code scan KS-08). Only when video memory is short is the old one freed first, to make room. */
-	if (tw > 1024 || th > 1024)
+	if (tw > 1024 || th > 1024) {
 		return false;
+	}
 	Target n = *t;
 	n.target = NULL;
-	if (!target_new(&n, tw, th)) {
+	if (!target_new(&n, tw, th, rows)) {
 		if (t->target == NULL) {
 			Gpu_wantCollect = true; /* dead bitmaps may hold video memory */
 			return false;
@@ -1031,12 +1177,13 @@ static bool target_make(Target *t, int w, int h)
 		target_free(t);
 		t->owner = owner;
 		n = *t;
-		if (!target_new(&n, tw, th)) {
+		if (!target_new(&n, tw, th, rows)) {
 			Gpu_wantCollect = true;
 			return false;
 		}
-	} else
+	} else {
 		target_free(t);
+	}
 	*t = n;
 	return true;
 }
@@ -1113,17 +1260,20 @@ static void begin(C3D_RenderTarget *target)
 	C2D_Flush();
 	Gpu3ds_targetSwitches++;
 #ifdef PORT_SPLIT_TARGETS
-	if (inRender && ++splits >= SPLIT_BUDGET)
+	if (inRender && ++splits >= SPLIT_BUDGET) {
 		restart_queue();
-	else
+	} else {
 		C3D_FrameSplit(0);
+	}
 #else
-	if (inRender && frame_nearly_full())
+	if (inRender && frame_nearly_full()) {
 		restart_queue();
+	}
 	/* the GPU's texture cache is emptied when a texture is bound: a surface read, drawn into and read again without
 	   another texture in between would show its old pixels (citro2d binds only when the texture changes) */
-	else if (boundTex != NULL)
+	else if (boundTex != NULL) {
 		C3D_TexBind(0, (C3D_Tex *)boundTex);
+	}
 #endif
 	C2D_SceneBegin(target);
 	prof_to(was);
@@ -1143,33 +1293,38 @@ static void begin(C3D_RenderTarget *target)
    More than the whole buffer in one go: strips_target asks again as it draws. */
 static void room(u32 n)
 {
-	if (!inRender || drawingInto == NULL || !buffers_known())
+	if (!inRender || drawingInto == NULL || !buffers_known()) {
 		return;
+	}
 	const C2dBuffers *b = &__C2Di_Context;
-	if (b->vtxPos + n * 4 <= b->vtxSize && b->idxPos + n * 6 <= b->idxSize && gpuCmdBufOffset < gpuCmdBufSize / 8 * 7)
+	if (b->vtxPos + n * 4 <= b->vtxSize && b->idxPos + n * 6 <= b->idxSize && gpuCmdBufOffset < gpuCmdBufSize / 8 * 7) {
 		return;
-	if (b->vtxPos == 0)
+	}
+	if (b->vtxPos == 0) {
 		return; /* empty already */
+	}
 	C2D_Flush();
 	restart_queue();
 	C2D_SceneBegin(drawingInto);
-	if (clipNow.on) /* (C2D_SceneBegin sets the viewport, which takes the scissor away) */
+	if (clipNow.on) { /* (C2D_SceneBegin sets the viewport, which takes the scissor away) */
 		C3D_SetScissor(GPU_SCISSOR_NORMAL, clipNow.left, clipNow.top, clipNow.right, clipNow.bottom);
+	}
 }
 
 /* clip to a rectangle of a texture target (picture coordinates, y down). The GPU's
-   scissor box counts rows from the bottom of the texture. */
+   scissor box counts rows from the bottom of the frame buffer. */
 static void scissor(const Target *t, float x, float y, float w, float h)
 {
 	int x0 = (int)x, y0 = (int)y, x1 = (int)(x + w), y1 = (int)(y + h);
 	x0 = x0 < 0 ? 0 : x0, y0 = y0 < 0 ? 0 : y0;
-	x1 = x1 > t->tw ? t->tw : x1, y1 = y1 > t->th ? t->th : y1;
+	x1 = x1 > t->tw ? t->tw : x1, y1 = y1 > t->rows ? t->rows : y1;
 	C2D_Flush();
 	clipNow.on = true;
-	if (x1 <= x0 || y1 <= y0)
+	if (x1 <= x0 || y1 <= y0) {
 		clipNow.left = clipNow.top = 0, clipNow.right = clipNow.bottom = 1;
-	else
-		clipNow.left = (u32)x0, clipNow.top = (u32)(t->th - y1), clipNow.right = (u32)x1, clipNow.bottom = (u32)(t->th - y0);
+	} else {
+		clipNow.left = (u32)x0, clipNow.top = (u32)(t->rows - y1), clipNow.right = (u32)x1, clipNow.bottom = (u32)(t->rows - y0);
+	}
 	C3D_SetScissor(GPU_SCISSOR_NORMAL, clipNow.left, clipNow.top, clipNow.right, clipNow.bottom);
 }
 
@@ -1177,8 +1332,9 @@ static void scissor(const Target *t, float x, float y, float w, float h)
 static void surface_failed(const BitmapData *bd, const char *why)
 {
 	static bool said;
-	if (said)
+	if (said) {
 		return;
+	}
 	said = true;
 	char line[160];
 	snprintf(line, sizeof line, "GPU surface %dx%d not made: %s (VRAM free %lu KB)", (int)bd->width, (int)bd->height, why,
@@ -1186,15 +1342,17 @@ static void surface_failed(const BitmapData *bd, const char *why)
 	Port_note(line);
 	/* what holds the video memory: every render target (texture size, and the bitmap of a surface) */
 	char list[512];
-	int n = snprintf(list, sizeof list, "   VRAM render targets: scene %dx%d", scene[0].tw, scene[0].th);
-	if (scene[1].target != NULL)
-		n += snprintf(list + n, sizeof list - (size_t)n, ", right eye %dx%d", scene[1].tw, scene[1].th);
-	if (lower.target != NULL && n < (int)sizeof list)
-		n += snprintf(list + n, sizeof list - (size_t)n, ", lower %dx%d", lower.tw, lower.th);
+	int n = snprintf(list, sizeof list, "   VRAM render targets: scene %dx%d", scene[0].tw, scene[0].rows);
+	if (scene[1].target != NULL) {
+		n += snprintf(list + n, sizeof list - (size_t)n, ", right eye %dx%d", scene[1].tw, scene[1].rows);
+	}
+	if (lower.target != NULL && n < (int)sizeof list) {
+		n += snprintf(list + n, sizeof list - (size_t)n, ", lower %dx%d", lower.tw, lower.rows);
+	}
 	for (int i = 0; i < MAX_SURFACES && n < (int)sizeof list; i++)
 		if (surfaces[i].target != NULL) {
 			const BitmapData *o = AS3_UNHIDE(const BitmapData *, surfaces[i].owner);
-			n += snprintf(list + n, sizeof list - (size_t)n, ", surface %dx%d (%dx%d)", surfaces[i].tw, surfaces[i].th,
+			n += snprintf(list + n, sizeof list - (size_t)n, ", surface %dx%d (%dx%d)", surfaces[i].tw, surfaces[i].rows,
 				o != NULL ? (int)o->width : 0, o != NULL ? (int)o->height : 0);
 		}
 	Port_note(list);
@@ -1207,15 +1365,17 @@ static Target *surface_of(const BitmapData *bd, bool create)
 			surfaces[i].usedFrame = renderFrame;
 			return &surfaces[i];
 		}
-	if (!create)
+	if (!create) {
 		return NULL;
+	}
 	for (int i = 0; i < MAX_SURFACES; i++)
 		if (surfaces[i].owner == 0) {
 			surfaces[i].owner = AS3_HIDE(bd);
 			if (!target_make(&surfaces[i], bd->width, bd->height)) {
 				surfaces[i].owner = 0;
-				if (bd->width > 0 && bd->height > 0 && bd->width <= 1024 && bd->height <= 1024)
+				if (bd->width > 0 && bd->height > 0 && bd->width <= 1024 && bd->height <= 1024) {
 					vram_wanted(bd->width, bd->height);
+				}
 				surface_failed(bd, bd->width > 1024 || bd->height > 1024 ? "larger than 1024" :
 					bd->width <= 0 || bd->height <= 0 ? "empty bitmap" : "no video memory left");
 				return NULL;
@@ -1229,17 +1389,21 @@ static Target *surface_of(const BitmapData *bd, bool create)
 
 /* Gpu_readSurface: called while the game runs, between two frames of the GPU (C3D_SyncTextureCopy waits for the last
    one to end). ~1 ms for 160x180 */
+static bool play_early(void);
 static bool read_surface(BitmapData *bd)
 {
 	Target *s = NULL;
 	for (int i = 0; i < MAX_SURFACES && s == NULL; i++)
-		if (surfaces[i].owner == AS3_HIDE(bd))
+		if (surfaces[i].owner == AS3_HIDE(bd)) {
 			s = &surfaces[i];
-	if (bd->gpuSeed || s == NULL || s->fresh || (s->target == NULL && !s->parked) || s->tw < bd->width || s->th < bd->height || inRender)
+		}
+	if (bd->gpuSeed || s == NULL || s->fresh || (s->target == NULL && !s->parked) || s->tw < bd->width || s->rows < bd->height || inRender) {
 		return false;
+	}
 	uint32_t *t = linearAlloc(s->tex.size);
-	if (t == NULL)
+	if (t == NULL) {
 		return false;
+	}
 	GSPGPU_FlushDataCache(t, s->tex.size); /* no dirty line may be written over the copy */
 	C3D_SyncTextureCopy((u32 *)s->tex.data, 0, (u32 *)t, 0, s->tex.size, 8);
 	GSPGPU_InvalidateDataCache(t, s->tex.size);
@@ -1250,11 +1414,11 @@ static bool read_surface(BitmapData *bd)
 		uint32_t *out = px + (size_t)y * (size_t)bd->width;
 		for (int x = 0; x < bd->width; x++) {
 			uint32_t v = row[((x >> 3) << 6) + mortonX[x & 7]], a = v & 255; /* r g b a, premultiplied */
-			if (a == 255 || !bd->transparent)
+			if (a == 255 || !bd->transparent) {
 				out[x] = 0xFF000000u | v >> 8;
-			else if (a == 0)
+			} else if (a == 0) {
 				out[x] = 0;
-			else {
+			} else {
 				uint32_t r = ((v >> 24) * 255 + a / 2) / a, g = ((v >> 16 & 255) * 255 + a / 2) / a, b = ((v >> 8 & 255) * 255 + a / 2) / a;
 				out[x] = a << 24 | (r > 255 ? 255 : r) << 16 | (g > 255 ? 255 : g) << 8 | (b > 255 ? 255 : b);
 			}
@@ -1269,12 +1433,14 @@ static bool read_surface(BitmapData *bd)
 static void release_texture(BitmapData *bd)
 {
 	/* (a finalizer: possibly inside a frame) both are freed two frames later (KS-11) */
-	if (bd->gpu)
+	if (bd->gpu) {
 		retire_tex(bd->gpu);
+	}
 	bd->gpu = NULL;
 	Target *s = surface_of(bd, false);
-	if (s != NULL)
+	if (s != NULL) {
 		retire_target(s);
+	}
 }
 
 bool Gpu3ds_init(void)
@@ -1282,6 +1448,7 @@ bool Gpu3ds_init(void)
 	Gpu_releaseTexture = release_texture;
 	Gpu_surfaceRoom = surface_room;
 	Gpu_readSurface = read_surface;
+	Gpu_playNow = play_early;
 	/* `small` (mosaic effect) is made in Gpu3ds_prepare when a game first uses it: made here it
 	   took VRAM from every game */
 	/* the right eye's scene is made when 3D is first wanted (Gpu3ds_prepare): a game without 3D (a
@@ -1290,7 +1457,7 @@ bool Gpu3ds_init(void)
 	for (int i = 0; i < PORT_VRAM_TAKE_KB; i += 64)
 		(void)vramAlloc(64 * 1024);
 #endif
-	return target_make(&scene[0], 400, 240) && target_make(&lower, 320, 240);
+	return target_make(&scene[0], 400, 240); /* (`lower`: Gpu3ds_prepare, when it is wanted) */
 }
 
 /* ---- drawing one command ------------------------------------------------------------- */
@@ -1329,22 +1496,25 @@ static inline void strip_quad(float *restrict v, const float *restrict first, fl
 
 static void quad(C3D_Tex *tex, int pw, int ph, float ox, float oy, const GpuCmd *c, float dx, const Place *pl)
 {
-	if (c->sw <= 0 || c->sh <= 0)
+	if (c->sw <= 0 || c->sh <= 0) {
 		return;
+	}
 	room(1);
 	profQuads[profEye]++;
 	float u = c->sx - ox, v = c->sy - oy;
 	Tex3DS_SubTexture sub = {(u16)c->sw, (u16)c->sh, u / pw, 1.0f - v / ph, (u + c->sw) / pw, 1.0f - (v + c->sh) / ph};
-	if (quadNarrow) /* one colour per row: the middle column */
+	if (quadNarrow) { /* one colour per row: the middle column */
 		sub.left = sub.right = 0.5f / pw;
+	}
 	C2D_Image image = {tex, &sub};
 	float scaleX, scaleY, angle;
 	if (c->b == 0 && c->c == 0) { /* axis-aligned: no trig */
 		scaleX = c->a, scaleY = c->d, angle = 0;
 	} else {
 		scaleX = sqrtf(c->a * c->a + c->b * c->b);
-		if (scaleX == 0)
+		if (scaleX == 0) {
 			return;
+		}
 		angle = atan2f(c->b, c->a);
 		scaleY = (c->a * c->d - c->b * c->c) / scaleX;
 	}
@@ -1352,10 +1522,12 @@ static void quad(C3D_Tex *tex, int pw, int ph, float ox, float oy, const GpuCmd 
 	/* Citro2D mirrors a negative-size quad in place (it spans pos .. pos+|size|);
 	   the matrix mirrors around pos: move the anchor. */
 	if (angle == 0) {
-		if (scaleX < 0)
+		if (scaleX < 0) {
 			x += c->sw * scaleX;
-		if (scaleY < 0)
+		}
+		if (scaleY < 0) {
 			y += c->sh * scaleY;
+		}
 	}
 	C2D_DrawParams params = {{pl->ox + x * pl->scale, pl->oy + y * pl->scale, c->sw * scaleX * pl->scale, c->sh * scaleY * pl->scale},
 		{0, 0}, 0.5f, angle};
@@ -1369,10 +1541,12 @@ static void quad(C3D_Tex *tex, int pw, int ph, float ox, float oy, const GpuCmd 
 	run.on = false;
 	static int known; /* 1: citro2d writes a quad as strip_quad does, -1: it does not */
 	if (!drawn || known < 0 || angle != 0 || !(scaleX > 0 && scaleY > 0) || quadNarrow || c->smooth || pl->scale != 1 || pl->ox != 0 ||
-		pl->oy != 0 || pl->tint[0] != 1 || pl->tint[1] != 1 || pl->tint[2] != 1 || pl->tint[3] != 1 || !buffers_known())
+		pl->oy != 0 || pl->tint[0] != 1 || pl->tint[1] != 1 || pl->tint[2] != 1 || pl->tint[3] != 1 || !buffers_known()) {
 		return;
-	if (b->vtxPos != at + 4 || b->idxPos != ix + 6)
+	}
+	if (b->vtxPos != at + 4 || b->idxPos != ix + 6) {
 		return;
+	}
 	if (known == 0) {
 		float want[32];
 		strip_quad(want, b->vtx + at * 8, params.pos.x, params.pos.y, params.pos.x + params.pos.w, params.pos.y + params.pos.h, sub.left,
@@ -1400,30 +1574,35 @@ static int form_of(int mode);
 static bool quad_again(const GpuCmd *c, float dx)
 {
 	if (!run.on || c->blend != currentBlend || c->segN > 0 || c->smooth || c->src == NULL || c->b != 0 || c->c != 0 || !(c->a > 0) ||
-		!(c->d > 0) || !(c->sw > 0) || !(c->sh > 0))
+		!(c->d > 0) || !(c->sw > 0) || !(c->sh > 0)) {
 		return false;
+	}
 	const BitmapData *bd = c->src;
 	Tex *t = bd->gpu;
 	if (t == NULL || bd->gpuSurface || bd->gpuView || bd->stageCanvas || bd->gpuGen != bd->gen || t->narrow || t->w != bd->width ||
-		t->h != bd->height || (t->split && bd->gpuWhole) || t->form != form_of(c->blend))
+		t->h != bd->height || (t->split && bd->gpuWhole) || t->form != form_of(c->blend)) {
 		return false;
+	}
 	C2dBuffers *b = &__C2Di_Context;
 	u32 at = b->vtxPos, ix = b->idxPos;
 	if (at != run.vtx || ix != run.idx || at + 4 > b->vtxSize || ix + 6 > b->idxSize || c->tint[0] != run.tint[0] || c->tint[1] != run.tint[1] ||
-		c->tint[2] != run.tint[2] || c->tint[3] != run.tint[3])
+		c->tint[2] != run.tint[2] || c->tint[3] != run.tint[3]) {
 		return false;
+	}
 	int k = 0, r = 0;
 	while (k + 1 < t->cols && c->sx >= t->colX[k + 1])
 		k++;
 	while (r + 1 < t->rows && c->sy >= t->rowY[r + 1])
 		r++;
 	const Page *pg = &t->page[r * t->cols + k];
-	if (tex_of(t, r * t->cols + k) != run.tex)
+	if (tex_of(t, r * t->cols + k) != run.tex) {
 		return false;
+	}
 	float px0 = t->colX[k], py0 = t->rowY[r];
 	float px1 = k == t->cols - 1 ? px0 + (float)pg->pw : t->colX[k + 1], py1 = r == t->rows - 1 ? py0 + (float)pg->ph : t->rowY[r + 1];
-	if (c->sx < px0 || c->sy < py0 || c->sx + c->sw > px1 || c->sy + c->sh > py1)
+	if (c->sx < px0 || c->sy < py0 || c->sx + c->sw > px1 || c->sy + c->sh > py1) {
 		return false;
+	}
 	t->usedFrame = renderFrame;
 	profQuads[profEye]++;
 	float iw = 1.0f / (float)pg->tw, ih = 1.0f / (float)pg->th; /* powers of two: exact */
@@ -1440,8 +1619,9 @@ static bool quad_again(const GpuCmd *c, float dx)
 
 static void set_filter(C3D_Tex *tex, bool *state, bool smooth)
 {
-	if (*state == smooth)
+	if (*state == smooth) {
 		return;
+	}
 	C2D_Flush();
 	C3D_TexSetFilter(tex, smooth ? GPU_LINEAR : GPU_NEAREST, smooth ? GPU_LINEAR : GPU_NEAREST);
 	*state = smooth;
@@ -1462,20 +1642,24 @@ static void quad_tex(Tex *t, const GpuCmd *c, float dx, const Place *pl)
 			/* past the bitmap's edge: the last page's texture (its transparent padding), not further: a page
 			   that is filled to its edge would repeat its last pixels there (clamped), Flash clips */
 			Page *last = &t->page[r * t->cols + k];
-			if (k == t->cols - 1)
+			if (k == t->cols - 1) {
 				px1 = px0 + (t->narrow ? (float)t->w : (float)last->pw);
-			if (r == t->rows - 1)
+			}
+			if (r == t->rows - 1) {
 				py1 = py0 + (float)last->ph;
+			}
 			float x0 = fmaxf(c->sx, px0), x1 = fminf(c->sx + c->sw, px1);
 			float y0 = fmaxf(c->sy, py0), y1 = fminf(c->sy + c->sh, py1);
-			if (x1 <= x0 || y1 <= y0)
+			if (x1 <= x0 || y1 <= y0) {
 				continue;
+			}
 			GpuCmd piece = *c;
 			piece.sx = x0, piece.sw = x1 - x0, piece.sy = y0, piece.sh = y1 - y0;
 			Page *pg = &t->page[r * t->cols + k];
 			C3D_Tex *tex = tex_of(t, r * t->cols + k);
-			if (t->shared == NULL)
+			if (t->shared == NULL) {
 				set_filter(tex, &t->page[t->folded ? 0 : r * t->cols + k].smooth, c->smooth);
+			}
 			quadNarrow = t->narrow;
 			quad(tex, pg->tw, pg->th, px0 - (float)pg->xo, py0 - (float)pg->yo, &piece, dx, pl);
 			quadNarrow = false;
@@ -1485,8 +1669,9 @@ static void quad_tex(Tex *t, const GpuCmd *c, float dx, const Place *pl)
 static const PortView *view_of(const BitmapData *buffer)
 {
 	for (int i = 0; i < Port_viewCount; i++)
-		if (Port_views[i].buffer == buffer)
+		if (Port_views[i].buffer == buffer) {
 			return &Port_views[i];
+		}
 	return NULL;
 }
 
@@ -1536,17 +1721,20 @@ static void strips_target(Target *t, float ox, float oy, const GpuCmd *c, const 
 			quad(&t->tex, t->tw, t->th, ox, oy, &q, dx, pl);
 			continue;
 		}
-		if (g->sw <= 0 || g->sh <= 0)
+		if (g->sw <= 0 || g->sh <= 0) {
 			continue;
+		}
 		profQuads[profEye]++;
 		float u = g->sx - ox, v = g->sy - oy;
 		float u0 = u * iw, v0 = 1.0f - v * ih, u1 = (u + g->sw) * iw, v1 = 1.0f - (v + g->sh) * ih;
 		float scaleX = g->a, scaleY = c->d;
 		float x = g->a * g->sx + c->c * g->sy + g->tx + dx, y = g->b * g->sx + c->d * g->sy + g->ty;
-		if (scaleX < 0)
+		if (scaleX < 0) {
 			x += g->sw * scaleX;
-		if (scaleY < 0)
+		}
+		if (scaleY < 0) {
 			y += g->sh * scaleY;
+		}
 		float px = pl->ox + x * pl->scale, py = pl->oy + y * pl->scale, pw = g->sw * scaleX * pl->scale, ph = g->sh * scaleY * pl->scale;
 		bool plain = pw > 0 && ph > 0;
 		if (direct && plain) {
@@ -1556,8 +1744,9 @@ static void strips_target(Target *t, float ox, float oy, const GpuCmd *c, const 
 				k--, g--;
 				profQuads[profEye]--;
 				room(1);
-				if (b->vtxPos + 4 > b->vtxSize)
+				if (b->vtxPos + 4 > b->vtxSize) {
 					return; /* (no new frame can begin here: presenting) */
+				}
 				continue;
 			}
 			strip_quad(b->vtx + at * 8, b->vtx + firstAt * 8, px, py, px + pw, py + ph, u0, v0, u1, v1);
@@ -1595,11 +1784,13 @@ static void strips_target(Target *t, float ox, float oy, const GpuCmd *c, const 
 static void image_now(const GpuCmd *c, float dx, const Place *pl, int eye, bool shifted);
 static void image(const GpuCmd *c, float dx, const Place *pl, int eye, bool shifted)
 {
-	if (c->src == NULL)
+	if (c->src == NULL) {
 		return;
+	}
 	int was = prof_to(c->segN > 0 ? PROF_STRIPS : profSlot);
-	if (c->segN > 0)
+	if (c->segN > 0) {
 		profCmds[profEye][PROF_STRIPS] += (uint32_t)c->segN;
+	}
 	image_now(c, dx, pl, eye, shifted);
 	prof_to(was);
 }
@@ -1622,31 +1813,36 @@ static void image_now(const GpuCmd *c, float dx, const Place *pl, int eye, bool 
 		}
 		Target *s = surface_of(c->src, false);
 		if (s != NULL) {
-			if (c->segN > 0)
+			if (c->segN > 0) {
 				strips_target(s, 0, 0, c, pl, eye, shifted);
-			else
+			} else {
 				quad_target(s, 0, 0, c, dx, pl);
+			}
 			Gpu3ds_diag[3]++;
 		} else if (c->src->gpuSeed && BitmapData_pixelsNow(c->src) != NULL) {
 			/* just became a surface and nothing was drawn into it yet: its CPU pixels */
-			if (c->smooth)
+			if (c->smooth) {
 				c->src->gpuWhole = true; /* not cut into pieces: seams (see PAGE) */
+			}
 			Tex *t = texture(c->src);
-			if (t != NULL)
+			if (t != NULL) {
 				for (int i = 0; i < n; i++) {
 					const GpuCmd *q = piece_of(c, i, dx, shifted, eye, &buf, &d);
 					quad_tex(t, q, d, pl);
 				}
-		} else
+			}
+		} else {
 			Gpu3ds_diag[0]++;
+		}
 	} else if (c->src->gpuView) {
 		/* a camera's own picture as the source: its rectangle of the scene (unzoomed cameras only) */
 		const PortView *v = view_of(c->src);
 		if (v != NULL) {
-			if (c->segN > 0)
+			if (c->segN > 0) {
 				strips_target(&scene[eye], -v->x, -v->y, c, pl, eye, shifted);
-			else
+			} else {
 				quad_target(&scene[eye], -v->x, -v->y, c, dx, pl);
+			}
 		}
 	} else {
 		GpuCmd smooth;
@@ -1659,16 +1855,18 @@ static void image_now(const GpuCmd *c, float dx, const Place *pl, int eye, bool 
 				c = &smooth;
 			}
 		}
-		if (c->smooth)
+		if (c->smooth) {
 			c->src->gpuWhole = true; /* drawn smoothed: one texture, no seams (see PAGE) */
-		else if ((c->b != 0 || c->c != 0) && c->src->width <= SHARED_LARGEST && c->src->height <= SHARED_LARGEST)
+		} else if ((c->b != 0 || c->c != 0) && c->src->width <= SHARED_LARGEST && c->src->height <= SHARED_LARGEST) {
 			c->src->gpuWhole = true; /* turned: not in a shared texture (SHARED) */
+		}
 		Tex *t = texture_as(c->src, form_of(c->blend));
-		if (t != NULL)
+		if (t != NULL) {
 			for (int i = 0; i < n; i++) {
 				const GpuCmd *q = piece_of(c, i, dx, shifted, eye, &buf, &d);
 				quad_tex(t, q, d, pl);
 			}
+		}
 	}
 }
 
@@ -1680,8 +1878,9 @@ static Target copyT;
    dropped, in the scene and in a surface (code scan KS-10). */
 static void reflect_from(Target *src, const GpuCmd *c, float ox, float oy, float k, float dx, const Place *pl)
 {
-	if (src == NULL || src->target == NULL || k <= 0)
+	if (src == NULL || src->target == NULL || k <= 0) {
 		return;
+	}
 	GpuCmd q = *c;
 	q.op = GPUCMD_IMAGE;
 	q.sx = c->sx * k, q.sy = c->sy * k, q.sw = c->sw * k, q.sh = c->sh * k;
@@ -1693,12 +1892,13 @@ static void reflect_from(Target *src, const GpuCmd *c, float ox, float oy, float
 static bool scene_to_copy(Target *s)
 {
 	static const Place plain = {0, 0, 1, {1, 1, 1, 1}};
-	if (copyT.target == NULL || s->tw > copyT.tw || s->th > copyT.th)
+	if (copyT.target == NULL || s->tw > copyT.tw || s->rows > copyT.rows) {
 		return false;
+	}
 	GpuCmd q = {0};
 	q.op = GPUCMD_IMAGE;
 	q.tint[0] = q.tint[1] = q.tint[2] = q.tint[3] = 1;
-	q.sw = (float)s->tw, q.sh = (float)s->th, q.a = q.d = 1;
+	q.sw = (float)s->tw, q.sh = (float)s->rows, q.a = q.d = 1;
 	begin(copyT.target);
 	clip_off();
 	blend(100);
@@ -1713,10 +1913,11 @@ static void draw_cmd(const GpuCmd *c, float dx, const Place *pl, int eye)
 		blend(GPUBLEND_NORMAL);
 		C2D_DrawRectSolid(pl->ox + (c->fx + dx) * pl->scale, pl->oy + c->fy * pl->scale, 0.5f, c->fw * pl->scale, c->fh * pl->scale,
 			premul(c->color, pl));
-	} else if (c->op == GPUCMD_IMAGE)
+	} else if (c->op == GPUCMD_IMAGE) {
 		image(c, dx, pl, eye, true);
-	else if (c->op == GPUCMD_REFLECT)
+	} else if (c->op == GPUCMD_REFLECT) {
 		reflect_from(&copyT, c, pl->ox, pl->oy, pl->scale, dx, pl); /* play() made the copy */
+	}
 }
 
 /* a command that draws into a GPU surface (a tile map's buffer, FlxBloom's small picture).
@@ -1725,12 +1926,14 @@ static void draw_cmd(const GpuCmd *c, float dx, const Place *pl, int eye)
 static void seed(Target *s, BitmapData *bd)
 {
 	static const Place plain = {0, 0, 1, {1, 1, 1, 1}};
-	if (!bd->gpuSeed || BitmapData_pixelsNow(bd) == NULL)
+	if (!bd->gpuSeed || BitmapData_pixelsNow(bd) == NULL) {
 		return;
+	}
 	bd->gpuSeed = false;
 	Tex *t = texture(bd);
-	if (t == NULL)
+	if (t == NULL) {
 		return;
+	}
 	GpuCmd c;
 	memset(&c, 0, sizeof c);
 	c.sw = (float)bd->width, c.sh = (float)bd->height, c.a = c.d = 1;
@@ -1754,7 +1957,7 @@ static void surface_cmd(const GpuCmd *c, Target *s, int eye)
 			surfaceClip = false;
 		}
 		blend(100);
-		C2D_DrawRectSolid(0, 0, 0.5f, (float)s->tw, (float)s->th, C2D_Color32(0, 0, 0, 0));
+		C2D_DrawRectSolid(0, 0, 0.5f, (float)s->tw, (float)s->rows, C2D_Color32(0, 0, 0, 0));
 		s->fresh = false;
 		seed(s, c->target);
 	}
@@ -1771,12 +1974,14 @@ static void surface_cmd(const GpuCmd *c, Target *s, int eye)
 		blend(100);
 		C2D_DrawRectSolid(c->fx + dx, c->fy, 0.5f, c->fw, c->fh, premul(c->color, &plain));
 	} else if (c->op == GPUCMD_IMAGE) {
-		if (!quad_again(c, dx))
-			image(c, dx, &plain, eye, false);
+		if (!quad_again(c, dx)) {
+			image(c, dx, &plain, eye, true);
+		} /* (strips have shifts of their own: without them KingdomGen's water, which a
+			                                    translated game draws into its canvas, had no depth, 2026-12-03) */
 	}
-	else if (c->op == GPUCMD_MATRIX)
+	else if (c->op == GPUCMD_MATRIX) {
 		color_matrix_surface(&Gpu_list, c, s);
-	else if (c->op == GPUCMD_REFLECT && Port_viewCount > 0) {
+	} else if (c->op == GPUCMD_REFLECT && Port_viewCount > 0) {
 		/* the camera picture (the first view's part of the scene) into the surface */
 		const PortView *v = &Port_views[0];
 		blend(GPUBLEND_NORMAL);
@@ -1793,8 +1998,9 @@ static void mosaic(const PortView *v, int eye, int stride)
 	float k = (float)stride * v->scale; /* square size in scene pixels */
 	/* `small` is made once at start-up (Gpu3ds_init): making a render target while a frame is
 	   drawn hangs the console (docs/PORTING_GUIDE.md, mistake 9) */
-	if (k < 2 || small.target == NULL || v->w / k + 2 > small.tw || v->h / k + 2 > small.th)
+	if (k < 2 || small.target == NULL || v->w / k + 2 > small.tw || v->h / k + 2 > small.rows) {
 		return;
+	}
 	small.fresh = false;
 	GpuCmd c = {0};
 	c.op = GPUCMD_IMAGE;
@@ -1827,23 +2033,13 @@ static bool eye_shifted(const GpuList *list, const BitmapData *surface)
 	static int lastCount;
 	static uint32_t lastFrame;
 	static bool lastAnswer;
-	if (!Port_stereo)
+	if (!Port_stereo) {
 		return false;
-	if (surface == lastSurface && list->count == lastCount && Gpu_frameNo == lastFrame)
-		return lastAnswer;
-	bool first = true, covered = false, shifted = false;
-	for (int i = 0; i < list->count; i++) {
-		const GpuCmd *c = &list->cmds[i];
-		if (c->target != surface)
-			continue;
-		if (first) {
-			covered = c->op == GPUCMD_FILL && c->fx <= 0 && c->fy <= 0 && c->fx + c->fw >= surface->width &&
-				c->fy + c->fh >= surface->height && (c->color >> 24) == 0xFF;
-			first = false;
-		}
-		shifted = shifted || c->dx != 0;
 	}
-	lastSurface = surface, lastCount = list->count, lastFrame = Gpu_frameNo, lastAnswer = covered && shifted;
+	if (surface == lastSurface && list->count == lastCount && Gpu_frameNo == lastFrame) {
+		return lastAnswer;
+	}
+	lastSurface = surface, lastCount = list->count, lastFrame = Gpu_frameNo, lastAnswer = Gpu_surfaceShifted(list, surface);
 	return lastAnswer;
 }
 
@@ -1857,8 +2053,9 @@ static bool reads_view(const GpuList *list, const BitmapData *surface)
 	static bool lastAnswer;
 	/* the frame too: Gpu_list is the same list every frame, and the same number of other commands gave
 	   last frame's answer to the right eye (audit OF-05, 2026-11-25) */
-	if (surface == lastSurface && list == lastList && list->count == lastCount && Gpu_frameNo == lastFrame)
+	if (surface == lastSurface && list == lastList && list->count == lastCount && Gpu_frameNo == lastFrame) {
 		return lastAnswer;
+	}
 	bool answer = false;
 	for (int i = 0; i < list->count && !answer; i++)
 		answer = list->cmds[i].target == surface && list->cmds[i].src != NULL && list->cmds[i].src->gpuView;
@@ -1883,11 +2080,13 @@ static bool reads_view(const GpuList *list, const BitmapData *surface)
 static void color_matrix_into(const GpuList *list, const GpuCmd *c, Target *dst, float x, float y, float w, float h)
 {
 	static const Place plain = {0, 0, 1, {1, 1, 1, 1}};
-	if (copyT.target == NULL || x + w > copyT.tw || y + h > copyT.th)
+	if (copyT.target == NULL || x + w > copyT.tw || y + h > copyT.rows) {
 		return;
+	}
 	const Number *m = list->matrices[c->color];
-	if (w <= 0 || h <= 0)
+	if (w <= 0 || h <= 0) {
 		return;
+	}
 	GpuCmd q = {0};
 	q.op = GPUCMD_IMAGE;
 	q.tint[0] = q.tint[1] = q.tint[2] = q.tint[3] = 1;
@@ -1952,14 +2151,18 @@ static void color_matrix_into(const GpuList *list, const GpuCmd *c, Target *dst,
 static void color_matrix(const GpuList *list, const GpuCmd *c, const PortView *v, int eye)
 {
 	float x = v->x + c->fx * v->scale, y = v->y + c->fy * v->scale, w = c->fw * v->scale, h = c->fh * v->scale;
-	if (x < v->x)
+	if (x < v->x) {
 		w -= v->x - x, x = v->x;
-	if (y < v->y)
+	}
+	if (y < v->y) {
 		h -= v->y - y, y = v->y;
-	if (x + w > v->x + v->w)
+	}
+	if (x + w > v->x + v->w) {
 		w = v->x + v->w - x;
-	if (y + h > v->y + v->h)
+	}
+	if (y + h > v->y + v->h) {
 		h = v->y + v->h - y;
+	}
 	color_matrix_into(list, c, &scene[eye], x, y, w, h);
 	scissor(&scene[eye], v->x, v->y, v->w, v->h);
 }
@@ -1970,10 +2173,12 @@ static void color_matrix_surface(const GpuList *list, const GpuCmd *c, Target *s
 	float x = c->fx < 0 ? 0 : c->fx, y = c->fy < 0 ? 0 : c->fy;
 	float w = c->fx + c->fw - x, h = c->fy + c->fh - y;
 	const BitmapData *bd = c->target;
-	if (x + w > bd->width)
+	if (x + w > bd->width) {
 		w = (float)bd->width - x;
-	if (y + h > bd->height)
+	}
+	if (y + h > bd->height) {
 		h = (float)bd->height - y;
+	}
 	color_matrix_into(list, c, s, x, y, w, h);
 	clip_off();
 	begin(s->target);
@@ -2018,15 +2223,17 @@ static int lazy_index(const BitmapData *bd, bool create)
 	while (k < lazyCount && lazy[k].bd != bd)
 		k++;
 	if (k == lazyCount) {
-		if (lazyCount == LAZY_MAX)
+		if (lazyCount == LAZY_MAX) {
 			return -1;
+		}
 		lazy[k].bd = bd, lazy[k].next = 0, lazy[k].reads = 0, lazy[k].t = NULL;
 		lazyCount++;
 	}
 	if (lazy[k].t == NULL) {
 		lazy[k].t = surface_of(bd, create);
-		if (lazy[k].t != NULL && create && lazy[k].t->target == NULL)
+		if (lazy[k].t != NULL && create && lazy[k].t->target == NULL) {
 			lazy[k].t = NULL; /* parked, and surfaces_prepare found no video memory for it */
+		}
 		if (lazy[k].t == NULL && create) {
 			((BitmapData *)bd)->gpuLost = true; /* the owner draws it again next frame */
 			Gpu_wantCollect = true; /* dead bitmaps may hold surface slots */
@@ -2045,13 +2252,15 @@ static void lazy_flush(const GpuList *list, int li, int upto, int eye)
 	Lazy *L = &lazy[li];
 	for (int k = L->next; k < upto; k++) {
 		const GpuCmd *c = &list->cmds[k];
-		if (c->target != L->bd)
+		if (c->target != L->bd) {
 			continue;
+		}
 		L->next = k + 1;
 		if (c->src != NULL && c->src != L->bd && c->src->gpuSurface) {
 			int ui = lazy_index(c->src, false);
-			if (ui >= 0)
+			if (ui >= 0) {
 				lazy_flush(list, ui, k, eye);
+			}
 		}
 		if (L->t == NULL) {
 			Gpu3ds_diag[1]++;
@@ -2061,8 +2270,69 @@ static void lazy_flush(const GpuList *list, int li, int upto, int eye)
 		use_target(L->t);
 		surface_cmd(c, L->t, eye);
 	}
-	if (upto > L->next)
+	if (upto > L->next) {
 		L->next = upto;
+	}
+}
+
+/* command i draws into a surface: what it needs is noted, and drawn when somebody reads it */
+static void surface_seen(const GpuList *list, int i, int eye)
+{
+	const GpuCmd *c = &list->cmds[i];
+	int li = lazy_index(c->target, true);
+	if (li < 0) {
+		Gpu3ds_diag[1]++;
+		return;
+	}
+	/* waiting readers of this surface first */
+	for (int r = 0; r < lazyCount; r++)
+		if (r != li && (lazy[r].reads & (1ull << li))) {
+			lazy_flush(list, r, i, eye);
+			lazy[r].reads = 0;
+		}
+	if (c->src != NULL && c->src != c->target && c->src->gpuSurface) {
+		int ui = lazy_index(c->src, false);
+		if (ui >= 0) {
+			lazy[li].reads |= 1ull << ui;
+		}
+	}
+	if (reads_scene(c)) {
+		lazy_flush(list, li, i + 1, eye);
+		lazy[li].reads = 0;
+	}
+}
+
+static uint32_t earlyBytes; /* uploaded by play_early in this frame */
+
+/* Gpu_playNow: a GPU frame of its own while the game runs, with the surface commands recorded so far. No screen is
+   linked to a surface, so C3D_FrameEnd shows nothing; the read after it (C3D_SyncTextureCopy) waits for its end */
+static bool play_early(void)
+{
+	if (inRender) {
+		return false;
+	}
+	Gpu3ds_prepare();
+	C3D_FrameBegin(0);
+	uint32_t before = Gpu3ds_uploadedBytes;
+	splits = 0;
+	boundTex = NULL;
+	inRender = true;
+	profEye = 0;
+	lazyCount = 0;
+	cur = NULL;
+	for (int i = 0; i < Gpu_list.count; i++)
+		surface_seen(&Gpu_list, i, 0);
+	for (int k = 0; k < lazyCount; k++)
+		lazy_flush(&Gpu_list, k, Gpu_list.count, 0);
+	C2D_Flush();
+	clip_off();
+	memset(lazy, 0, sizeof lazy);
+	lazyCount = 0;
+	run.on = false;
+	inRender = false;
+	C3D_FrameEnd(0);
+	earlyBytes += Gpu3ds_uploadedBytes - before;
+	return true;
 }
 
 static void play(const GpuList *list, int eye)
@@ -2072,7 +2342,7 @@ static void play(const GpuList *list, int eye)
 	cur = &scene[eye];
 	begin(cur->target);
 	if (scene[eye].fresh) { /* a new picture starts black */
-		C2D_DrawRectSolid(0, 0, 0.5f, (float)scene[eye].tw, (float)scene[eye].th, C2D_Color32(0, 0, 0, 255));
+		C2D_DrawRectSolid(0, 0, 0.5f, (float)scene[eye].tw, (float)scene[eye].rows, C2D_Color32(0, 0, 0, 255));
 		scene[eye].fresh = false;
 	}
 	lazyCount = 0;
@@ -2086,36 +2356,20 @@ static void play(const GpuList *list, int eye)
 			if (c->target != NULL) {
 				/* surfaces are filled while the first camera is played. The right eye fills a surface
 				   again only if it shows a camera picture (which differs per eye). */
-				if (vi != 0 || (eye != 0 && !reads_view(list, c->target) && !eye_shifted(list, c->target)))
-					continue;
-				int li = lazy_index(c->target, true);
-				if (li < 0) {
-					Gpu3ds_diag[1]++;
+				if (vi != 0 || (eye != 0 && !reads_view(list, c->target) && !eye_shifted(list, c->target))) {
 					continue;
 				}
-				/* waiting readers of this surface first */
-				for (int r = 0; r < lazyCount; r++)
-					if (r != li && (lazy[r].reads & (1ull << li))) {
-						lazy_flush(list, r, i, eye);
-						lazy[r].reads = 0;
-					}
-				if (c->src != NULL && c->src != c->target && c->src->gpuSurface) {
-					int ui = lazy_index(c->src, false);
-					if (ui >= 0)
-						lazy[li].reads |= 1ull << ui;
-				}
-				if (reads_scene(c)) {
-					lazy_flush(list, li, i + 1, eye);
-					lazy[li].reads = 0;
-				}
+				surface_seen(list, i, eye);
 				continue;
 			}
-			if (c->view != v->buffer)
+			if (c->view != v->buffer) {
 				continue;
+			}
 			if (c->src != NULL && c->src->gpuSurface && vi == 0) {
 				int ui = lazy_index(c->src, false);
-				if (ui >= 0)
+				if (ui >= 0) {
 					lazy_flush(list, ui, i, eye);
+				}
 			}
 			if (cur != &scene[eye]) {
 				use_target(&scene[eye]);
@@ -2132,19 +2386,22 @@ static void play(const GpuList *list, int eye)
 				scissor(&scene[eye], v->x, v->y, v->w, v->h);
 				blend(GPUBLEND_NORMAL);
 			}
-			if (c->op == GPUCMD_MOSAIC)
+			if (c->op == GPUCMD_MOSAIC) {
 				mosaic(v, eye, (int)c->color);
-			else if (c->op == GPUCMD_MATRIX)
+			} else if (c->op == GPUCMD_MATRIX) {
 				color_matrix(list, c, v, eye);
-			else
+			} else {
 				draw_cmd(c, eye ? c->dx : 0, &pl, eye);
-			if (c->op == GPUCMD_MOSAIC || c->op == GPUCMD_MATRIX)
+			}
+			if (c->op == GPUCMD_MOSAIC || c->op == GPUCMD_MATRIX) {
 				cur = &scene[eye]; /* both end drawing into the scene again */
+			}
 			prof_to(was);
 		}
-		if (vi == 0) /* what nothing read this frame: the surfaces keep it for later frames */
+		if (vi == 0) { /* what nothing read this frame: the surfaces keep it for later frames */
 			for (int k = 0; k < lazyCount; k++)
 				lazy_flush(list, k, list->count, eye);
+		}
 	}
 	C2D_Flush();
 	clip_off();
@@ -2174,14 +2431,17 @@ static bool park_one(const Target *keep, uint32_t idle)
 	Target *oldest = NULL;
 	for (int i = 0; i < MAX_SURFACES; i++) {
 		Target *s = &surfaces[i];
-		if (s == keep || s->owner == 0 || s->target == NULL || s->fresh || renderFrame - s->usedFrame < idle)
+		if (s == keep || s->owner == 0 || s->target == NULL || s->fresh || renderFrame - s->usedFrame < idle) {
 			continue;
-		if (oldest == NULL || renderFrame - s->usedFrame > renderFrame - oldest->usedFrame)
+		}
+		if (oldest == NULL || renderFrame - s->usedFrame > renderFrame - oldest->usedFrame) {
 			oldest = s;
+		}
 	}
 	C3D_Tex tex;
-	if (oldest == NULL || !tex_init(&tex, oldest->tw, oldest->th))
+	if (oldest == NULL || !tex_rows(&tex, oldest->tw, oldest->th, oldest->rows, false)) {
 		return false;
+	}
 	/* no dirty line of what was there before may be written over the copy later (the CPU never reads it) */
 	GSPGPU_FlushDataCache(tex.data, tex.size);
 	tiles_copy(&oldest->tex, &tex);
@@ -2206,28 +2466,33 @@ static void surfaces_prepare(void)
 		void *probe;
 		while ((probe = vramAlloc(vramWanted)) == NULL && park_one(NULL, PARK_IDLE))
 			;
-		if (probe != NULL)
+		if (probe != NULL) {
 			vramFree(probe);
+		}
 		vramWanted = 0;
 	}
 	/* the parked ones this frame draws into */
 	for (int i = 0; i < Gpu_list.count; i++) {
 		const BitmapData *bd = Gpu_list.cmds[i].target;
-		if (bd == NULL || (i > 0 && Gpu_list.cmds[i - 1].target == bd))
+		if (bd == NULL || (i > 0 && Gpu_list.cmds[i - 1].target == bd)) {
 			continue;
+		}
 		Target *s = NULL;
 		for (int k = 0; k < MAX_SURFACES && s == NULL; k++)
-			if (surfaces[k].parked && surfaces[k].owner == AS3_HIDE(bd))
+			if (surfaces[k].parked && surfaces[k].owner == AS3_HIDE(bd)) {
 				s = &surfaces[k];
-		if (s == NULL)
+			}
+		if (s == NULL) {
 			continue;
+		}
 		Target n = *s;
 		n.target = NULL;
 		bool made;
-		while (!(made = target_new(&n, s->tw, s->th)) && park_one(s, PARK_IDLE))
+		while (!(made = target_new(&n, s->tw, s->th, s->rows)) && park_one(s, PARK_IDLE))
 			;
-		if (!made)
+		if (!made) {
 			continue; /* (lazy_index: lost, as a surface that could not be made) */
+		}
 		tiles_copy(&s->tex, &n.tex);
 		C3D_TexDelete(&s->tex); /* (the copy is done: C3D_SyncTextureCopy waits; nothing draws between two frames) */
 		n.parked = false;
@@ -2237,17 +2502,37 @@ static void surfaces_prepare(void)
 	}
 }
 
+/* video memory for `bytes` in one piece, if surfaces nobody uses now can make it */
+bool Gpu3ds_vramRoom(size_t bytes)
+{
+	void *probe;
+	while ((probe = vramAlloc(bytes)) == NULL && park_one(NULL, PARK_IDLE))
+		;
+	if (probe == NULL) {
+		Gpu_wantCollect = true;
+		return false;
+	}
+	vramFree(probe);
+	return true;
+}
+
+bool Gpu3ds_wantLower; /* the game has a lower screen of its own: only then its picture has memory (330 KB) */
+
 void Gpu3ds_prepare(void)
 {
 	/* render targets are deleted only here, outside a frame: C3D_RenderTargetDelete inside one is a
 	   panic (svcBreak in citro3d's renderqueue.c; Mode in Azahar, 2026-11-27) */
 	free_retired_targets();
+	if (Gpu3ds_wantLower && lower.target == NULL && Gpu3ds_vramRoom(target_bytes(320, 240))) {
+		target_make(&lower, 320, 240);
+	}
 	surfaces_prepare();
 	/* a game picture of another size (e.g. 400x300) needs bigger scene textures. Textures that
 	   the GPU may still be using must not be deleted in the middle of a frame, so this is done
 	   before C3D_FrameBegin. */
-	if (Port_sceneW <= 0 || Port_sceneH <= 0)
+	if (Port_sceneW <= 0 || Port_sceneH <= 0) {
 		return;
+	}
 	if (!target_make(&scene[0], Port_sceneW, Port_sceneH)) {
 		/* nothing would be shown at all (both screens black): say why, once */
 		static bool said;
@@ -2259,16 +2544,18 @@ void Gpu3ds_prepare(void)
 			Port_note(line);
 		}
 	}
-	if (Port_stereo || scene[1].target != NULL)
+	if (Port_stereo || scene[1].target != NULL) {
 		target_make(&scene[1], Port_sceneW, Port_sceneH);
+	}
 	/* `small` (GPUCMD_MOSAIC: the scene, at most 400x240, at half size or less): made the first time
 	   a list has a mosaic, here because a render target must not be made inside a frame */
-	if (small.target == NULL)
+	if (small.target == NULL) {
 		for (int i = 0; i < Gpu_list.count; i++)
 			if (Gpu_list.cmds[i].op == GPUCMD_MOSAIC) {
 				target_make(&small, 202, 122);
 				break;
 			}
+	}
 	/* copyT (GPUCMD_MATRIX: a copy of the scene): the first time a list has a colour matrix, then
 	   kept at the scene's size (made before the frame: Gpu_list is already recorded) */
 	bool reflects = false; /* a reflection into the scene reads a copy of it too (draw_cmd, KS-10) */
@@ -2284,8 +2571,9 @@ void Gpu3ds_prepare(void)
 				h = c->target->height > h ? c->target->height : h;
 			}
 		}
-		if (copyT.target == NULL || pow2(w, 64) > copyT.tw || pow2(h, 64) > copyT.th)
-			target_make(&copyT, w > copyT.tw ? w : copyT.tw, h > copyT.th ? h : copyT.th);
+		if (copyT.target == NULL || pow2(w, 64) > copyT.tw || rows_of(h) > copyT.rows) {
+			target_make(&copyT, w > copyT.tw ? w : copyT.tw, h > copyT.rows - 8 ? h : copyT.rows - 8);
+		}
 	}
 }
 
@@ -2297,13 +2585,14 @@ static void show_surfaces(void)
 	static const Place plain = {0, 0, 1, {1, 1, 1, 1}};
 	begin(lower.target);
 	blend(100);
-	C2D_DrawRectSolid(0, 0, 0.5f, (float)lower.tw, (float)lower.th, C2D_Color32(40, 0, 40, 255));
+	C2D_DrawRectSolid(0, 0, 0.5f, (float)lower.tw, (float)lower.rows, C2D_Color32(40, 0, 40, 255));
 	int cell = 0;
 	for (int i = 0; i < MAX_SURFACES && cell < 6; i++) {
 		Target *s = &surfaces[i];
 		const BitmapData *bd = AS3_UNHIDE(const BitmapData *, s->owner);
-		if (s->owner == 0 || (s->target == NULL && !s->parked) || bd == NULL)
+		if (s->owner == 0 || (s->target == NULL && !s->parked) || bd == NULL) {
 			continue;
+		}
 		float cw = 106, ch = 120, k = fminf(cw / (float)bd->width, ch / (float)bd->height);
 		GpuCmd c;
 		memset(&c, 0, sizeof c);
@@ -2321,7 +2610,8 @@ static void show_surfaces(void)
 
 void Gpu3ds_render(const GpuList *list, bool game, const BitmapData *bottomView)
 {
-	Gpu3ds_uploadedBytes = 0;
+	Gpu3ds_uploadedBytes = earlyBytes;
+	earlyBytes = 0;
 	splits = 0; /* C3D_FrameBegin has just emptied the queue */
 	boundTex = NULL;
 	inRender = true;
@@ -2332,15 +2622,16 @@ void Gpu3ds_render(const GpuList *list, bool game, const BitmapData *bottomView)
 	if (game && scene[0].target != NULL) {
 		linear_compact(); /* before the first command: C3D_FrameBegin has waited for the last frame */
 		play(list, 0);
-		if (Port_stereo && scene[1].target != NULL)
+		if (Port_stereo && scene[1].target != NULL) {
 			play(list, 1);
+		}
 		renderFrame++; /* only drawn game frames age textures: a pause does not free them all */
 		sweep_idle();
 		free_retired();
 	}
 	prof_to(PROF_OTHER);
 	profEye = 0;
-	if (bottomView != NULL) {
+	if (bottomView != NULL && lower.target != NULL) {
 		static const Place plain = {0, 0, 1, {1, 1, 1, 1}};
 		prof_to(PROF_BOTTOM);
 		begin(lower.target);
@@ -2348,19 +2639,22 @@ void Gpu3ds_render(const GpuList *list, bool game, const BitmapData *bottomView)
 		   paint, the Homebrew Launcher's last picture showed through (Azahar starts with zeros,
 		   so only the real 3DS showed it) */
 		blend(100);
-		C2D_DrawRectSolid(0, 0, 0.5f, (float)lower.tw, (float)lower.th, C2D_Color32(0, 0, 0, 255));
+		C2D_DrawRectSolid(0, 0, 0.5f, (float)lower.tw, (float)lower.rows, C2D_Color32(0, 0, 0, 255));
 		blend(GPUBLEND_NORMAL);
 		lower.fresh = false;
 		for (int i = 0; i < list->count; i++)
-			if (list->cmds[i].target == NULL && list->cmds[i].view == bottomView)
+			if (list->cmds[i].target == NULL && list->cmds[i].view == bottomView) {
 				draw_cmd(&list->cmds[i], 0, &plain, 0);
+			}
 		C2D_Flush();
 		prof_to(PROF_OTHER);
 	}
-	if (Gpu3ds_showSurfaces)
+	if (Gpu3ds_showSurfaces && lower.target != NULL) {
 		show_surfaces();
-	if (splits > SPLIT_LEFT) /* (PORT_SPLIT_TARGETS only) */
+	}
+	if (splits > SPLIT_LEFT) { /* (PORT_SPLIT_TARGETS only) */
 		restart_queue(); /* room for presenting the screens */
+	}
 	prof_to(PROF_OTHER);
 	profOn = false;
 	inRender = false;
@@ -2383,8 +2677,9 @@ static void show(int eye, float sx, float sy, float sw, float sh, float x, float
 
 void Gpu3ds_present(C3D_RenderTarget *top, C3D_RenderTarget *topRight, C3D_RenderTarget *bottom, bool stretch, bool mirror)
 {
-	if (scene[0].target == NULL)
+	if (scene[0].target == NULL) {
 		return;
+	}
 	float w = (float)Port_sceneW, h = (float)Port_sceneH;
 	/* no C2D_TargetClear needed: the screens have no depth buffer (see screen_target in main.c) and
 	   every screen starts with a full black rectangle below, so nothing old can stay */
@@ -2395,8 +2690,9 @@ void Gpu3ds_present(C3D_RenderTarget *top, C3D_RenderTarget *topRight, C3D_Rende
 		begin(i == 0 ? top : topRight);
 		C2D_DrawRectSolid(0, 0, 0.5f, 400, 240, C2D_Color32(0, 0, 0, 255));
 		int eye = (i == 1 && Port_stereo && scene[1].target != NULL) ? 1 : 0;
-		if (scene[eye].fresh)
+		if (scene[eye].fresh) {
 			continue; /* not drawn yet (play() clears it): the black screen, not what video memory held (code scan KS-64) */
+		}
 		if (Port_windowed) {
 			/* a sharp 1:1 window of a picture that is larger than the screen (Flash_game.focus) */
 			float ww = w < 400 ? w : 400, wh = h < 240 ? h : 240;
@@ -2404,10 +2700,11 @@ void Gpu3ds_present(C3D_RenderTarget *top, C3D_RenderTarget *topRight, C3D_Rende
 		} else {
 			float sx = 400.0f / w, sy = 240.0f / h;
 			if (!stretch) {
-				if (sx > sy) sx = sy;
+				if (sx > sy) { sx = sy; }
 				/* a picture that is a little smaller than the screen is shown 1:1 (sharp pixels) */
-				if (sx > 1.0f && sx < 2.0f)
+				if (sx > 1.0f && sx < 2.0f) {
 					sx = 1.0f;
+				}
 				show(eye, 0, 0, w, h, (400 - w * sx) / 2, (240 - h * sx) / 2, sx);
 			} else {
 				/* fill the screen: the two axes may be scaled differently */
@@ -2425,10 +2722,11 @@ void Gpu3ds_present(C3D_RenderTarget *top, C3D_RenderTarget *topRight, C3D_Rende
 	begin(bottom);
 	C2D_DrawRectSolid(0, 0, 0.5f, 320, 240, C2D_Color32(0, 0, 0, 255));
 	if (mirror) { /* PORT_BOTTOM_MIRROR: the game picture again (once drawn: KS-64) */
-		if (!scene[0].fresh)
+		if (!scene[0].fresh) {
 			show(0, 0, 0, w, h, Port_mirrorX, Port_mirrorY, Port_mirrorScale);
+		}
 	}
-	else if (!lower.fresh) {
+	else if (lower.target != NULL && !lower.fresh) {
 		static const Place plain = {0, 0, 1, {1, 1, 1, 1}};
 		GpuCmd c;
 		memset(&c, 0, sizeof c);

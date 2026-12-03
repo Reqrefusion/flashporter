@@ -73,8 +73,9 @@ static int profSiteCount;
 
 void Flash_profSite(int kind, const BitmapData *target, const BitmapData *source, uint64_t us)
 {
-	if (target == NULL)
+	if (target == NULL) {
 		return;
+	}
 	/* where the target is after the call: 0 the stage picture, 1 a camera view, 2 a GPU surface, 3 a CPU bitmap,
 	   4 a CPU bitmap that went back to the CPU */
 	int where = target == Gpu_screen ? 0 : target->gpuView ? 1 : target->gpuSurface ? 2 : target->gpuNoAuto ? 4 : 3;
@@ -106,21 +107,25 @@ void Flash_profSitesText(char *out, size_t n, double frames)
 	static const char *const wheres[] = {"stage", "view", "surface", "cpu", "cpu-noauto"};
 	size_t used = 0;
 	out[0] = 0;
-	if (frames <= 0)
+	if (frames <= 0) {
 		frames = 1;
+	}
 	for (int k = 0; k < 12; k++) { /* the 12 costliest, costliest first */
 		int best = -1;
 		for (int i = 0; i <= PROF_SITES; i++)
-			if (profSites[i].calls != 0 && (best < 0 || profSites[i].us > profSites[best].us))
+			if (profSites[i].calls != 0 && (best < 0 || profSites[i].us > profSites[best].us)) {
 				best = i;
-		if (best < 0 || profSites[best].us == 0)
+			}
+		if (best < 0 || profSites[best].us == 0) {
 			break;
+		}
 		ProfSite *s = &profSites[best];
 		int len = snprintf(out + used, n - used, "     %5.2f ms/frame %6.1f calls/frame  %s %dx%d -> %dx%d %s\n",
 			s->us / 1000.0 / frames, s->calls / frames, s->kind >= 0 ? kinds[s->kind] : "(others)", s->sw, s->sh, s->w, s->h,
 			s->kind >= 0 ? wheres[s->where] : "");
-		if (len < 0 || (size_t)len >= n - used)
+		if (len < 0 || (size_t)len >= n - used) {
 			break;
+		}
 		used += (size_t)len;
 		s->us = 0; /* taken: the next round finds the next one */
 		s->calls = 0;
@@ -143,13 +148,15 @@ static uint32_t packFrame; /* BitmapData_packIdle's calls: the frames a bitmap's
 
 static void pack_note(BitmapData *bd)
 {
-	if (!BitmapData_packing || bd->packSlot != 0 || (int64_t)bd->width * bd->height < PACK_MIN)
+	if (!BitmapData_packing || bd->packSlot != 0 || (int64_t)bd->width * bd->height < PACK_MIN) {
 		return;
+	}
 	if (packCount == packCap) {
 		uint32_t cap = packCap ? packCap * 2 : 256;
 		BitmapData **grown = realloc(packList, cap * sizeof *grown);
-		if (grown == NULL)
+		if (grown == NULL) {
 			return;
+		}
 		packList = grown, packCap = cap;
 	}
 	packList[packCount++] = bd;
@@ -166,13 +173,15 @@ static uint32_t viewCount, viewCap;
 
 static void view_note(BitmapData *bd)
 {
-	if (bd->viewSlot != 0)
+	if (bd->viewSlot != 0) {
 		return;
+	}
 	if (viewCount == viewCap) {
 		uint32_t cap = viewCap ? viewCap * 2 : 256;
 		BitmapData **grown = realloc(viewList, cap * sizeof *grown);
-		if (grown == NULL)
+		if (grown == NULL) {
 			return;
+		}
 		viewList = grown, viewCap = cap;
 	}
 	viewList[viewCount++] = bd;
@@ -181,24 +190,28 @@ static void view_note(BitmapData *bd)
 
 static void view_forget(BitmapData *bd)
 {
-	if (bd->viewSlot == 0)
+	if (bd->viewSlot == 0) {
 		return;
+	}
 	uint32_t i = bd->viewSlot - 1;
 	viewList[i] = viewList[--viewCount];
-	if (i < viewCount)
+	if (i < viewCount) {
 		viewList[i]->viewSlot = i + 1;
+	}
 	bd->viewSlot = 0;
 }
 
 static void pack_forget(BitmapData *bd)
 {
 	view_forget(bd);
-	if (bd->packSlot == 0)
+	if (bd->packSlot == 0) {
 		return;
+	}
 	uint32_t i = bd->packSlot - 1;
 	packList[i] = packList[--packCount];
-	if (i < packCount)
+	if (i < packCount) {
 		packList[i]->packSlot = i + 1;
+	}
 	bd->packSlot = 0;
 }
 
@@ -234,15 +247,17 @@ static bool pack_now(BitmapData *bd)
 	uint32_t last = px[0] ^ 1u;
 	for (size_t i = 0; i < n; i++) {
 		uint32_t c = px[i];
-		if (c == last)
+		if (c == last) {
 			continue; /* runs: pixel art is mostly runs */
+		}
 		last = c;
 		uint32_t h = (c * 2654435761u) >> 22;
 		while (vals[h] >= 0 && keys[h] != c)
 			h = (h + 1) & (SLOTS - 1);
 		if (vals[h] < 0) {
-			if (count == 256)
+			if (count == 256) {
 				return false;
+			}
 			keys[h] = c, vals[h] = (int16_t)count, pal[count++] = c;
 		}
 	}
@@ -291,25 +306,29 @@ static bool pack_with(BitmapData *bd, uint32_t *block)
    was needed again soon after) are packed, at most a few a frame */
 void BitmapData_packIdle(void)
 {
-	if (!BitmapData_packing || packCount == 0)
+	if (!BitmapData_packing || packCount == 0) {
 		return;
+	}
 	uint32_t packedNow = 0;
 	static int check = -1;
-	if (check < 0)
+	if (check < 0) {
 		check = getenv("FLASH_PACK_CHECK") != NULL; /* diagnosis: every listed bitmap must be alive */
+	}
 	/* PACK_SLICE bitmaps a frame, the list in turn (packCursor): every listed bitmap each frame was ~3 % of
 	   Snailiad's play in Azahar (2026-11-26). A bitmap's idle count goes up by the frames since it was last
 	   brought up to date (packSeen), so it is packed after as many frames as before. (The frames of a whole
 	   round were added first: a bitmap listed in the middle of a round was packed at its first visit;
 	   audit, 2026-11-26.) */
 	packFrame++;
-	if (packCursor >= packCount)
+	if (packCursor >= packCount) {
 		packCursor = 0;
+	}
 	uint32_t end = packCursor + PACK_SLICE < packCount ? packCursor + PACK_SLICE : packCount;
 	for (uint32_t k = packCursor; k < end; k++) {
 		BitmapData *bd = packList[k];
-		if (as3_gc_doomed(bd))
+		if (as3_gc_doomed(bd)) {
 			continue; /* dead, its finalizer (pack_forget) not run yet: its pixels may be freed already */
+		}
 		if (check && (!as3_gc_is_live(bd) || (bd->pixels != NULL && !as3_gc_is_live(bd->pixels)))) {
 			fprintf(stderr, "PACK_CHECK: listed bitmap %p (slot %u of %u) %s; serial %u %dx%d\n", (void *)bd, k, packCount,
 				!as3_gc_is_live(bd) ? "is not alive" : "has dead pixels", bd->serial, (int)bd->width, (int)bd->height);
@@ -330,13 +349,16 @@ void BitmapData_packIdle(void)
 		   pack_now was 4 % of Snailiad's menu in Azahar's profile, 2026-11-26) */
 		if (bd->pixels == NULL || bd->packNever || bd->packIdle < wait || packedNow >= PACK_BUDGET ||
 			bd->viewPixels != NULL || bd->gpuSurface || bd->gpuView || bd->gpuAuto || bd == Gpu_screen || bd->ctPending ||
-			bd->disposed || bd->stereoTwin != NULL || bd == Stereo_left || bd == Stereo_right)
+			bd->disposed || bd->stereoTwin != NULL || bd == Stereo_left || bd == Stereo_right) {
 			continue;
-		if (packedNow > 0 && packedNow + (uint32_t)(bd->width * bd->height) > PACK_BUDGET)
+		}
+		if (packedNow > 0 && packedNow + (uint32_t)(bd->width * bd->height) > PACK_BUDGET) {
 			continue; /* a later frame */
+		}
 		packedNow += (uint32_t)(bd->width * bd->height);
-		if (!pack_now(bd))
+		if (!pack_now(bd)) {
 			bd->packNever = true;
+		}
 	}
 	packCursor = end;
 }
@@ -345,8 +367,9 @@ void BitmapData_packIdle(void)
 static void bitmap_finalize(void *p)
 {
 	BitmapData *bd = p;
-	if ((bd->gpu != NULL || bd->gpuSurface) && Gpu_releaseTexture != NULL)
+	if ((bd->gpu != NULL || bd->gpuSurface) && Gpu_releaseTexture != NULL) {
 		Gpu_releaseTexture(bd);
+	}
 	pack_forget(bd);
 }
 
@@ -365,8 +388,8 @@ BitmapData *BitmapData_new(int32_t width, int32_t height, bool transparent, uint
 
 void BitmapData_ctor(BitmapData *bd, int32_t width, int32_t height, bool transparent, uint32_t fillColor)
 {
-	if (width < 0) width = 0;
-	if (height < 0) height = 0;
+	if (width < 0) { width = 0; }
+	if (height < 0) { height = 0; }
 	bd->width = width;
 	bd->height = height;
 	bd->transparent = transparent;
@@ -374,8 +397,9 @@ void BitmapData_ctor(BitmapData *bd, int32_t width, int32_t height, bool transpa
 	static uint32_t serials;
 	bd->serial = ++serials ? serials : ++serials; /* never 0 */
 	as3_gc_set_finalizer(bd, bitmap_finalize);
-	if (!transparent)
+	if (!transparent) {
 		fillColor |= 0xFF000000u;
+	}
 	bd->pixels = NULL;
 	bd->lazyColor = fillColor;	if (!BitmapData_lazyPixels) {
 		BitmapData_pixelsNow(bd);
@@ -394,8 +418,9 @@ void (*BitmapData_viewHook)(const BitmapData *bd);
 uint32_t *BitmapData_pixelsNow(const BitmapData *cbd)
 {
 	BitmapData *bd = (BitmapData *)cbd; /* making them changes nothing the game can see */
-	if (bd->pixels != NULL)
+	if (bd->pixels != NULL) {
 		return bd->pixels;
+	}
 	int32_t width = bd->width, height = bd->height;
 	/* young: ~400 KB a frame in Kingdom, old at birth they were a major collection every ~60 frames. Every store
 	   of a pixel block into a bitmap: as3_store_ptr (it notes the place in an old bitmap) */
@@ -406,8 +431,9 @@ uint32_t *BitmapData_pixelsNow(const BitmapData *cbd)
 		as3_store_ptr(&bd->packedOld, bd->packed); /* packed again as it is while these pixels do not change */
 		bd->packedOldGen = bd->gen;
 		bd->packed = NULL;
-		if (bd->packIdle < 4 * PACK_IDLE && bd->packAgain < 255)
+		if (bd->packIdle < 4 * PACK_IDLE && bd->packAgain < 255) {
 			bd->packAgain++;
+		}
 		bd->packIdle = 0;
 		bd->packSeen = packFrame;
 		as3_store_ptr(&bd->pixels, px);
@@ -416,8 +442,9 @@ uint32_t *BitmapData_pixelsNow(const BitmapData *cbd)
 	}
 	if (bd->viewPixels != NULL) {
 		/* a view (flash.h): its part of the shared block, copied now */
-		if (BitmapData_viewHook != NULL)
+		if (BitmapData_viewHook != NULL) {
 			BitmapData_viewHook(bd);
+		}
 		if (bd->viewPacked) {
 			const uint32_t *pal = bd->viewPixels + 1;
 			const uint8_t *ix = (const uint8_t *)(pal + bd->viewPixels[0]);
@@ -427,16 +454,18 @@ uint32_t *BitmapData_pixelsNow(const BitmapData *cbd)
 				for (int32_t x = 0; x < width; x++)
 					out[x] = pal[row[x]];
 			}
-		} else
+		} else {
 			for (int32_t y = 0; y < height; y++)
 				memcpy(px + (size_t)y * (size_t)width, bd->viewPixels + (size_t)(bd->viewY + y) * (size_t)bd->viewStride + (size_t)bd->viewX,
 					(size_t)width * sizeof(uint32_t));
+		}
 		bd->viewPixels = NULL;
 		bd->viewOf = NULL;
 		bd->viewPacked = false;
 	} else {
-		if (BitmapData_viewHook != NULL && (size_t)width * (size_t)height >= 65536u)
+		if (BitmapData_viewHook != NULL && (size_t)width * (size_t)height >= 65536u) {
 			BitmapData_viewHook(bd); /* diagnosis: a big one-colour bitmap gets its pixels */
+		}
 		uint32_t fill = bd->lazyColor;
 		for (int32_t i = 0; i < width * height; i++)
 			px[i] = fill;
@@ -451,10 +480,12 @@ uint32_t *BitmapData_pixelsNow(const BitmapData *cbd)
 void BitmapData_unshare(BitmapData *bd)
 {
 	bd->pixelsShared = false;
-	if (bd->viewUnshares < 255)
+	if (bd->viewUnshares < 255) {
 		bd->viewUnshares++;
-	if (bd->pixels == NULL)
+	}
+	if (bd->pixels == NULL) {
 		return;
+	}
 	size_t n = (size_t)(bd->width ? bd->width : 1) * (size_t)(bd->height ? bd->height : 1);
 	uint32_t *px = as3_alloc_atomic_young(n * sizeof(uint32_t));
 	memcpy(px, bd->pixels, n * sizeof(uint32_t));
@@ -464,8 +495,9 @@ void BitmapData_unshare(BitmapData *bd)
 void BitmapData_fromEmbed(BitmapData *self, const char *embedName)
 {
 	const BitmapData *src = Embed_bitmapData(embedName);
-	if (self == NULL || src == NULL)
+	if (self == NULL || src == NULL) {
 		return;
+	}
 	settle_drop(self); /* every pixel is replaced */
 	self->width = src->width;
 	self->height = src->height;
@@ -494,9 +526,11 @@ void BitmapData_fromEmbed(BitmapData *self, const char *embedName)
 
 BitmapData *BitmapData_clone(const BitmapData *self)
 {
-	if (BITMAP_ONE_COLOUR(self) && !self->ctPending) /* never used: the copy is only its colour as well */
+	if (BITMAP_ONE_COLOUR(self) && !self->ctPending) { /* never used: the copy is only its colour as well */
 		return BitmapData_new(self->width, self->height, self->transparent, self->lazyColor);
+	}
 	BITMAP_SETTLE(self);
+	BITMAP_READ(self);
 	BitmapData *bd = BitmapData_new(self->width, self->height, self->transparent, 0);
 	BITMAP_PIXELS(bd);
 	memcpy(bd->pixels, self->pixels, (size_t)self->width * (size_t)self->height * sizeof(uint32_t));
@@ -508,8 +542,13 @@ BitmapData *BitmapData_clone(const BitmapData *self)
 
 static void dispose_now(BitmapData *self)
 {
-	if ((self->gpu != NULL || self->gpuSurface) && Gpu_releaseTexture != NULL)
+	if (self->cpuPatch != NULL && self->cpuPatch->gpu != NULL && Gpu_releaseTexture != NULL) {
+		Gpu_releaseTexture(self->cpuPatch); /* (the bitmap itself is the collector's) */
+	}
+	self->cpuPatch = NULL;
+	if ((self->gpu != NULL || self->gpuSurface) && Gpu_releaseTexture != NULL) {
 		Gpu_releaseTexture(self);
+	}
 	if (as3_gc_enabled) {
 		/* the game may still hold the bitmap (Flash keeps a disposed BitmapData as an object):
 		   it becomes an empty bitmap, its pixels are freed by the collector, the object itself
@@ -542,14 +581,16 @@ void BitmapData_flushDisposed(void)
 
 void BitmapData_dispose(BitmapData *self)
 {
-	if (self == NULL || self->disposed)
+	if (self == NULL || self->disposed) {
 		return;
+	}
 	self->disposed = true;
 	if (Gpu_recording) {
 		/* a GPU surface gives its video memory back at once: the next state's tile map needs it
 		   in this very frame (the bitmap itself may still be in the display list, so it waits) */
-		if (self->gpuSurface && Gpu_releaseTexture != NULL)
+		if (self->gpuSurface && Gpu_releaseTexture != NULL) {
 			Gpu_releaseTexture(self);
+		}
 		if (deferredCount == deferredCap) {
 			deferredCap = deferredCap ? deferredCap * 2 : 32;
 			/* as3_realloc, not realloc: the collector must see these bitmaps (malloc memory is not scanned) */
@@ -564,12 +605,15 @@ void BitmapData_dispose(BitmapData *self)
 
 uint32_t BitmapData_getPixel32(const BitmapData *self, int32_t x, int32_t y)
 {
+	BITMAP_READ(self);
 	/* a view or a packed bitmap with a pending colour transform as well: it read the pixel without the tint
 	   its GPU draws have (code scan KS-62). Its pixels are made then (rare: a read of a tinted view) */
-	if (self->pixels != NULL || self->ctPending)
+	if (self->pixels != NULL || self->ctPending) {
 		BITMAP_SETTLE(self);
-	if (x < 0 || y < 0 || x >= self->width || y >= self->height)
+	}
+	if (x < 0 || y < 0 || x >= self->width || y >= self->height) {
 		return 0;
+	}
 	uint32_t p = self->pixels != NULL ? self->pixels[y * self->width + x] :
 		self->viewPixels != NULL && self->viewPacked ? self->viewPixels[1 + ((const uint8_t *)(self->viewPixels + 1 + self->viewPixels[0]))[(size_t)(self->viewY + y) * (size_t)self->viewStride + (size_t)(self->viewX + x)]] :
 		self->viewPixels != NULL ? self->viewPixels[(size_t)(self->viewY + y) * (size_t)self->viewStride + (size_t)(self->viewX + x)] :
@@ -590,10 +634,12 @@ void BitmapData_setPixel32(BitmapData *self, int32_t x, int32_t y, uint32_t colo
 	BITMAP_SETTLE(self);
 	BITMAP_WRITTEN(self);
 	self->solid = false;
-	if (x < 0 || y < 0 || x >= self->width || y >= self->height)
+	if (x < 0 || y < 0 || x >= self->width || y >= self->height) {
 		return;
-	if (!self->transparent)
+	}
+	if (!self->transparent) {
 		color |= 0xFF000000u;
+	}
 	self->pixels[y * self->width + x] = color;
 }
 
@@ -602,8 +648,9 @@ void BitmapData_setPixel(BitmapData *self, int32_t x, int32_t y, uint32_t color)
 	BITMAP_SETTLE(self);
 	BITMAP_WRITTEN(self);
 	self->solid = false;
-	if (x < 0 || y < 0 || x >= self->width || y >= self->height)
+	if (x < 0 || y < 0 || x >= self->width || y >= self->height) {
 		return;
+	}
 	uint32_t *p = &self->pixels[y * self->width + x];
 	*p = (*p & 0xFF000000u) | (color & 0x00FFFFFFu);
 }
@@ -621,10 +668,10 @@ static IRect clip(Rectangle r, int32_t w, int32_t h)
 	c.y0 = (int32_t)floor(r.y);
 	c.x1 = (int32_t)floor(r.x + r.width);
 	c.y1 = (int32_t)floor(r.y + r.height);
-	if (c.x0 < 0) c.x0 = 0;
-	if (c.y0 < 0) c.y0 = 0;
-	if (c.x1 > w) c.x1 = w;
-	if (c.y1 > h) c.y1 = h;
+	if (c.x0 < 0) { c.x0 = 0; }
+	if (c.y0 < 0) { c.y0 = 0; }
+	if (c.x1 > w) { c.x1 = w; }
+	if (c.y1 > h) { c.y1 = h; }
 	return c;
 }
 
@@ -633,21 +680,25 @@ static void BitmapData_fillRect_impl(BitmapData *self, Rectangle rect, uint32_t 
 	BITMAP_PIXELS(self);
 	/* already filled with exactly this colour everywhere: nothing changes */
 	if (self->solid && rect.x <= 0 && rect.y <= 0 && rect.x + rect.width >= self->width && rect.y + rect.height >= self->height &&
-		self->solidColor == (self->transparent ? color : (color | 0xFF000000u)))
+		self->solidColor == (self->transparent ? color : (color | 0xFF000000u))) {
 		return;
+	}
 	bool rows = BitmapData_rowsUniform(self);
 	BITMAP_WRITTEN(self);
 	self->solid = rect.x <= 0 && rect.y <= 0 && rect.x + rect.width >= self->width && rect.y + rect.height >= self->height;
 	self->solidColor = self->transparent ? color : (color | 0xFF000000u);
 	IRect c = clip(rect, self->width, self->height);
-	if (!self->transparent)
+	if (!self->transparent) {
 		color |= 0xFF000000u;
-	if (c.x0 >= c.x1 || c.y0 >= c.y1)
+	}
+	if (c.x0 >= c.x1 || c.y0 >= c.y1) {
 		return;
+	}
 	if (c.x0 == 0 && c.x1 == self->width) {
 		BitmapData_fillSpan(self->pixels + c.y0 * self->width, color, (c.y1 - c.y0) * self->width);
-		if (rows)
+		if (rows) {
 			self->rowsGen = self->gen + 1;
+		}
 		return;
 	}
 	for (int32_t y = c.y0; y < c.y1; y++)
@@ -675,8 +726,9 @@ static inline uint32_t div_small(uint32_t x, uint32_t d)
 
 uint32_t Flash_divSmall(uint32_t x, uint32_t d)
 {
-	if (recip25[1] == 0)
+	if (recip25[1] == 0) {
 		recip25_init();
+	}
 	return div_small(x, d);
 }
 
@@ -691,10 +743,12 @@ static inline uint32_t div255(uint32_t x)
 static inline uint32_t over(uint32_t src, uint32_t dst, bool dstTransparent)
 {
 	uint32_t sa = src >> 24;
-	if (sa == 255)
+	if (sa == 255) {
 		return src;
-	if (sa == 0)
+	}
+	if (sa == 0) {
 		return dst;
+	}
 	uint32_t da = dstTransparent ? (dst >> 24) : 255;
 	if (da == 255) {
 		/* opaque destination (the camera buffer): oa = 255 and
@@ -709,10 +763,12 @@ static inline uint32_t over(uint32_t src, uint32_t dst, bool dstTransparent)
 		return 0xFF000000u | rb | div255(g) << 8;
 	}
 	uint32_t oa = sa + da * (255 - sa) / 255;
-	if (oa == 0)
+	if (oa == 0) {
 		return 0;
-	if (recip25[1] == 0)
+	}
+	if (recip25[1] == 0) {
 		recip25_init();
+	}
 	uint32_t ch[3];
 	for (int i = 0; i < 3; i++) {
 		uint32_t s = (src >> (16 - 8 * i)) & 255, d = (dst >> (16 - 8 * i)) & 255;
@@ -746,31 +802,33 @@ static void BitmapData_copyPixels_impl(BitmapData *self, const BitmapData *sourc
 	if (sy0 < 0) { h += sy0; dy0 -= sy0; sy0 = 0; }
 	if (dx0 < 0) { w += dx0; sx0 -= dx0; dx0 = 0; }
 	if (dy0 < 0) { h += dy0; sy0 -= dy0; dy0 = 0; }
-	if (sx0 + w > source->width) w = source->width - sx0;
-	if (sy0 + h > source->height) h = source->height - sy0;
-	if (dx0 + w > self->width) w = self->width - dx0;
-	if (dy0 + h > self->height) h = self->height - dy0;
-	if (w <= 0 || h <= 0)
+	if (sx0 + w > source->width) { w = source->width - sx0; }
+	if (sy0 + h > source->height) { h = source->height - sy0; }
+	if (dx0 + w > self->width) { w = self->width - dx0; }
+	if (dy0 + h > self->height) { h = self->height - dy0; }
+	if (w <= 0 || h <= 0) {
 		return;
+	}
 	uint32_t force = source->transparent ? 0 : 0xFF000000u;
 	/* a copy within one bitmap (Anodyne's glitch effect moves its camera buffer): the rows, and in one
 	   row the pixels, go in the order that reads each source pixel before it is written over; down by
 	   one row gave the first row four times (audit GFX-01, 2026-11-25) */
 	bool same = self == source;
-	if (!same && !mergeAlpha && w == self->width && h == self->height && BitmapData_rowsUniform(source))
+	if (!same && !mergeAlpha && w == self->width && h == self->height && BitmapData_rowsUniform(source)) {
 		self->rowsGen = self->gen + 1; /* (the writing below raises gen no more) */
+	}
 	bool upward = same && dy0 > sy0, leftward = same && dy0 == sy0 && dx0 > sx0;
 	for (int32_t jj = 0; jj < h; jj++) {
 		int32_t j = upward ? h - 1 - jj : jj;
 		const uint32_t *srow = &source->pixels[(sy0 + j) * source->width + sx0];
 		uint32_t *drow = &self->pixels[(dy0 + j) * self->width + dx0];
 		if (!mergeAlpha) {
-			if (self->transparent && !force)
+			if (self->transparent && !force) {
 				memmove(drow, srow, (size_t)w * sizeof(uint32_t));
-			else if (leftward)
+			} else if (leftward) {
 				for (int32_t i = w - 1; i >= 0; i--)
 					drow[i] = srow[i] | 0xFF000000u; /* (an opaque source or target) */
-			else {
+			} else {
 				int32_t i = 0;
 				for (; !same && i + 4 <= w; i += 4) { /* (within one bitmap the rows may overlap: one after the other) */
 					uint32_t p0 = srow[i], p1 = srow[i + 1], p2 = srow[i + 2], p3 = srow[i + 3];
@@ -786,20 +844,23 @@ static void BitmapData_copyPixels_impl(BitmapData *self, const BitmapData *sourc
 			int32_t i = leftward ? w - 1 - ii : ii;
 			uint32_t sp = srow[i] | force;
 			uint32_t sa = sp >> 24;
-			if (sa == 255)
+			if (sa == 255) {
 				drow[i] = sp;
-			else if (sa != 0)
+			} else if (sa != 0) {
 				drow[i] = over(sp, drow[i], self->transparent);
+			}
 		}
 	}
 }
 
 static inline uint32_t clamp255(Number v)
 {
-	if (v <= 0)
+	if (v <= 0) {
 		return 0;
-	if (v >= 255)
+	}
+	if (v >= 255) {
 		return 255;
+	}
 	return (uint32_t)v;
 }
 
@@ -853,32 +914,45 @@ static void BitmapData_colorTransform_impl(BitmapData *self, Rectangle rect, con
 
 NativeBlendMode BlendMode_fromString(const char *blend)
 {
-	if (blend == NULL || as3_streq(blend, "normal"))
+	if (blend == NULL || as3_streq(blend, "normal")) {
 		return BLEND_NORMAL;
-	if (as3_streq(blend, "multiply"))
+	}
+	if (as3_streq(blend, "multiply")) {
 		return BLEND_MULTIPLY;
-	if (as3_streq(blend, "screen"))
+	}
+	if (as3_streq(blend, "screen")) {
 		return BLEND_SCREEN;
-	if (as3_streq(blend, "add"))
+	}
+	if (as3_streq(blend, "add")) {
 		return BLEND_ADD;
-	if (as3_streq(blend, "overlay"))
+	}
+	if (as3_streq(blend, "overlay")) {
 		return BLEND_OVERLAY;
-	if (as3_streq(blend, "hardlight"))
+	}
+	if (as3_streq(blend, "hardlight")) {
 		return BLEND_HARDLIGHT;
-	if (as3_streq(blend, "lighten"))
+	}
+	if (as3_streq(blend, "lighten")) {
 		return BLEND_LIGHTEN;
-	if (as3_streq(blend, "darken"))
+	}
+	if (as3_streq(blend, "darken")) {
 		return BLEND_DARKEN;
-	if (as3_streq(blend, "difference"))
+	}
+	if (as3_streq(blend, "difference")) {
 		return BLEND_DIFFERENCE;
-	if (as3_streq(blend, "subtract"))
+	}
+	if (as3_streq(blend, "subtract")) {
 		return BLEND_SUBTRACT;
-	if (as3_streq(blend, "invert"))
+	}
+	if (as3_streq(blend, "invert")) {
 		return BLEND_INVERT;
-	if (as3_streq(blend, "alpha"))
+	}
+	if (as3_streq(blend, "alpha")) {
 		return BLEND_ALPHA;
-	if (as3_streq(blend, "erase"))
+	}
+	if (as3_streq(blend, "erase")) {
 		return BLEND_ERASE;
+	}
 	return BLEND_NORMAL; /* "normal", "layer" (a layer is the same in BitmapData.draw), "shader" */
 }
 
@@ -903,18 +977,21 @@ static inline uint32_t blend_channel(NativeBlendMode mode, uint32_t s, uint32_t 
    model that Flash's blend modes follow. */
 static inline uint32_t blend(NativeBlendMode mode, uint32_t src, uint32_t dst, bool dstTransparent)
 {
-	if (mode == BLEND_NORMAL)
+	if (mode == BLEND_NORMAL) {
 		return over(src, dst, dstTransparent);
+	}
 	uint32_t sa = src >> 24;
 	if (mode == BLEND_ALPHA || mode == BLEND_ERASE) {
 		/* only the destination's alpha changes; an opaque bitmap has none to change (Flash) */
-		if (!dstTransparent)
+		if (!dstTransparent) {
 			return dst;
+		}
 		uint32_t f = mode == BLEND_ALPHA ? sa : 255 - sa;
 		return (((dst >> 24) * f / 255) << 24) | (dst & 0xFFFFFFu);
 	}
-	if (sa == 0)
+	if (sa == 0) {
 		return dst;
+	}
 	uint32_t da = dstTransparent ? (dst >> 24) : 255;
 	uint32_t mixed = 0;
 	if (da == 255) {
@@ -973,8 +1050,9 @@ static uint32_t sample_bilinear(const BitmapData *src, Number x, Number y)
 	Number acc[4] = {0, 0, 0, 0};
 	for (int k = 0; k < 4; k++) {
 		int32_t sx = x0 + (k & 1), sy = y0 + (k >> 1);
-		if (sx < 0 || sy < 0 || sx >= src->width || sy >= src->height)
+		if (sx < 0 || sy < 0 || sx >= src->width || sy >= src->height) {
 			continue;
+		}
 		uint32_t p = src->pixels[sy * src->width + sx];
 		Number a = src->transparent ? (p >> 24) : 255;
 		Number w = ((k & 1) ? wx : 1 - wx) * ((k >> 1) ? wy : 1 - wy) * a;
@@ -983,8 +1061,9 @@ static uint32_t sample_bilinear(const BitmapData *src, Number x, Number y)
 		acc[2] += w * ((p >> 8) & 255);
 		acc[3] += w * (p & 255);
 	}
-	if (acc[0] <= 0)
+	if (acc[0] <= 0) {
 		return 0;
+	}
 	uint32_t a = (uint32_t)(acc[0] + 0.5), r = (uint32_t)(acc[1] / acc[0] + 0.5), g = (uint32_t)(acc[2] / acc[0] + 0.5),
 		b = (uint32_t)(acc[3] / acc[0] + 0.5);
 	a = a > 255 ? 255 : a, r = r > 255 ? 255 : r, g = g > 255 ? 255 : g, b = b > 255 ? 255 : b;
@@ -997,10 +1076,11 @@ static uint32_t sample_bilinear(const BitmapData *src, Number x, Number y)
 static inline void draw_over(uint32_t *d, uint32_t sp, bool dstTransparent)
 {
 	uint32_t a = sp >> 24;
-	if (a == 255)
+	if (a == 255) {
 		*d = sp;
-	else if (a != 0)
+	} else if (a != 0) {
 		*d = over(sp, *d, dstTransparent);
+	}
 }
 
 static void BitmapData_draw_impl(BitmapData *self, const BitmapData *source, const Matrix *matrix,
@@ -1012,10 +1092,12 @@ static void BitmapData_draw_impl(BitmapData *self, const BitmapData *source, con
 	self->solid = false;
 	Matrix m = matrix ? *matrix : Matrix_new();
 	Number det = m.a * m.d - m.b * m.c;
-	if (det == 0)
+	if (det == 0) {
 		return;
-	if (source == self) /* drawn onto itself: from a copy, as GFX-01 */
+	}
+	if (source == self) { /* drawn onto itself: from a copy, as GFX-01 */
 		source = BitmapData_clone(source);
+	}
 	/* Fast path: translation without clipping (most sprite draws). A smoothed draw at a fractional place
 	   is filtered below: rounded here it gave another picture than the same draw with a clip rectangle
 	   that cut nothing (audit GFX-06, 2026-11-25). */
@@ -1025,8 +1107,9 @@ static void BitmapData_draw_impl(BitmapData *self, const BitmapData *source, con
 		NativeBlendMode fmode = BlendMode_fromString(blendMode);
 		for (int32_t sy = 0; sy < source->height; sy++) {
 			int32_t y = sy + oy;
-			if (y < 0 || y >= self->height)
+			if (y < 0 || y >= self->height) {
 				continue;
+			}
 			const uint32_t *srow = &source->pixels[sy * source->width];
 			uint32_t *drow = &self->pixels[y * self->width];
 			if (fmode == BLEND_NORMAL && colorTransform == NULL) {
@@ -1038,19 +1121,23 @@ static void BitmapData_draw_impl(BitmapData *self, const BitmapData *source, con
 			}
 			if (colorTransform == NULL) {
 				int32_t s0 = ox < 0 ? -ox : 0, s1 = self->width - ox < source->width ? self->width - ox : source->width;
-				if (s1 > s0)
+				if (s1 > s0) {
 					blend_row(fmode, drow + s0 + ox, srow + s0, s1 - s0, source->transparent ? 0 : 0xFF000000u, self->transparent);
+				}
 				continue;
 			}
 			for (int32_t sx = 0; sx < source->width; sx++) {
 				int32_t x = sx + ox;
-				if (x < 0 || x >= self->width)
+				if (x < 0 || x >= self->width) {
 					continue;
+				}
 				uint32_t sp = srow[sx];
-				if (!source->transparent)
+				if (!source->transparent) {
 					sp |= 0xFF000000u;
-				if (colorTransform)
+				}
+				if (colorTransform) {
 					sp = apply_ct(sp, colorTransform);
+				}
 				drow[x] = blend(fmode, sp, drow[x], self->transparent);
 			}
 		}
@@ -1062,10 +1149,10 @@ static void BitmapData_draw_impl(BitmapData *self, const BitmapData *source, con
 	Number minx = INFINITY, miny = INFINITY, maxx = -INFINITY, maxy = -INFINITY;
 	for (int i = 0; i < 4; i++) {
 		Number x = m.a * xs[i] + m.c * ys[i] + m.tx, y = m.b * xs[i] + m.d * ys[i] + m.ty;
-		if (x < minx) minx = x;
-		if (x > maxx) maxx = x;
-		if (y < miny) miny = y;
-		if (y > maxy) maxy = y;
+		if (x < minx) { minx = x; }
+		if (x > maxx) { maxx = x; }
+		if (y < miny) { miny = y; }
+		if (y > maxy) { maxy = y; }
 	}
 	Rectangle bounds = {minx, miny, maxx - minx + 1, maxy - miny + 1};
 	if (clipRect) { /* the clip first: every way below draws inside it */
@@ -1093,8 +1180,9 @@ static void BitmapData_draw_impl(BitmapData *self, const BitmapData *source, con
 		}
 		for (int32_t y = c.y0; y < c.y1; y++) {
 			Number syf = (y + 0.5 - m.ty) / m.d - 0.5;
-			if (syf + 0.5 < 0 || syf + 0.5 >= source->height)
+			if (syf + 0.5 < 0 || syf + 0.5 >= source->height) {
 				continue;
+			}
 			int32_t fy = (int32_t)floor(syf * 65536.0);
 			fy = fy < 0 ? 0 : fy > maxY ? maxY : fy;
 			int32_t y0 = fy >> 16, y1 = y0 + 1 < source->height ? y0 + 1 : y0;
@@ -1103,8 +1191,9 @@ static void BitmapData_draw_impl(BitmapData *self, const BitmapData *source, con
 			uint32_t *drow = &self->pixels[y * self->width];
 			for (int32_t x = c.x0; x < c.x1; x++) {
 				int32_t fx = fxs[x - c.x0];
-				if (fx < 0)
+				if (fx < 0) {
 					continue;
+				}
 				int32_t x0 = fx >> 16, x1 = x0 + 1 < source->width ? x0 + 1 : x0;
 				uint32_t wx = ((uint32_t)fx >> 8) & 255;
 				uint32_t p00 = row0[x0], p10 = row0[x1], p01 = row1[x0], p11 = row1[x1];
@@ -1123,8 +1212,9 @@ static void BitmapData_draw_impl(BitmapData *self, const BitmapData *source, con
 					/* interpolate with colours weighted by their alpha (premultiplied) */
 					uint32_t a00 = p00 >> 24, a10 = p10 >> 24, a01 = p01 >> 24, a11 = p11 >> 24;
 					uint32_t aw = (a00 * w00 + a10 * w10 + a01 * w01 + a11 * w11) >> 8; /* alpha * 256 */
-					if (aw == 0)
+					if (aw == 0) {
 						continue;
+					}
 					uint32_t k00 = (a00 * w00) >> 8, k10 = (a10 * w10) >> 8, k01 = (a01 * w01) >> 8, k11 = (a11 * w11) >> 8;
 					uint32_t r = (((p00 >> 16) & 255) * k00 + ((p10 >> 16) & 255) * k10 + ((p01 >> 16) & 255) * k01 + ((p11 >> 16) & 255) * k11) / aw;
 					uint32_t g = (((p00 >> 8) & 255) * k00 + ((p10 >> 8) & 255) * k10 + ((p01 >> 8) & 255) * k01 + ((p11 >> 8) & 255) * k11) / aw;
@@ -1132,8 +1222,9 @@ static void BitmapData_draw_impl(BitmapData *self, const BitmapData *source, con
 					uint32_t a = aw >> 8;
 					sp = ((a > 255 ? 255 : a) << 24) | ((r > 255 ? 255 : r) << 16) | ((g > 255 ? 255 : g) << 8) | (b > 255 ? 255 : b);
 				}
-				if (colorTransform)
+				if (colorTransform) {
 					sp = apply_ct(sp, colorTransform);
+				}
 				drow[x] = blend(amode, sp, drow[x], self->transparent);
 			}
 		}
@@ -1149,28 +1240,33 @@ static void BitmapData_draw_impl(BitmapData *self, const BitmapData *source, con
 			cols[x - c.x0] = (int32_t)floor((x + 0.5 - m.tx) / m.a);
 		for (int32_t y = c.y0; y < c.y1; y++) {
 			int32_t sy = (int32_t)floor((y + 0.5 - m.ty) / m.d);
-			if (sy < 0 || sy >= source->height)
+			if (sy < 0 || sy >= source->height) {
 				continue;
+			}
 			const uint32_t *srow = &source->pixels[sy * source->width];
 			uint32_t *drow = &self->pixels[y * self->width];
 			if (amode == BLEND_NORMAL && colorTransform == NULL) {
 				uint32_t force = source->transparent ? 0 : 0xFF000000u;
 				for (int32_t x = c.x0; x < c.x1; x++) {
 					int32_t sx = cols[x - c.x0];
-					if ((uint32_t)sx < (uint32_t)source->width)
+					if ((uint32_t)sx < (uint32_t)source->width) {
 						draw_over(&drow[x], srow[sx] | force, self->transparent);
+					}
 				}
 				continue;
 			}
 			for (int32_t x = c.x0; x < c.x1; x++) {
 				int32_t sx = cols[x - c.x0];
-				if (sx < 0 || sx >= source->width)
+				if (sx < 0 || sx >= source->width) {
 					continue;
+				}
 				uint32_t sp = srow[sx];
-				if (!source->transparent)
+				if (!source->transparent) {
 					sp |= 0xFF000000u;
-				if (colorTransform)
+				}
+				if (colorTransform) {
 					sp = apply_ct(sp, colorTransform);
+				}
 				drow[x] = blend(amode, sp, drow[x], self->transparent);
 			}
 		}
@@ -1188,21 +1284,26 @@ static void BitmapData_draw_impl(BitmapData *self, const BitmapData *source, con
 			if (smoothing) {
 				/* smoothing=true (a rotated or clipped draw, FlxBloom's spinning squares): bilinear, as
 				   Flash and the GPU do; it was nearest here. Outside the source is transparent: soft edges */
-				if (fx < -0.5 || fy < -0.5 || fx > source->width + 0.5 || fy > source->height + 0.5)
+				if (fx < -0.5 || fy < -0.5 || fx > source->width + 0.5 || fy > source->height + 0.5) {
 					continue;
+				}
 				s = sample_bilinear(source, fx - 0.5, fy - 0.5);
-				if ((s >> 24) == 0)
+				if ((s >> 24) == 0) {
 					continue;
+				}
 			} else {
 				int32_t sx = (int32_t)floor(fx), sy = (int32_t)floor(fy);
-				if (sx < 0 || sy < 0 || sx >= source->width || sy >= source->height)
+				if (sx < 0 || sy < 0 || sx >= source->width || sy >= source->height) {
 					continue;
+				}
 				s = source->pixels[sy * source->width + sx];
-				if (!source->transparent)
+				if (!source->transparent) {
 					s |= 0xFF000000u;
+				}
 			}
-			if (colorTransform)
+			if (colorTransform) {
 				s = apply_ct(s, colorTransform);
+			}
 			uint32_t *d = &self->pixels[y * self->width + x];
 			*d = blend(mode, s, *d, self->transparent);
 		}
@@ -1217,8 +1318,9 @@ void BitmapData_noise(BitmapData *self, int32_t randomSeed, uint32_t low, uint32
 	BITMAP_WRITTEN(self);
 	self->solid = false;
 	uint32_t state = (uint32_t)randomSeed;
-	if (state == 0)
+	if (state == 0) {
 		state = 1;
+	}
 	uint32_t range = high >= low ? high - low + 1 : 1;
 	/* The ARM11 has no divide instruction: the two remainders per channel were library calls (a 64-bit
 	   one), ~4 us a pixel, Kingdom's 288x160 noise at the start of PlayState ~190 ms on the 3DS
@@ -1230,16 +1332,17 @@ void BitmapData_noise(BitmapData *self, int32_t randomSeed, uint32_t low, uint32
 		for (int k = 0; k < 4; k++) {
 			uint64_t p = (uint64_t)state * 16807u;
 			uint32_t m = (uint32_t)(p & 0x7FFFFFFFu) + (uint32_t)(p >> 31);
-			if (m >= 2147483647u)
+			if (m >= 2147483647u) {
 				m -= 2147483647u;
+			}
 			state = m;
 			v[k] = low + (mask || range == 1 ? state & mask : state % range);
 		}
 		uint32_t a = self->transparent && (channelOptions & 8) ? v[3] : 255;
 		uint32_t r, g, b;
-		if (grayScale)
+		if (grayScale) {
 			r = g = b = v[0];
-		else {
+		} else {
 			r = (channelOptions & 1) ? v[0] : 0;
 			g = (channelOptions & 2) ? v[1] : 0;
 			b = (channelOptions & 4) ? v[2] : 0;
@@ -1290,11 +1393,13 @@ static bool embed_inflate(FILE *f, uint32_t zlen, uint8_t *dst, size_t n)
 /* n bytes of an image's data into dst: as they are in the file, or inflated (EMBED_DEFLATE) */
 static bool embed_data(FILE *f, bool deflated, uint8_t *dst, size_t n)
 {
-	if (!deflated)
+	if (!deflated) {
 		return fread(dst, 1, n, f) == n;
+	}
 	uint32_t sizes[2];
-	if (fread(sizes, sizeof sizes, 1, f) != 1 || sizes[1] != n)
+	if (fread(sizes, sizeof sizes, 1, f) != 1 || sizes[1] != n) {
 		return false;
+	}
 	return embed_inflate(f, sizes[0], dst, n);
 }
 
@@ -1303,8 +1408,9 @@ static uint8_t *embed_rest(FILE *f, bool deflated, size_t *bytes)
 {
 	if (deflated) {
 		uint32_t sizes[2];
-		if (fread(sizes, sizeof sizes, 1, f) != 1)
+		if (fread(sizes, sizeof sizes, 1, f) != 1) {
 			return NULL;
+		}
 		uint8_t *out = malloc((size_t)sizes[1] + 4);
 		if (out != NULL && !embed_inflate(f, sizes[0], out, sizes[1])) {
 			free(out);
@@ -1354,11 +1460,13 @@ static void embed_cache_drop(void)
 static EmbedImage *embed_entry(const char *embedName)
 {
 	for (EmbedImage *e = embedImages; e != NULL; e = e->next)
-		if (strcmp(e->name, embedName) == 0)
+		if (strcmp(e->name, embedName) == 0) {
 			return e;
+		}
 	EmbedImage *e = calloc(1, sizeof *e);
-	if (e == NULL)
+	if (e == NULL) {
 		return NULL;
+	}
 	e->name = malloc(strlen(embedName) + 1);
 	if (e->name == NULL) {
 		free(e);
@@ -1378,10 +1486,11 @@ static bool embed_read(const char *embedName, EmbedImage *e, uint32_t *(*pixelsF
 	FILE *f = fopen(path, "rb");
 	uint32_t header[2] = {0, 0};
 	if (f == NULL || fread(header, sizeof header, 1, f) != 1) {
-		if (f == NULL)
+		if (f == NULL) {
 			fprintf(stderr, "missing embedded image %s\n", path);
-		else
+		} else {
 			fclose(f);
+		}
 		e->missing = true;
 		return false;
 	}
@@ -1417,25 +1526,27 @@ static bool embed_read(const char *embedName, EmbedImage *e, uint32_t *(*pixelsF
 				free(block);
 			}
 		}
-	} else if (!rle)
+	} else if (!rle) {
 		o = embed_data(f, deflated, (uint8_t *)px, n * sizeof(uint32_t)) ? n : 0;
-	else {
+	} else {
 		size_t bytes = 0;
 		uint32_t *code = (uint32_t *)embed_rest(f, deflated, &bytes);
 		size_t got = code != NULL ? bytes / 4 : 0, k = 0;
 		while (k < got && o < n) {
 			uint32_t t = code[k++];
 			size_t cnt = t & 0x7FFFFFFFu;
-			if (cnt > n - o)
+			if (cnt > n - o) {
 				cnt = n - o;
+			}
 			if (t & 0x80000000u) {
 				uint32_t v = k < got ? code[k++] : 0;
 				uint32_t *d = px + o;
 				for (size_t j = 0; j < cnt; j++)
 					d[j] = v;
 			} else {
-				if (cnt > got - k)
+				if (cnt > got - k) {
 					cnt = got - k;
+				}
 				memcpy(px + o, code + k, cnt * sizeof *px);
 				k += cnt;
 			}
@@ -1484,12 +1595,14 @@ static uint32_t *pixels_cache(EmbedImage *e, void *arg)
 {
 	(void)arg;
 	size_t bytes = (size_t)e->width * e->height * sizeof(uint32_t);
-	if (embedCacheOff || bytes > EMBED_CACHE_ONE || embedCacheBytes + bytes > EMBED_CACHE_BYTES)
+	if (embedCacheOff || bytes > EMBED_CACHE_ONE || embedCacheBytes + bytes > EMBED_CACHE_BYTES) {
 		return NULL;
+	}
 	as3_gc_squeeze_hook = embed_cache_drop;
 	e->pixels = malloc(bytes);
-	if (e->pixels != NULL)
+	if (e->pixels != NULL) {
 		embedCacheBytes += bytes;
+	}
 	return e->pixels;
 }
 
@@ -1502,8 +1615,9 @@ static uint32_t *embed_read_packed(const char *embedName, EmbedImage *e, uint32_
 	FILE *f = fopen(path, "rb");
 	uint32_t header[3] = {0, 0, 0};
 	if (f == NULL || fread(header, sizeof(uint32_t), 2, f) != 2) {
-		if (f != NULL)
+		if (f != NULL) {
 			fclose(f);
+		}
 		return NULL;
 	}
 	if (!embed_size_ok(header[0] & EMBED_WIDTH, header[1])) { /* (KS-61) */
@@ -1524,8 +1638,9 @@ static uint32_t *embed_read_packed(const char *embedName, EmbedImage *e, uint32_
 	if (block != NULL) {
 		block[0] = header[2];
 		if (fread(block + 1, sizeof(uint32_t), header[2], f) != header[2] || !embed_data(f, deflated, (uint8_t *)(block + 1 + header[2]), n)) {
-			if (into == NULL)
+			if (into == NULL) {
 				free(block);
+			}
 			block = NULL;
 		}
 	}
@@ -1542,18 +1657,21 @@ static BitmapData *embed_packed(const char *embedName, EmbedImage *e)
 #ifdef FLASH_NO_PALETTE_LOAD /* diagnosis: palette images read as 32-bit pixels (to compare) */
 	return NULL;
 #endif
-	if (!BitmapData_packing || (e->sized && !e->palette))
+	if (!BitmapData_packing || (e->sized && !e->palette)) {
 		return NULL;
+	}
 	uint32_t *fresh = NULL; /* read now (malloc), not kept: copied into the bitmap, then freed */
 	if (e->packed == NULL && !e->sized) {
 		fresh = embed_read_packed(embedName, e, NULL, 0); /* the first time: its size and kind */
-		if (fresh == NULL)
+		if (fresh == NULL) {
 			return NULL;
+		}
 	}
 	if (e->packed == NULL && !embedCacheOff && e->packedBytes <= EMBED_CACHE_ONE &&
 		embedCacheBytes + e->packedBytes <= EMBED_CACHE_BYTES) {
-		if (fresh == NULL)
+		if (fresh == NULL) {
 			fresh = embed_read_packed(embedName, e, NULL, 0);
+		}
 		if (fresh != NULL) {
 			as3_gc_squeeze_hook = embed_cache_drop;
 			e->packed = fresh; /* kept from now on */
@@ -1563,12 +1681,13 @@ static BitmapData *embed_packed(const char *embedName, EmbedImage *e)
 	}
 	BitmapData *bd = BitmapData_new((int32_t)e->width, (int32_t)e->height, true, 0);
 	uint32_t *copy = as3_alloc_atomic(e->packedBytes);
-	if (fresh != NULL)
+	if (fresh != NULL) {
 		memcpy(copy, fresh, e->packedBytes);
-	else if (e->packed != NULL) /* making bd may have run out of memory and dropped the kept block */
+	} else if (e->packed != NULL) { /* making bd may have run out of memory and dropped the kept block */
 		memcpy(copy, e->packed, e->packedBytes);
-	else if (embed_read_packed(embedName, e, copy, e->packedBytes) == NULL)
+	} else if (embed_read_packed(embedName, e, copy, e->packedBytes) == NULL) {
 		return NULL;
+	}
 	free(fresh);
 	bd->solid = false;
 	as3_store_ptr(&bd->packed, copy);
@@ -1579,13 +1698,16 @@ BitmapData *Embed_bitmapData(const char *embedName)
 {
 	/* "/assets/gfx/bunny.png" -> <root>/assets/gfx/bunny.png.argb */
 	EmbedImage *e = embed_entry(embedName);
-	if (e == NULL || e->missing)
+	if (e == NULL || e->missing) {
 		return BitmapData_new(1, 1, true, 0xFFFF00FFu);
+	}
 	BitmapData *packed = embed_packed(embedName, e);
-	if (packed != NULL)
+	if (packed != NULL) {
 		return packed;
-	if (e->pixels == NULL && e->sized && (size_t)e->width * e->height * 4u <= EMBED_CACHE_ONE)
+	}
+	if (e->pixels == NULL && e->sized && (size_t)e->width * e->height * 4u <= EMBED_CACHE_ONE) {
 		embed_read(embedName, e, pixels_cache, NULL); /* the second time: kept from now on */
+	}
 	if (e->pixels != NULL) {
 		BitmapData *bd = BitmapData_new((int32_t)e->width, (int32_t)e->height, true, 0);
 		/* making it may have run out of memory and dropped the kept pixels (embed_cache_drop) */
@@ -1598,24 +1720,27 @@ BitmapData *Embed_bitmapData(const char *embedName)
 		return bd;
 	}
 	BitmapData *bd = NULL;
-	if (!embed_read(embedName, e, pixels_new_bitmap, &bd) || bd == NULL)
+	if (!embed_read(embedName, e, pixels_new_bitmap, &bd) || bd == NULL) {
 		return BitmapData_new(1, 1, true, 0xFFFF00FFu);
+	}
 	return bd;
 }
 
 bool Embed_exists(const char *embedName)
 {
 	EmbedImage *e = embed_entry(embedName);
-	if (e != NULL && !e->sized && !e->missing)
+	if (e != NULL && !e->sized && !e->missing) {
 		embed_read(embedName, e, NULL, NULL);
+	}
 	return e != NULL && !e->missing;
 }
 
 int32_t Embed_bitmapWidth(const char *embedName)
 {
 	EmbedImage *e = embed_entry(embedName);
-	if (e != NULL && !e->sized && !e->missing)
+	if (e != NULL && !e->sized && !e->missing) {
 		embed_read(embedName, e, NULL, NULL);
+	}
 	return e == NULL || e->missing ? 1 : (int32_t)e->width;
 }
 
@@ -1634,10 +1759,12 @@ int32_t Stereo_enter(float depth)
 {
 	int32_t was = Stereo_dx;
 	Stereo_wanted = true;
-	if (depth > 1)
+	if (depth > 1) {
 		depth = 1;
-	if (depth < -1)
+	}
+	if (depth < -1) {
 		depth = -1;
+	}
 	Stereo_dx = Stereo_maxShift > 0 ? (int32_t)floorf(depth * (float)Stereo_maxShift + 0.5f) : 0;
 	return was;
 }
@@ -1654,10 +1781,12 @@ void Stereo_leave(int32_t was)
 static void cpu_call(const char *kind, const BitmapData *source, const BitmapData *self)
 {
 	static int on = -1;
-	if (on < 0)
+	if (on < 0) {
 		on = getenv("FLASH_CPU_CALLS") != NULL;
-	if (!on || !Gpu_recording) /* the game's frame, not the PC's reference player */
+	}
+	if (!on || !Gpu_recording) { /* the game's frame, not the PC's reference player */
 		return;
+	}
 	/* why the target is not a GPU surface: noauto (demoted for good), shown = how often it was seen new */
 	fprintf(stderr, "CPUCALL %s %dx%d -> %dx%d%s%s%s shown%d %p\n", kind, source ? (int)source->width : 0,
 		source ? (int)source->height : 0, (int)self->width, (int)self->height, self->gpuSurface ? " surface" : "",
@@ -1678,8 +1807,9 @@ static const BitmapData *stereo_source(const BitmapData *source)
 		BITMAP_PIXELS(source->stereoTwin);
 		return source->stereoTwin;
 	}
-	if (source == Stereo_left)
+	if (source == Stereo_left) {
 		return NULL;
+	}
 	return source;
 }
 
@@ -1695,8 +1825,9 @@ static bool lazy_whole(const BitmapData *self)
 
 static void lazy_recolour(BitmapData *self, uint32_t color)
 {
-	if (self->solid && self->solidColor == color)
+	if (self->solid && self->solidColor == color) {
 		return; /* already this colour everywhere: nothing changes */
+	}
 	BITMAP_WRITTEN(self);
 	self->recGen++;
 	self->lazyColor = self->solidColor = color;
@@ -1713,15 +1844,18 @@ void BitmapData_fillRect(BitmapData *self, Rectangle rect, uint32_t color)
 	}
 	/* the GPU stage picture: a recorded fill needs no CPU pixels (they were never more than the first fill:
 	   800x480, 1.5 MB on the 3DS for nothing, Snailiad 2026-11-22) */
-	if (self == Gpu_screen && self->pixels == NULL && Gpu_fillRect(self, rect, color))
+	if (self == Gpu_screen && self->pixels == NULL && Gpu_fillRect(self, rect, color)) {
 		return;
+	}
 	BITMAP_PIXELS(self);
-	if (Gpu_fillRect(self, rect, color))
+	if (Gpu_fillRect(self, rect, color)) {
 		return;
-	if (covers(self, rect))
+	}
+	if (covers(self, rect)) {
 		settle_drop(self);
-	else
+	} else {
 		BITMAP_SETTLE(self);
+	}
 	cpu_call("fill", NULL, self);
 	uint32_t g0 = self->gen;
 	BitmapData_fillRect_impl(self, rect, color);
@@ -1744,19 +1878,23 @@ static bool copy_as_view(BitmapData *self, const BitmapData *source, Rectangle r
 #ifdef FLASH_NO_VIEWS
 	return false; /* diagnosis: build without views (PORT_CFLAGS=-DFLASH_NO_VIEWS) */
 #endif
-	if (!BitmapData_lazyPixels || !as3_gc_enabled || mergeAlpha || source == self)
+	if (!BitmapData_lazyPixels || !as3_gc_enabled || mergeAlpha || source == self) {
 		return false;
+	}
 	/* without pixels: never used, or already a view (lazy_whole without the view test) */
 	if (self->pixels != NULL || self->gpuSurface || self->gpuView || self == Gpu_screen ||
-		(Stereo_twins && self->stereoTwin != NULL) || self == Stereo_left || self == Stereo_right)
+		(Stereo_twins && self->stereoTwin != NULL) || self == Stereo_left || self == Stereo_right) {
 		return false;
+	}
 	if (source->gpuSurface || source->gpuView || source->gpuAuto || source == Gpu_screen || source->ctPending ||
 		(Stereo_twins && source->stereoTwin != NULL) || source == Stereo_left || source == Stereo_right ||
-		self->transparent != source->transparent || source->disposed || source->viewUnshares >= 4 /* written often: copies */)
+		self->transparent != source->transparent || source->disposed || source->viewUnshares >= 4 /* written often: copies */) {
 		return false;
+	}
 	if (at.x != 0 || at.y != 0 || r.width != self->width || r.height != self->height || r.x != floor(r.x) || r.y != floor(r.y) ||
-		r.x < 0 || r.y < 0 || r.x + r.width > source->width || r.y + r.height > source->height || self->width <= 0 || self->height <= 0)
+		r.x < 0 || r.y < 0 || r.x + r.width > source->width || r.y + r.height > source->height || self->width <= 0 || self->height <= 0) {
 		return false;
+	}
 	uint32_t *block;
 	bool packedBlock = false;
 	const void *of = source;
@@ -1764,17 +1902,19 @@ static bool copy_as_view(BitmapData *self, const BitmapData *source, Rectangle r
 	if (source->pixels != NULL) {
 		block = source->pixels, stride = source->width;
 		((BitmapData *)source)->pixelsShared = true; /* its next write copies first (BITMAP_OWN) */
-	} else if (source->packed != NULL) /* packed: a view of the packed block (never written) */
+	} else if (source->packed != NULL) { /* packed: a view of the packed block (never written) */
 		block = source->packed, stride = source->width, packedBlock = true;
-	else if (source->viewPixels != NULL) { /* a view of a view: the same block */
+	} else if (source->viewPixels != NULL) { /* a view of a view: the same block */
 		block = source->viewPixels, stride = source->viewStride, x += source->viewX, y += source->viewY, packedBlock = source->viewPacked;
 		of = source->viewOf;
-	} else
+	} else {
 		return false; /* one colour: copyPixels made it a fill above */
+	}
 	const Number key[6] = {r.x, r.y, r.width, r.height, at.x, at.y};
 	if (self->viewPixels == block && self->viewX == x && self->viewY == y && self->viewStride == stride && !self->ctPending &&
-		self->viewPacked == packedBlock)
+		self->viewPacked == packedBlock) {
 		return true; /* the same view again (calcFrame every frame): nothing changed */
+	}
 	settle_drop(self); /* a pending tint: every pixel is replaced */
 	BITMAP_WRITTEN(self);
 	self->recGen++;
@@ -1802,10 +1942,12 @@ static bool copy_as_view(BitmapData *self, const BitmapData *source, Rectangle r
 static const BitmapData *view_root(const BitmapData *v)
 {
 	const BitmapData *of = v->viewOf;
-	if (v->pixels != NULL || v->viewPixels == NULL || of == NULL || of->disposed || v->ctPending)
+	if (v->pixels != NULL || v->viewPixels == NULL || of == NULL || of->disposed || v->ctPending) {
 		return NULL;
-	if (v->viewPacked ? of->packed != v->viewPixels : of->pixels != v->viewPixels)
+	}
+	if (v->viewPacked ? of->packed != v->viewPixels : of->pixels != v->viewPixels) {
 		return NULL;
+	}
 	return of;
 }
 
@@ -1816,39 +1958,45 @@ static const BitmapData *view_root(const BitmapData *v)
    2026-11-28; tests @gfx_frame_view). Its source rectangle is cut to the view as copyPixels_impl cuts it. */
 static bool view_copy_gpu(BitmapData *self, const BitmapData *source, Rectangle r, Point p, bool mergeAlpha)
 {
-	if (!Gpu_records(self) || source == self)
+	if (!Gpu_records(self) || source == self) {
 		return false;
+	}
 	const BitmapData *of = view_root(source);
-	if (of == NULL || of->gpuSurface || of->gpuView || of == Gpu_screen)
+	if (of == NULL || of->gpuSurface || of->gpuView || of == Gpu_screen) {
 		return false;
+	}
 	int32_t sx0 = (int32_t)floor(r.x), sy0 = (int32_t)floor(r.y);
 	int32_t w = (int32_t)floor(r.x + r.width) - sx0, h = (int32_t)floor(r.y + r.height) - sy0;
 	Number px = trunc(p.x), py = trunc(p.y);
 	if (sx0 < 0) { w += sx0; px -= sx0; sx0 = 0; }
 	if (sy0 < 0) { h += sy0; py -= sy0; sy0 = 0; }
-	if (sx0 + w > source->width) w = source->width - sx0;
-	if (sy0 + h > source->height) h = source->height - sy0;
-	if (w <= 0 || h <= 0)
+	if (sx0 + w > source->width) { w = source->width - sx0; }
+	if (sy0 + h > source->height) { h = source->height - sy0; }
+	if (w <= 0 || h <= 0) {
 		return true; /* nothing of the view is copied */
+	}
 	BITMAP_PIXELS(self);
 	return Gpu_copyPixels(self, of, Rectangle_new(sx0 + source->viewX, sy0 + source->viewY, w, h), Point_new(px, py), mergeAlpha);
 }
 
 void BitmapData_copyPixels(BitmapData *self, const BitmapData *source, Rectangle sourceRect, Point destPoint, bool mergeAlpha)
 {
-	if (Gpu_copyOutside(self, &sourceRect, &destPoint))
+	if (Gpu_copyOutside(self, &sourceRect, &destPoint)) {
 		return;
+	}
 	FLASH_PROF(FLASH_PROF_COPY, self, source);
-	if (source == self && destPoint.x == sourceRect.x && destPoint.y == sourceRect.y)
+	if (source == self && destPoint.x == sourceRect.x && destPoint.y == sourceRect.y) {
 		return; /* a bitmap copied onto itself in place: nothing changes */
+	}
 	if (BITMAP_ONE_COLOUR(source) && source != self && !(Stereo_twins && source->stereoTwin != NULL) && source != Stereo_left &&
 		!source->gpuSurface && !source->gpuView && source->gpuAlias == NULL && source != Gpu_screen) {
 		/* a source of one colour (no pixels yet): the copied part is a fill of that colour. Not a GPU picture
 		   (a surface, a view, a copy of a surface): its pixels are on the GPU (tests @gfx_surface_alias). With mergeAlpha
 		   a transparent colour changes nothing; a translucent one blends (pixels needed, below) */
 		uint32_t c = source->lazyColor, a = c >> 24;
-		if (mergeAlpha && a == 0)
+		if (mergeAlpha && a == 0) {
 			return;
+		}
 		if (!mergeAlpha || a == 255) {
 			/* the part of sourceRect inside the source, as copyPixels_impl cuts it */
 			int32_t sx0 = (int32_t)floor(sourceRect.x), sy0 = (int32_t)floor(sourceRect.y);
@@ -1857,27 +2005,32 @@ void BitmapData_copyPixels(BitmapData *self, const BitmapData *source, Rectangle
 			int32_t dx0 = (int32_t)trunc(destPoint.x), dy0 = (int32_t)trunc(destPoint.y);
 			if (sx0 < 0) { w += sx0; dx0 -= sx0; sx0 = 0; }
 			if (sy0 < 0) { h += sy0; dy0 -= sy0; sy0 = 0; }
-			if (sx0 + w > source->width) w = source->width - sx0;
-			if (sy0 + h > source->height) h = source->height - sy0;
-			if (w <= 0 || h <= 0)
+			if (sx0 + w > source->width) { w = source->width - sx0; }
+			if (sy0 + h > source->height) { h = source->height - sy0; }
+			if (w <= 0 || h <= 0) {
 				return;
+			}
 			BitmapData_fillRect(self, Rectangle_new(dx0, dy0, w, h), c);
 			self->copyFrom = 0;
 			return;
 		}
 	}
-	if (copy_as_view(self, source, sourceRect, destPoint, mergeAlpha))
+	if (copy_as_view(self, source, sourceRect, destPoint, mergeAlpha)) {
 		return;
+	}
 	/* a view drawn: its pixels are made (BITMAP_PIXELS below). Drawing it from the bitmap it looks at instead
 	   (no pixels, that one's texture) showed no tiles and no water on the 3DS, though the PC pictures were
 	   right (2026-11-22): not done. The views that matter are the ones never drawn (pooled objects). */
-	if (view_copy_gpu(self, source, sourceRect, destPoint, mergeAlpha))
+	if (view_copy_gpu(self, source, sourceRect, destPoint, mergeAlpha)) {
 		return;
+	}
 	BITMAP_PIXELS(self);
-	if (source->packed == NULL && source->gpuAlias == NULL)
+	if (source->packed == NULL && source->gpuAlias == NULL) {
 		BITMAP_PIXELS(source); /* packed: a GPU copy needs no pixels (its texture is there); an alias of a surface neither */
-	if (Gpu_copyPixels(self, source, sourceRect, destPoint, mergeAlpha))
+	}
+	if (Gpu_copyPixels(self, source, sourceRect, destPoint, mergeAlpha)) {
 		return;
+	}
 	if (source->pixels == NULL && source->packed != NULL && source != self) {
 		/* a PACKED source (flash.h): only the part asked for is unpacked, into a bitmap of its own. Making the
 		   whole sheet's pixels for one frame unpacked Snailiad's 1280x256 player sheet (1.25 MB) at every
@@ -1889,10 +2042,11 @@ void BitmapData_copyPixels(BitmapData *self, const BitmapData *source, Rectangle
 		int32_t dx0 = (int32_t)trunc(destPoint.x), dy0 = (int32_t)trunc(destPoint.y);
 		if (sx0 < 0) { w += sx0; dx0 -= sx0; sx0 = 0; }
 		if (sy0 < 0) { h += sy0; dy0 -= sy0; sy0 = 0; }
-		if (sx0 + w > source->width) w = source->width - sx0;
-		if (sy0 + h > source->height) h = source->height - sy0;
-		if (w <= 0 || h <= 0)
+		if (sx0 + w > source->width) { w = source->width - sx0; }
+		if (sy0 + h > source->height) { h = source->height - sy0; }
+		if (w <= 0 || h <= 0) {
 			return;
+		}
 		/* the very same whole copy again (calcFrame of an unchanged frame), as below for a source with pixels:
 		   the part is a new bitmap every time, so the check is made against the packed source itself. Kingdom's
 		   light beams (64x64, packed while idle) flicker: drawFrame every frame unpacked and copied 16 KB each,
@@ -1905,8 +2059,9 @@ void BitmapData_copyPixels(BitmapData *self, const BitmapData *source, Rectangle
 		if (pwhole) {
 			settle_drop(self);
 			if (self->copyFrom == source->serial && source->serial != 0 && self->copyFromGen == source->gen &&
-				self->copyGen == self->gen && memcmp(self->copyKey, pkey, sizeof pkey) == 0)
+				self->copyGen == self->gen && memcmp(self->copyKey, pkey, sizeof pkey) == 0) {
 				return;
+			}
 		}
 		BitmapData *part = BitmapData_new(w, h, source->transparent, 0);
 		uint32_t *out = pixels_to_replace(part); /* not one colour any more: a light beam was taken for a fill (2026-12-03) */
@@ -1939,10 +2094,12 @@ void BitmapData_copyPixels(BitmapData *self, const BitmapData *source, Rectangle
 		   copies a sprite's frame into framePixels every frame (calcFrame); the new gen made the 3DS hash
 		   (or upload) the texture again at every draw: 10 % of Level Up!'s frame (2026-11-21) */
 		if (self->copyFrom == source->serial && source->serial != 0 && self->copyFromGen == source->gen && self->copyGen == self->gen &&
-			memcmp(self->copyKey, key, sizeof key) == 0)
+			memcmp(self->copyKey, key, sizeof key) == 0) {
 			return;
-	} else
+		}
+	} else {
 		BITMAP_SETTLE(self);
+	}
 	cpu_call("copy", source, self);
 	uint32_t g0 = self->gen;
 	BitmapData_copyPixels_impl(self, source, sourceRect, destPoint, mergeAlpha);
@@ -1952,8 +2109,9 @@ void BitmapData_copyPixels(BitmapData *self, const BitmapData *source, Rectangle
 		self->copyFromGen = source->gen;
 		self->copyGen = self->gen;
 		memcpy(self->copyKey, key, sizeof key);
-	} else
+	} else {
 		self->copyFrom = 0;
+	}
 	BitmapData *right = stereo_target(self);
 	const BitmapData *rightSource = right ? stereo_source(source) : NULL;
 	if (right && rightSource) {
@@ -1987,8 +2145,9 @@ void BitmapData_copyPixelsMasked(BitmapData *self, const BitmapData *source, Rec
 			Gpu_recording = false; /* part is a CPU bitmap */
 			BitmapData_copyPixelsMasked(part, source, sourceRect, Point_new(0, 0), alphaBitmap, alphaPoint, false);
 			Gpu_recording = was;
-			if (Gpu_copyPixels(self, part, Rectangle_new(0, 0, pw, ph), destPoint, mergeAlpha))
+			if (Gpu_copyPixels(self, part, Rectangle_new(0, 0, pw, ph), destPoint, mergeAlpha)) {
 				return;
+			}
 		}
 	}
 	FLASH_PROF(FLASH_PROF_COPY, self, source);
@@ -2011,14 +2170,15 @@ void BitmapData_copyPixelsMasked(BitmapData *self, const BitmapData *source, Rec
 	if (dy0 < 0) { h += dy0; sy0 -= dy0; ay0 -= dy0; dy0 = 0; }
 	if (ax0 < 0) { w += ax0; sx0 -= ax0; dx0 -= ax0; ax0 = 0; }
 	if (ay0 < 0) { h += ay0; sy0 -= ay0; dy0 -= ay0; ay0 = 0; }
-	if (sx0 + w > source->width) w = source->width - sx0;
-	if (sy0 + h > source->height) h = source->height - sy0;
-	if (dx0 + w > self->width) w = self->width - dx0;
-	if (dy0 + h > self->height) h = self->height - dy0;
-	if (ax0 + w > alphaBitmap->width) w = alphaBitmap->width - ax0;
-	if (ay0 + h > alphaBitmap->height) h = alphaBitmap->height - ay0;
-	if (w <= 0 || h <= 0)
+	if (sx0 + w > source->width) { w = source->width - sx0; }
+	if (sy0 + h > source->height) { h = source->height - sy0; }
+	if (dx0 + w > self->width) { w = self->width - dx0; }
+	if (dy0 + h > self->height) { h = self->height - dy0; }
+	if (ax0 + w > alphaBitmap->width) { w = alphaBitmap->width - ax0; }
+	if (ay0 + h > alphaBitmap->height) { h = alphaBitmap->height - ay0; }
+	if (w <= 0 || h <= 0) {
 		return;
+	}
 	/* within one bitmap: the order that reads each source pixel before it is written (GFX-01) */
 	bool same = self == source;
 	bool upward = same && dy0 > sy0, leftward = same && dy0 == sy0 && dx0 > sx0;
@@ -2027,10 +2187,11 @@ void BitmapData_copyPixelsMasked(BitmapData *self, const BitmapData *source, Rec
 	uint8_t *maskCopy = NULL;
 	if (alphaBitmap == self && alphaBitmap->transparent) {
 		maskCopy = malloc((size_t)w * (size_t)h);
-		if (maskCopy != NULL)
+		if (maskCopy != NULL) {
 			for (int32_t j = 0; j < h; j++)
 				for (int32_t i = 0; i < w; i++)
 					maskCopy[j * w + i] = (uint8_t)(alphaBitmap->pixels[(ay0 + j) * alphaBitmap->width + ax0 + i] >> 24);
+		}
 	}
 	for (int32_t jj = 0; jj < h; jj++) {
 		int32_t j = upward ? h - 1 - jj : jj;
@@ -2043,12 +2204,13 @@ void BitmapData_copyPixelsMasked(BitmapData *self, const BitmapData *source, Rec
 			uint32_t ma = maskCopy != NULL ? maskCopy[j * w + i] : alphaBitmap->transparent ? arow[i] >> 24 : 255;
 			uint32_t a = (sa * ma + 127) / 255;
 			uint32_t px = (sp & 0x00FFFFFFu) | (a << 24);
-			if (!mergeAlpha)
+			if (!mergeAlpha) {
 				drow[i] = self->transparent ? px : (px | 0xFF000000u);
-			else if (a == 255)
+			} else if (a == 255) {
 				drow[i] = px;
-			else if (a != 0)
+			} else if (a != 0) {
 				drow[i] = over(px, drow[i], self->transparent);
+			}
 		}
 	}
 	free(maskCopy);
@@ -2057,13 +2219,15 @@ void BitmapData_copyPixelsMasked(BitmapData *self, const BitmapData *source, Rec
 void BitmapData_settleNow(BitmapData *bd)
 {
 	BITMAP_PIXELS(bd);
-	if (!bd->ctPending)
+	if (!bd->ctPending) {
 		return;
+	}
 	/* this frame's commands that draw bd get a copy of its pixels as they are (untinted) and keep their
 	   tints. Gpu_settleTint took the tints out first and the write below then copied the untinted pixels for
 	   them: what was drawn before lost its colour transform (code scan KS-52) */
-	if (bd->gpuReadFrame != 0)
+	if (bd->gpuReadFrame != 0) {
 		Gpu_sourceWritten(bd);
+	}
 	Gpu_settleTint(bd);
 	bd->ctPending = false;
 	ColorTransform t = {bd->ctMul[1], bd->ctMul[2], bd->ctMul[3], bd->ctMul[0], 0, 0, 0, 0};
@@ -2074,10 +2238,12 @@ void BitmapData_settleNow(BitmapData *bd)
 /* the pending transform is dropped: every pixel is replaced */
 static void settle_drop(BitmapData *bd)
 {
-	if (!bd->ctPending)
+	if (!bd->ctPending) {
 		return;
-	if (bd->gpuReadFrame != 0)
+	}
+	if (bd->gpuReadFrame != 0) {
 		Gpu_sourceWritten(bd); /* as BitmapData_settleNow (code scan KS-52) */
+	}
 	Gpu_settleTint(bd);
 	bd->ctPending = false;
 	bd->ctMul[0] = bd->ctMul[1] = bd->ctMul[2] = bd->ctMul[3] = 1;
@@ -2098,15 +2264,17 @@ void BitmapData_colorTransform(BitmapData *self, Rectangle rect, const ColorTran
 		return;
 	}
 	/* a view (flash.h) stays one: its pixels are made only if the tint below cannot be kept */
-	if (self == NULL || self->viewPixels == NULL)
+	if (self == NULL || self->viewPixels == NULL) {
 		BITMAP_PIXELS(self);
+	}
 	/* A whole bitmap, multipliers 0..1 only, while a GPU frame is recorded: kept as a tint for its GPU
 	   draws instead of changing its pixels (flash.h ctPending). A CPU bitmap the game draws as a picture
 	   (Flixel's framePixels); not a GPU surface, camera picture or one-colour bitmap (drawn as a fill) */
 	const ColorTransform *ct0 = colorTransform;
 	static int noDefer = -1; /* FLASH_NO_CT_DEFER=1: never defer (to compare pictures) */
-	if (noDefer < 0)
+	if (noDefer < 0) {
 		noDefer = getenv("FLASH_NO_CT_DEFER") != NULL;
+	}
 	if (!noDefer && Gpu_recording && self != NULL && (self->pixels != NULL || self->viewPixels != NULL) && !self->gpuSurface &&
 		!self->gpuView && self != Gpu_screen &&
 		!self->solid && !self->disposed && covers(self, rect) && stereo_target(self) == NULL && ct0->redOffset == 0 &&
@@ -2117,10 +2285,11 @@ void BitmapData_colorTransform(BitmapData *self, Rectangle rect, const ColorTran
 		for (int k = 0; k < 4; k++)
 			ok = ok && mul[k] >= 0 && mul[k] <= 1 && self->ctMul[k] * mul[k] <= 1;
 		if (ok) {
-			if (!self->ctPending)
+			if (!self->ctPending) {
 				self->ctMul[0] = self->ctMul[1] = self->ctMul[2] = self->ctMul[3] = 1;
-			else if (self->ctFrame == Gpu_frameNumber())
+			} else if (self->ctFrame == Gpu_frameNumber()) {
 				BitmapData_settleNow(self); /* already drawn with the old tint this frame */
+			}
 			for (int k = 0; k < 4; k++)
 				self->ctMul[k] *= (float)mul[k];
 			self->ctPending = true;
@@ -2132,10 +2301,12 @@ void BitmapData_colorTransform(BitmapData *self, Rectangle rect, const ColorTran
 	const ColorTransform *t = colorTransform;
 	const Number m[20] = {t->redMultiplier, 0, 0, 0, t->redOffset, 0, t->greenMultiplier, 0, 0, t->greenOffset,
 		0, 0, t->blueMultiplier, 0, t->blueOffset, 0, 0, 0, t->alphaMultiplier, t->alphaOffset};
-	if (Gpu_colorMatrix(self, rect, m))
+	if (Gpu_colorMatrix(self, rect, m)) {
 		return;
-	if (Gpu_screenFilter(self))
+	}
+	if (Gpu_screenFilter(self)) {
 		return;
+	}
 	cpu_call("colour", NULL, self);
 	BitmapData_colorTransform_impl(self, rect, colorTransform);
 	BitmapData *right = stereo_target(self);
@@ -2151,12 +2322,15 @@ void BitmapData_draw(BitmapData *self, const BitmapData *source, const Matrix *m
 	FLASH_PROF(FLASH_PROF_DRAW, self, source);
 	/* the GPU's own pictures (the stage picture, a camera view, a GPU surface): their CPU pixels are not
 	   the picture, a recorded draw needs none (Snailiad: 800x480 and 400x240 made for nothing, 2026-11-22) */
-	if (!(self == Gpu_screen || self->gpuView || self->gpuSurface))
+	if (!(self == Gpu_screen || self->gpuView || self->gpuSurface)) {
 		BITMAP_PIXELS(self);
-	if (!(source == Gpu_screen || source->gpuView || source->gpuSurface || source->gpuAlias != NULL || (source->packed != NULL && clipRect == NULL)))
+	}
+	if (!(source == Gpu_screen || source->gpuView || source->gpuSurface || source->gpuAlias != NULL || (source->packed != NULL && clipRect == NULL))) {
 		BITMAP_PIXELS(source);
-	if (Gpu_draw(self, source, matrix, colorTransform, blendMode, clipRect, smoothing))
+	}
+	if (Gpu_draw(self, source, matrix, colorTransform, blendMode, clipRect, smoothing)) {
 		return;
+	}
 	BITMAP_PIXELS(self);
 	BITMAP_PIXELS(source);
 	BITMAP_SETTLE(source);
@@ -2186,8 +2360,9 @@ static EmbedText *embed_texts;
 const char *Embed_string(const char *embedName)
 {
 	for (EmbedText *e = embed_texts; e != NULL; e = e->next)
-		if (strcmp(e->name, embedName) == 0)
+		if (strcmp(e->name, embedName) == 0) {
 			return e->text;
+		}
 	char path[512];
 	snprintf(path, sizeof path, "%s/%s", Embed_root, embedName[0] == '/' ? embedName + 1 : embedName);
 	EmbedText *e = as3_alloc(sizeof *e);
@@ -2201,14 +2376,16 @@ const char *Embed_string(const char *embedName)
 		long size = ftell(f);
 		fseek(f, 0, SEEK_SET);
 		e->text = as3_alloc((size_t)size + 1);
-		if (fread(e->text, 1, (size_t)size, f) != (size_t)size)
+		if (fread(e->text, 1, (size_t)size, f) != (size_t)size) {
 			e->text[0] = 0;
+		}
 		fclose(f);
 		/* text files are read as Flash reads them: CR LF -> LF */
 		char *w = e->text;
 		for (char *r = e->text; *r; r++)
-			if (*r != '\r')
+			if (*r != '\r') {
 				*w++ = *r;
+			}
 		*w = 0;
 	}
 	e->next = embed_texts;
@@ -2248,8 +2425,9 @@ Number Math_random(void)
 uint32_t getTimer(void)
 {
 	extern int32_t As3_fixedClockMs;
-	if (As3_fixedClockMs >= 0)
+	if (As3_fixedClockMs >= 0) {
 		return (uint32_t)As3_fixedClockMs;
+	}
 	return (uint32_t)((double)clock() * 1000.0 / CLOCKS_PER_SEC);
 }
 
@@ -2258,9 +2436,11 @@ uint32_t getTimer(void)
 bool BitmapData_hitTest(const BitmapData *self, Point firstPoint, uint32_t firstAlphaThreshold, Point secondPoint)
 {
 	BITMAP_SETTLE(self);
+	BITMAP_READ(self);
 	int32_t x = (int32_t)floor(secondPoint.x - firstPoint.x), y = (int32_t)floor(secondPoint.y - firstPoint.y);
-	if (x < 0 || y < 0 || x >= self->width || y >= self->height)
+	if (x < 0 || y < 0 || x >= self->width || y >= self->height) {
 		return false;
+	}
 	uint32_t alpha = self->transparent ? self->pixels[y * self->width + x] >> 24 : 255;
 	return alpha >= firstAlphaThreshold;
 }
@@ -2317,31 +2497,35 @@ Rectangle BitmapData_get_rect(const BitmapData *self)
 
 const char *Point_toString(const Point *p)
 {
-	if (p == NULL)
+	if (p == NULL) {
 		return NULL;
+	}
 	return AS3_CAT("(x=", as3_num_str(p->x), ", y=", as3_num_str(p->y), ")");
 }
 
 const char *Rectangle_toString(const Rectangle *r)
 {
-	if (r == NULL)
+	if (r == NULL) {
 		return NULL;
+	}
 	return AS3_CAT("(x=", as3_num_str(r->x), ", y=", as3_num_str(r->y), ", w=", as3_num_str(r->width), ", h=",
 		as3_num_str(r->height), ")");
 }
 
 const char *Matrix_toString(const Matrix *m)
 {
-	if (m == NULL)
+	if (m == NULL) {
 		return NULL;
+	}
 	return AS3_CAT("(a=", as3_num_str(m->a), ", b=", as3_num_str(m->b), ", c=", as3_num_str(m->c), ", d=",
 		as3_num_str(m->d), ", tx=", as3_num_str(m->tx), ", ty=", as3_num_str(m->ty), ")");
 }
 
 const char *ColorTransform_toString(const ColorTransform *c)
 {
-	if (c == NULL)
+	if (c == NULL) {
 		return NULL;
+	}
 	return AS3_CAT("(redMultiplier=", as3_num_str(c->redMultiplier), ", greenMultiplier=", as3_num_str(c->greenMultiplier),
 		", blueMultiplier=", as3_num_str(c->blueMultiplier), ", alphaMultiplier=", as3_num_str(c->alphaMultiplier),
 		", redOffset=", as3_num_str(c->redOffset), ", greenOffset=", as3_num_str(c->greenOffset), ", blueOffset=",

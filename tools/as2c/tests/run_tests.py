@@ -115,7 +115,7 @@ def translate():
 
 def write_main(tests):
     lines = ['#include "game/game.h"', '#include "flash/gpu.h"', '#include "flash/filters.h"', "#include <stdio.h>", "#include <string.h>",
-             "#include <math.h>", "#include <stdlib.h>", "#include \"platform/common/script.h\"", "#include \"platform/common/playlog.h\"",
+             "#include <math.h>", "#include <stdlib.h>", "#include \"platform/common/script.h\"", "#include \"platform/common/playlog.h\"", "#include \"platform/common/pen.h\"",
              "static uint32_t xml_sum(const As3Xml *x, uint32_t h)", "{",
              "\tfor (const char *c = x->name; *c; c++) h = (h ^ (uint8_t)*c) * 16777619u;",
              "\tfor (const char *c = x->text; *c; c++) h = (h ^ (uint8_t)*c) * 16777619u;",
@@ -222,6 +222,7 @@ def write_main(tests):
              "/* @gc_paced: a chain kept alive, and lots of free memory (as in Kingdom on the 3DS: ~75 MB) */",
              "static void *pacedChain;", "static uint32_t paced_free_kb(void) { return 80u * 1024u; }", "",
              "static int test_reads; /* @gfx_canvas_back */",
+             "static bool test_no_play(void) { return false; }",
              "static bool test_read_surface(BitmapData *bd)", "{", "\tuint32_t *p = BitmapData_pixelsNow(bd);",
              "\tfor (int i = 0; i < bd->width * bd->height; i++) p[i] = 0xFF123456u;", "\ttest_reads++;", "\treturn true;", "}",
              "int main(int argc, char **argv)", "{", "\tvolatile char stackBase = 0;", "\tif (argc < 2) return 2;",
@@ -972,7 +973,7 @@ def write_main(tests):
               "\t\tconst int W = 160, H = 120;",
               "\t\tBitmapData *screen = BitmapData_new(W, H, false, 0xFF000000u), *man = BitmapData_new(8, 8, true, 0xFF00FF00u), *c[5];",
               "\t\tBitmapData_pixelsNow(screen); BitmapData_setPixel32(man, 1, 1, 0xFF0000FFu);",
-              "\t\tGpu_autoSurfaces = true;",
+              "\t\tGpu_autoSurfaces = true; Gpu_playNow = test_no_play;",
               "\t\tint first[5] = {0, 0, 0, 0, 0}, wrong = 0;",
               "\t\tfor (int k = 0; k < 5; k++) {",
               "\t\t\tc[k] = BitmapData_new(W, H, true, 0xFF000000u);",
@@ -992,6 +993,7 @@ def write_main(tests):
               "\t\t\t}",
               "\t\t\tif (k == 3) { /* the canvas written pixel by pixel while recording: back to the CPU, its size not early any more */",
               "\t\t\t\tGpu_beginFrame(screen); Gpu_recording = true;",
+              "\t\t\t\tBitmapData_copyPixels(c[k], man, Rectangle_new(0, 0, 8, 8), Point_new(9, 9), true); /* (something the platform had to play first) */",
               "\t\t\t\tBitmapData_setPixel32(c[k], 3, 3, 0xFFFFFFFFu);",
               "\t\t\t\tGpu_recording = false;", "\t\t\t}", "\t\t}",
               "\t\tprintf(\"a surface from frame: the first canvas %d, the next one %d, not shown by a Bitmap %d, with a pixel of its own %d, after a canvas written by pixel %d; wrong pictures %d\\n\",",
@@ -1056,6 +1058,51 @@ def write_main(tests):
               "\t\twrong += Gpu_copyOutside(screen, &r, &p) || Gpu_copyOutside(tile, &r, &(Point){900, 900});",
               "\t\tprintf(\"of 40000 copies %d dropped at once, %d recorded, %d dropped that would be recorded\\n\", dropped, recorded, wrong);",
               "\t\tif (wrong || dropped < 10000 || recorded < 5000) return 1;",
+              "\t\tprintf(\"ok\\n\");", "\t\treturn 0;", "\t}"]
+    # flash/gpu.c play_image (2026-12-03): a turned picture that was recorded and is played by the CPU is the whole
+    # picture, as drawn at once
+    lines += ["\tif (strcmp(argv[1], \"@gfx_turned\") == 0) {",
+              "\t\tBitmapData *src = BitmapData_new(10, 10, true, 0xFFFF0000u), *a = BitmapData_new(40, 40, true, 0xFF000000u), *b = BitmapData_new(40, 40, true, 0xFF000000u);",
+              "\t\tBitmapData_pixelsNow(src); BitmapData_pixelsNow(a); BitmapData_pixelsNow(b);",
+              "\t\tint bad = 0;",
+              "\t\tfor (int k = 0; k < 24; k++) for (int smooth = 0; smooth < 2; smooth++) {",
+              "\t\t\tNumber t = k * 0.2618 + 0.05;",
+              "\t\t\tMatrix m = {1.5 * cos(t), 1.5 * sin(t), -1.5 * sin(t), 1.5 * cos(t), 20, 20};",
+              "\t\t\tBitmapData_fillRect(a, Rectangle_new(0, 0, 40, 40), 0xFF000000u);",
+              "\t\t\tBitmapData_draw(a, src, &m, NULL, NULL, NULL, smooth != 0);",
+              "\t\t\tGpu_beginFrame(b); Gpu_recording = true;",
+              "\t\t\tBitmapData_fillRect(b, Rectangle_new(0, 0, 40, 40), 0xFF000000u);",
+              "\t\t\tBitmapData_draw(b, src, &m, NULL, NULL, NULL, smooth != 0);",
+              "\t\t\tGpu_recording = false;",
+              "\t\t\tGpu_playSoftwareView(&Gpu_list, b, NULL, false, true);",
+              "\t\t\tint lost = 0;",
+              "\t\t\tfor (int y = 0; y < 40; y++) for (int x = 0; x < 40; x++) lost += BitmapData_getPixel32(a, x, y) >> 16 != BitmapData_getPixel32(b, x, y) >> 16;",
+              "\t\t\tif (lost > 8) { if (bad++ < 4) printf(\"%d degrees, smooth %d: %d pixels differ\\n\", k * 15, smooth, lost); }",
+              "\t\t}",
+              "\t\tif (bad) return 1;",
+              "\t\tprintf(\"ok\\n\");", "\t\treturn 0;", "\t}"]
+    # platform/common/pen.c (2026-12-03): the stylus as a mouse, frame by frame: . = button up and the mouse elsewhere or
+    # resting, o = over (a touch, the button up), D = down; the digit is where the mouse is
+    lines += ["\tif (strcmp(argv[1], \"@pen\") == 0) {",
+              "\t\tstatic const struct { const char *name, *touch; bool release; const char *want; } t[] = {",
+              "\t\t\t{\"a touch\", \"-1123--\", false, \".0o1D1D2D3.3.3\"},",
+              "\t\t\t{\"one frame long\", \"-4---\", false, \".0o4D4.4.4\"},",
+              "\t\t\t{\"two touches\", \"1-22-\", false, \"o1D1.1o2D2\"},",
+              "\t\t\t{\"on release\", \"-1123--\", true, \".0o1o1o2o3D3.3\"},",
+              "\t\t\t{\"on release, one frame\", \"5---\", true, \"o5D5.5.5\"},",
+              "\t\t\t{\"on release, again at once\", \"1-22--\", true, \"o1D1.1o2D2.2\"}};",
+              "\t\tint bad = 0;",
+              "\t\tfor (int k = 0; k < (int)(sizeof t / sizeof t[0]); k++) {",
+              "\t\t\tPen pen = {0}; char got[64]; int n = 0;",
+              "\t\t\tfor (const char *c = t[k].touch; *c; c++) {",
+              "\t\t\t\tbool down = Pen_step(&pen, *c != '-', *c - '0', 7, pen.phase == PEN_UP && t[k].release);",
+              "\t\t\t\tgot[n++] = down ? 'D' : pen.phase == PEN_OVER ? 'o' : '.';",
+              "\t\t\t\tgot[n++] = (char)('0' + (int)pen.x);",
+              "\t\t\t}",
+              "\t\t\tgot[n] = 0;",
+              "\t\t\tif (strcmp(got, t[k].want) != 0) { printf(\"%s: %s instead of %s\\n\", t[k].name, got, t[k].want); bad++; }",
+              "\t\t}",
+              "\t\tif (bad) return 1;",
               "\t\tprintf(\"ok\\n\");", "\t\treturn 0;", "\t}"]
     # platform/common/playlog.c -> script.c (2026-12-03): a recorded play comes back as it was: 5000 frames of clock,
     # buttons, stylus, focus and state, the clock once backwards and once far ahead, the file cut off in between
@@ -1128,7 +1175,7 @@ def write_main(tests):
               "\t\tas3_gc_set_stack_base((const char *)&stackBase + 256);", "\t\thost_gc_roots();", "\t\tas3_gc_enabled = true;",
               "\t\tBitmapData *screen = BitmapData_new(160, 120, false, 0xFF000000u), *man = BitmapData_new(8, 8, true, 0xFF00FF00u);",
               "\t\tBitmapData_pixelsNow(screen); BitmapData_setPixel32(man, 1, 1, 0xFF0000FFu);",
-              "\t\tGpu_autoSurfaces = true;", "\t\tMatrix one = {1, 0, 0, 1, 0, 0};",
+              "\t\tGpu_autoSurfaces = true; Gpu_playNow = test_no_play;", "\t\tMatrix one = {1, 0, 0, 1, 0, 0};",
               "\t\tbool was[6] = {0}; int again = 0;",
               "\t\tfor (int k = 0; k < 2; k++) {",
               "\t\t\tBitmapData *c = BitmapData_new(160, 120, true, 0xFF000000u);", "\t\t\tGpu_stageBitmap(c);",
@@ -1166,6 +1213,112 @@ def write_main(tests):
               "\t\t\tif (i < (int)(sizeof at / sizeof at[0])) x = at[i]; else x = ((double)r - 2147483648.0) / (double)(1u << (i % 31));",
               "\t\t\tdouble a = floor(x), b = (floor)(x);", "\t\t\tif (memcmp(&a, &b, sizeof a) != 0 && !(a != a && b != b)) bad++;", "\t\t}",
               "\t\tprintf(\"%d different\\n\", bad);", "\t\tif (bad) return 1;", "\t\tprintf(\"ok\\n\");", "\t\treturn 0;", "\t}"]
+    # flash/gpu.c stereo_extend, play_into (2026-12-03): the right eye of a game that draws into a canvas (every translated
+    # one). A far layer of the canvas's size leaves no gap at the left edge, a near one none at the right; the next frame,
+    # with as many commands, is not the last one's picture; a bitmap that is not painted again keeps its picture
+    lines += ["\tif (strcmp(argv[1], \"@stereo_canvas\") == 0) {",
+              "\t\tstatic BitmapData *b[7]; as3_gc_set_stack_base((const char *)&stackBase + 256); host_gc_roots(); as3_gc_add_root(b, sizeof b); as3_gc_enabled = true;",
+              "\t\tconst int W = 160, H = 120; int bad = 0; Matrix one = {1, 0, 0, 1, 0, 0}; Gpu_autoSurfaces = true; Stereo_maxShift = 8;",
+              "\t\tBitmapData *screen = b[0] = BitmapData_new(W, H, false, 0xFF000000u), *right = b[1] = BitmapData_new(W, H, false, 0xFF000000u), *c = b[2] = BitmapData_new(W, H, true, 0xFF000000u);",
+              "\t\tBitmapData *far = b[3] = BitmapData_new(W, H, true, 0xFF0000C0u), *near = b[4] = BitmapData_new(W, 20, true, 0xFF00C000u), *still = b[5] = BitmapData_new(W, H, true, 0xFF101010u), *dot = b[6] = BitmapData_new(4, 4, true, 0xFFFFFFFFu);",
+              "\t\tBitmapData_pixelsNow(screen); BitmapData_pixelsNow(right); BitmapData_pixelsNow(dot); BitmapData_setPixel32(dot, 0, 0, 0xFFEEEEEEu); Gpu_stageBitmap(c);",
+              "\t\tBitmapData_pixelsNow(far); BitmapData_pixelsNow(near); for (int y = 0; y < H; y++) BitmapData_setPixel32(far, 80, y, 0xFF0000FFu); BitmapData_setPixel32(near, 80, 3, 0xFF00FF00u);",
+              "\t\tfor (int f = 1; f <= 12; f++) {",
+              "\t\t\tGpu_beginFrame(screen); Gpu_recording = true; Stereo_dx = 0;",
+              "\t\t\tif (f < 6) BitmapData_fillRect(still, Rectangle_new(0, 0, W, H), 0xFF202020u + (uint32_t)f), BitmapData_copyPixels(still, dot, Rectangle_new(0, 0, 4, 4), Point_new(10, 100), true);",
+              "\t\t\tBitmapData_fillRect(c, Rectangle_new(0, 0, W, H), 0xFF800000u + (uint32_t)f);",
+              "\t\t\tint32_t was = Stereo_enter(1); BitmapData_copyPixels(c, far, Rectangle_new(0, 0, W, 60), Point_new(0, 0), true); Stereo_leave(was);",
+              "\t\t\twas = Stereo_enter(-1); BitmapData_copyPixels(c, near, Rectangle_new(0, 0, W, 20), Point_new(0, 60), true); Stereo_leave(was);",
+              "\t\t\tBitmapData_copyPixels(c, still, Rectangle_new(0, 100, 20, 10), Point_new(0, 100), true);",
+              "\t\t\tBitmapData_draw(screen, c, &one, NULL, NULL, NULL, false); Gpu_recording = false;",
+              "\t\t\tGpu_playSoftwareView(&Gpu_list, screen, NULL, false, true); BitmapData_fillRect(right, Rectangle_new(0, 0, W, H), 0xFF000000u); Gpu_playSoftware(&Gpu_list, right, true);",
+              "\t\t\tif (f < 8) continue; /* (the canvases are surfaces now) */",
+              "\t\t\tuint32_t got[6] = {BitmapData_getPixel32(right, 0, 10), BitmapData_getPixel32(right, 7, 10), BitmapData_getPixel32(right, 88, 10), BitmapData_getPixel32(right, W - 1, 65), BitmapData_getPixel32(right, 30, 90), BitmapData_getPixel32(right, 11, 101)};",
+              "\t\t\tuint32_t want[6] = {0xFF0000C0u, 0xFF0000C0u, 0xFF0000FFu, 0xFF00C000u, 0xFF800000u + (uint32_t)f, 0xFFFFFFFFu};",
+              "\t\t\tfor (int k = 0; k < 6; k++) if (got[k] != want[k] && bad++ < 8) printf(\"frame %d, place %d: %08x, not %08x\\n\", f, k, (unsigned)got[k], (unsigned)want[k]);",
+              "\t\t\tif (BitmapData_getPixel32(screen, 0, 10) != 0xFF0000C0u || BitmapData_getPixel32(screen, 80, 10) != 0xFF0000FFu) bad++, printf(\"the left eye changed\\n\");",
+              "\t\t}", "\t\tprintf(\"a surface %d, %d wrong\\n\", c->gpuSurface, bad);", "\t\tif (bad || !c->gpuSurface) return 1;", "\t\tprintf(\"ok\\n\");", "\t\treturn 0;", "\t}"]
+    # flash/gpu.c copy_record, Gpu_surfaceShifted (2026-12-03): a canvas cleared twice a frame through a helper bitmap of one
+    # colour (FlxCamera.fill, two colours in Fear Less!). The helper is a fill, not a surface of its own; and the right eye
+    # has its depth, also when the canvas is covered by a whole picture instead of a fill
+    lines += ["\tif (strcmp(argv[1], \"@stereo_cleared\") == 0) {",
+              "\t\tstatic BitmapData *b[6]; as3_gc_set_stack_base((const char *)&stackBase + 256); host_gc_roots(); as3_gc_add_root(b, sizeof b); as3_gc_enabled = true;",
+              "\t\tconst int W = 160, H = 120; int bad = 0; Matrix one = {1, 0, 0, 1, 0, 0}; Gpu_autoSurfaces = true; Stereo_maxShift = 8;",
+              "\t\tBitmapData *screen = b[0] = BitmapData_new(W, H, false, 0xFF000000u), *right = b[1] = BitmapData_new(W, H, false, 0xFF000000u), *c = b[2] = BitmapData_new(W, H, true, 0xFF000000u);",
+              "\t\tBitmapData *helper = b[3] = BitmapData_new(W, H, true, 0), *man = b[4] = BitmapData_new(8, 8, true, 0xFF00FF00u), *back = b[5] = BitmapData_new(W, H, true, 0xFF404040u);",
+              "\t\tBitmapData_pixelsNow(screen); BitmapData_pixelsNow(right); BitmapData_pixelsNow(helper); BitmapData_pixelsNow(man); BitmapData_setPixel32(man, 1, 1, 0xFF00FFFFu); BitmapData_pixelsNow(back); BitmapData_setPixel32(back, 0, 0, 0xFF414141u); Gpu_stageBitmap(c);",
+              "\t\tfor (int f = 1; f <= 20; f++) {",
+              "\t\t\tGpu_beginFrame(screen); Gpu_recording = true; Stereo_dx = 0;",
+              "\t\t\tif (f <= 12) {",
+              "\t\t\t\tBitmapData_fillRect(helper, Rectangle_new(0, 0, W, H), 0xFF000000u); BitmapData_copyPixels(c, helper, Rectangle_new(0, 0, W, H), Point_new(0, 0), true);",
+              "\t\t\t\tBitmapData_fillRect(helper, Rectangle_new(0, 0, W, H), 0xFFACACA6u); BitmapData_copyPixels(c, helper, Rectangle_new(0, 0, W, H), Point_new(0, 0), false);",
+              "\t\t\t} else BitmapData_copyPixels(c, back, Rectangle_new(0, 0, W, H), Point_new(0, 0), false);",
+              "\t\t\tint32_t was = Stereo_enter(1); BitmapData_copyPixels(c, man, Rectangle_new(0, 0, 8, 8), Point_new(50, 40), true); Stereo_leave(was);",
+              "\t\t\tbool flash = f >= 5 && f < 10; uint32_t white = 0x00FFFFFFu | (uint32_t)(f * 20) << 24; /* a flash or fade: the helper is translucent */",
+              "\t\t\tif (flash) BitmapData_fillRect(helper, Rectangle_new(0, 0, W, H), white), BitmapData_copyPixels(c, helper, Rectangle_new(0, 0, W, H), Point_new(0, 0), true);",
+              "\t\t\tBitmapData_draw(screen, c, &one, NULL, NULL, NULL, false); Gpu_recording = false;",
+              "\t\t\tGpu_playSoftwareView(&Gpu_list, screen, NULL, false, true); BitmapData_fillRect(right, Rectangle_new(0, 0, W, H), 0xFF000000u); Gpu_playSoftware(&Gpu_list, right, true);",
+              "\t\t\tif (helper->gpuSurface) bad++;", "\t\t\tif (f < 4) continue;",
+              "\t\t\tif (flash) {",
+              "\t\t\t\tuint32_t man1 = BitmapData_blendOver(white, 0xFF00FFFFu, false), back1 = BitmapData_blendOver(white, 0xFFACACA6u, false);",
+              "\t\t\t\tuint32_t g[5] = {BitmapData_getPixel32(screen, 51, 41), BitmapData_getPixel32(right, 59, 41), BitmapData_getPixel32(right, 51, 41), BitmapData_getPixel32(screen, 0, 0), BitmapData_getPixel32(screen, W - 1, H - 1)};",
+              "\t\t\t\tif ((g[0] != man1 || g[1] != man1 || g[2] != back1 || g[3] != back1 || g[4] != back1) && bad++ < 5) printf(\"flash, frame %d: %08x %08x %08x %08x %08x, wanted %08x and %08x\\n\", f, (unsigned)g[0], (unsigned)g[1], (unsigned)g[2], (unsigned)g[3], (unsigned)g[4], (unsigned)man1, (unsigned)back1);",
+              "\t\t\t\tcontinue;", "\t\t\t}",
+              "\t\t\tuint32_t behind = f <= 12 ? 0xFFACACA6u : 0xFF404040u, l = BitmapData_getPixel32(screen, 51, 41), r = BitmapData_getPixel32(right, 59, 41), e = BitmapData_getPixel32(right, 51, 41);",
+              "\t\t\tif ((l != 0xFF00FFFFu || r != 0xFF00FFFFu || e != behind) && bad++ < 5) printf(\"frame %d: left %08x, right %08x, behind it %08x\\n\", f, (unsigned)l, (unsigned)r, (unsigned)e);",
+              "\t\t}", "\t\tprintf(\"the canvas is a surface %d, the helper %d, %d wrong\\n\", c->gpuSurface, helper->gpuSurface, bad);", "\t\tif (bad || !c->gpuSurface) return 1;", "\t\tprintf(\"ok\\n\");", "\t\treturn 0;", "\t}"]
+    # flash/gpu.c ripple_strips (2026-12-03): strips of a rippled surface just outside the picture that only the right eye's
+    # shift brings in. They were left out (the shift was not counted)
+    lines += ["\tif (strcmp(argv[1], \"@stereo_ripple\") == 0) {",
+              "\t\tconst int W = 64, H = 24; int bad = 0; Stereo_maxShift = 8;",
+              "\t\tBitmapData *surf = BitmapData_new(W, H, true, 0), *screen = BitmapData_new(W, H, false, 0xFF000000u), *map = BitmapData_new(W, H, true, 0xFF808080u);",
+              "\t\tBitmapData_pixelsNow(surf); BitmapData_pixelsNow(screen); BitmapData_pixelsNow(map); Rectangle all = Rectangle_new(0, 0, W, H);",
+              "\t\tNativeDisplacementMapFilter f = {map, {0, 0}, 1, 2, 32, 32, \"color\", 0, 0}; /* (a map that moves nothing) */",
+              "\t\tfor (int side = 0; side < 2; side++) {",
+              "\t\t\tGpu_beginFrame(screen); Gpu_recording = true; surf->gpuSurface = true; Stereo_dx = 0;",
+              "\t\t\tBitmapData_fillRect(screen, all, 0xFF000000u);",
+              "\t\t\tfor (int x = 0; x < W; x++) BitmapData_fillRect(surf, Rectangle_new(x, 0, 1, H), 0xFF0000FFu | (uint32_t)(x * 4) << 16);",
+              "\t\t\tBitmapData_applyDisplacementFilter(surf, surf, all, Point_new(0, 0), &f);",
+              "\t\t\tint32_t was = Stereo_enter(side ? 1.0f : -1.0f);",
+              "\t\t\tBitmapData_copyPixels(screen, surf, Rectangle_new(16, 0, 8, H), Point_new(side ? -8 : W, 0), true);",
+              "\t\t\tStereo_leave(was); Gpu_recording = false;",
+              "\t\t\tfor (int eye = 0; eye < 2; eye++) {",
+              "\t\t\t\tGpu_playSoftware(&Gpu_list, screen, eye == 1);",
+              "\t\t\t\tfor (int x = 0; x < W; x++) {",
+              "\t\t\t\t\tint at = side ? x : x - (W - 8); uint32_t want = eye == 1 && at >= 0 && at < 8 ? 0xFF0000FFu | (uint32_t)((16 + at) * 4) << 16 : 0xFF000000u, got = BitmapData_getPixel32(screen, x, 5);",
+              "\t\t\t\t\tif (got != want && bad++ < 5) printf(\"side %d, eye %d, column %d: %08x, not %08x\\n\", side, eye, x, (unsigned)got, (unsigned)want);",
+              "\t\t\t\t}", "\t\t\t}", "\t\t}", "\t\tprintf(\"%d wrong\\n\", bad);", "\t\tif (bad) return 1;", "\t\tprintf(\"ok\\n\");", "\t\treturn 0;", "\t}"]
+    # flash/gpu.c canvas_now (2026-12-03): a canvas that is a surface and is read and written pixel by pixel stays one, and
+    # every frame's picture is that of the same calls on CPU bitmaps. The kinds of frame: read, squares written over the
+    # picture, drawn over after that; written, shown, written again and shown again; a copy of it written; only read
+    lines += ["\tif (strcmp(argv[1], \"@gfx_canvas_pixels\") == 0) {",
+              "\t\tas3_gc_set_stack_base((const char *)&stackBase + 256);", "\t\thost_gc_roots();", "\t\tas3_gc_enabled = true;",
+              "\t\tBitmapData *man = BitmapData_new(8, 8, true, 0xFF00FF00u); BitmapData_pixelsNow(man); BitmapData_setPixel32(man, 1, 1, 0x800000FFu);",
+              "\t\tstatic BitmapData *cv[2], *ot[2], *sc[2], *keep[1]; as3_gc_add_root(cv, sizeof cv); as3_gc_add_root(ot, sizeof ot); as3_gc_add_root(sc, sizeof sc); as3_gc_add_root(keep, sizeof keep); keep[0] = man; Matrix one = {1, 0, 0, 1, 0, 0}, beside = {1, 0, 0, 1, 80, 0};", "\t\tint bad = 0, backs = 0, was = 0; static uint32_t seen[2];",
+              "\t\tfor (int k = 0; k < 2; k++) cv[k] = BitmapData_new(160, 120, true, 0xFF000000u), ot[k] = BitmapData_new(160, 120, true, 0xFF000000u), sc[k] = BitmapData_new(160, 120, false, 0xFF000000u), BitmapData_pixelsNow(sc[k]);",
+              "\t\tfor (int f = 1; f <= 120; f++) {",
+              "\t\t\tfor (int k = 0; k < 2; k++) { /* 0: CPU bitmaps, 1: surfaces */",
+              "\t\t\t\tBitmapData *c = cv[k], *o = ot[k], *s = sc[k]; seen[k] = 0; Gpu_autoSurfaces = k == 1;",
+              "\t\t\t\tif (k) Gpu_beginFrame(s); Gpu_recording = k == 1;",
+              "\t\t\t\tBitmapData_fillRect(c, Rectangle_new(0, 0, 160, 120), 0xFF000000u + (uint32_t)(f * 70001));",
+              "\t\t\t\tBitmapData_copyPixels(c, man, Rectangle_new(0, 0, 8, 8), Point_new(f % 90, 20), true);",
+              "\t\t\t\tint kind = f < 10 ? 9 : f % 5;",
+              "\t\t\t\tif (kind == 0 || kind == 1) {",
+              "\t\t\t\t\tfor (int y = 0; y < 120; y += 4) for (int x = 0; x < 160; x += 4) { uint32_t p = BitmapData_getPixel32(c, x + 1, y + 1); seen[k] = seen[k] * 31 + p;",
+              "\t\t\t\t\t\tfor (int i = 0; i < 8; i++) BitmapData_setPixel32(c, x + i % 4, y + i / 4, p); }",
+              "\t\t\t\t\tif (kind == 1) BitmapData_copyPixels(c, man, Rectangle_new(0, 0, 8, 8), Point_new(40, f % 100), true), seen[k] = seen[k] * 31 + BitmapData_getPixel32(c, 42, f % 100 + 2), BitmapData_setPixel32(c, 50, 50, 0xFFFFFFFFu);",
+              "\t\t\t\t}",
+              "\t\t\t\tif (kind == 3) BitmapData_copyPixels(o, c, Rectangle_new(0, 0, 160, 120), Point_new(0, 0), false), BitmapData_copyPixels(o, man, Rectangle_new(0, 0, 8, 8), Point_new(9, 9), true), BitmapData_setPixel32(o, 3, 3, 0xFFABCDEFu), seen[k] = BitmapData_getPixel32(o, f % 90 + 2, 22);",
+              "\t\t\t\tif (kind == 4) seen[k] = BitmapData_getPixel32(c, f % 90 + 1, 21);",
+              "\t\t\t\tif (kind == 2) BitmapData_setPixel32(c, 7, 7, 0xFF112233u), BitmapData_copyPixels(o, c, Rectangle_new(0, 0, 80, 120), Point_new(0, 0), false), BitmapData_setPixel32(c, 7, 7, 0xFF445566u), BitmapData_setPixel32(c, 8, 7, 0xFF778899u);",
+              "\t\t\t\tBitmapData_draw(s, c, &one, NULL, NULL, NULL, false);",
+              "\t\t\t\tif (kind != 9) BitmapData_draw(s, o, &beside, NULL, NULL, NULL, false);",
+              "\t\t\t\tGpu_recording = false;", "\t\t\t\tif (k) Gpu_playSoftwareView(&Gpu_list, s, NULL, false, true);", "\t\t\t}",
+              "\t\t\tif (was && !cv[1]->gpuSurface) backs++;", "\t\t\twas = cv[1]->gpuSurface;",
+              "\t\t\tint px = 0; for (int i = 0; i < 160 * 120; i++) px += sc[0]->pixels[i] != sc[1]->pixels[i];",
+              "\t\t\tif ((px || seen[0] != seen[1]) && bad++ < 5) printf(\"frame %d: %d pixels different, read %08x and %08x\\n\", f, px, (unsigned)seen[0], (unsigned)seen[1]);",
+              "\t\t}", "\t\tprintf(\"%d frames different, %d times back to the CPU, a surface at the end: %d\\n\", bad, backs, was);",
+              "\t\tif (bad || backs || !was) return 1;", "\t\tprintf(\"ok\\n\");", "\t\treturn 0;", "\t}"]
     # flash/gpu.c back_to_cpu, quiet_again, follow_source (2026-12-03): a canvas that was a surface and is written pixel by
     # pixel: the platform reads its picture back first; it is a surface again after BACK_QUIET frames without a write, the
     # second time after twice as many. A surface copied into it meanwhile comes to the CPU too: it does not go to and fro.
@@ -1173,7 +1326,7 @@ def write_main(tests):
               "\t\tas3_gc_set_stack_base((const char *)&stackBase + 256);", "\t\thost_gc_roots();", "\t\tas3_gc_enabled = true;",
               "\t\tBitmapData *screen = BitmapData_new(160, 120, false, 0xFF000000u), *man = BitmapData_new(8, 8, true, 0xFF00FF00u);",
               "\t\tBitmapData_pixelsNow(screen); BitmapData_setPixel32(man, 1, 1, 0xFF0000FFu);",
-              "\t\tGpu_autoSurfaces = true; Gpu_readSurface = test_read_surface;", "\t\tMatrix one = {1, 0, 0, 1, 0, 0};",
+              "\t\tGpu_autoSurfaces = true; Gpu_readSurface = test_read_surface; Gpu_playNow = test_no_play;", "\t\tMatrix one = {1, 0, 0, 1, 0, 0};",
               "\t\tBitmapData *c = BitmapData_new(160, 120, true, 0xFF000000u), *o = BitmapData_new(160, 120, true, 0xFF000000u);",
               "\t\tint back[2] = {0, 0}, flips = 0, reads[2] = {0, 0}; uint32_t kept = 0; bool was = false;",
               "\t\tfor (int f = 1; f <= 300; f++) {",
@@ -1358,7 +1511,8 @@ def build(asan=None, name="as2c_tests"):
     for d in ("as3", "flash", "game/gen"):
         files += sorted((WORK / d).glob("*.c"))
     files.append(WORK / "platform" / "host" / "media.c")  # the PC sound back end (flash/media.h)
-    files += [WORK / "platform" / "common" / "script.c", WORK / "platform" / "common" / "playlog.c"]  # @play_log
+    files += [WORK / "platform" / "common" / "script.c", WORK / "platform" / "common" / "playlog.c",  # @play_log
+              WORK / "platform" / "common" / "pen.c"]  # @pen
     files.append(WORK / "platform" / "host" / "gcroots.c")  # the collector's roots (collector stress)
     files.append(WORK / "test_main.c")
     exe = WORK / (name + ".exe")
@@ -1427,7 +1581,7 @@ def run_pool_checks():
     env = dict(os.environ, FLASH_PACK_CHECK="1")
     cases = inflate_cases()
     runs = [(exe, ["@pack_dead"]), (exe, ["@pack_view"]), (exe, ["@pack_age"]), (exe, ["@gfx02"]), (exe, ["@gc_paced"]), (exe, ["@save_old"]), (exe, ["@inflate", str(cases)]), (exe, ["@list_tail"]),
-            (exe, ["@gc_young_marking"]), (exe, ["@gc_young_final"]), (exe, ["@gfx_gradient"]), (exe, ["@draw_same"]), (exe, ["@gc_minor_pace"]), (exe, ["@gfx_canvas_again"]), (exe, ["@gfx_canvas_back"]), (exe, ["@floor_same"]), (exe, ["@blend_same"]), (exe, ["@xml_same"]), (exe, ["@play_log"]), (exe, ["@gfx_copy_outside"]), (exe, ["@gfx_canvas_early"]), (exe, ["@noise_same"]), (exe, ["@rows_uniform"]), (exe, ["@gfx_strip_shared"]), (exe, ["@gfx_ripple"]), (exe, ["@blend_div"]), (exe, ["@pack_same"]),
+            (exe, ["@gc_young_marking"]), (exe, ["@gc_young_final"]), (exe, ["@gfx_gradient"]), (exe, ["@draw_same"]), (exe, ["@gc_minor_pace"]), (exe, ["@gfx_canvas_again"]), (exe, ["@gfx_canvas_back"]), (exe, ["@gfx_canvas_pixels"]), (exe, ["@stereo_canvas"]), (exe, ["@stereo_cleared"]), (exe, ["@stereo_ripple"]), (exe, ["@floor_same"]), (exe, ["@blend_same"]), (exe, ["@xml_same"]), (exe, ["@play_log"]), (exe, ["@pen"]), (exe, ["@gfx_turned"]), (exe, ["@gfx_copy_outside"]), (exe, ["@gfx_canvas_early"]), (exe, ["@noise_same"]), (exe, ["@rows_uniform"]), (exe, ["@gfx_strip_shared"]), (exe, ["@gfx_ripple"]), (exe, ["@blend_div"]), (exe, ["@pack_same"]),
             (exe, ["@ct_small"]), (exe, ["@find_nopage"]), (exe, ["@dstack"]), (exe, ["@bytes_self"]), (exe, ["@list_source"]), (exe, ["@weak_full"]), (exe, ["@final_full"]), (exe, ["@gc_table_reserve"]), (exe, ["@heap_region"]), (exe, ["@gc_grow_twice"]), (exe, ["@gfx_tint_settle"]), (exe, ["@embed_damaged"]), (exe, ["@view_tint"]), (exe, ["@bake_idle"]), (exe, ["@ripple_five"]), (exe, ["@ripple_bands"]), (exe, ["@gfx_copymask"]), (exe, ["@gfx_frame_view"]), (exe, ["@gfx_surface_alias"])]
     if ASAN:  # the decoder under the address sanitizer too; and the read of a freed big block (only it sees that)
         runs.append((WORK / "as2c_tests.exe", ["@inflate", str(cases)]))
@@ -1908,6 +2062,31 @@ def tools_check():
     return problems
 
 
+def braces_test():
+    """tools/braces.py: what it finds, what it writes, and the engine's own files"""
+    sys.path.insert(0, str(ENGINE / "tools"))
+    from braces import check, check_text, fix_text
+    cases = [
+        ("void f(void)\n{\n\tif (a) {\n\t\tb();\n\t} else\n\t\tc = 0;\n\t\td();\n}\n",  # the fault of 2026-12-03
+         "void f(void)\n{\n\tif (a) {\n\t\tb();\n\t} else {\n\t\tc = 0;\n\t}\n\t\td();\n}\n", 1),
+        ("if (a) /* why */\n\tb(\"}\", ';'); /* so */\nelse if (c)\n\tfor (;;)\n\t\tif (d)\n\t\t\te = (T){1, 2};\n\t\telse\n\t\t\tbreak;\nelse\n\tdo x(); while (y);\nz();\n",
+         "if (a) { /* why */\n\tb(\"}\", ';'); /* so */\n} else if (c) {\n\tfor (;;)\n\t\tif (d) {\n\t\t\te = (T){1, 2};\n\t\t} else {\n\t\t\tbreak;\n\t\t}\n} else {\n\tdo x(); while (y);\n}\nz();\n", 5),
+        ("if (a)b();c();\nif (x) y(); /* t */\n", "if (a) { b(); }c();\nif (x) { y(); } /* t */\n", 2),
+        ("#define M(a) if (a) b()\nswitch (k) {\ncase 1:\n\tif (q)\n\t\treturn;\n}\n",
+         "#define M(a) if (a) b()\nswitch (k) {\ncase 1:\n\tif (q) {\n\t\treturn;\n\t}\n}\n", 1),
+    ]
+    bad = []
+    for k, (text, want, found) in enumerate(cases):
+        n, got = len(check_text(text, "x")), fix_text(text)
+        if n != found:
+            bad.append("case %d: %d found, not %d" % (k, n, found))
+        if got != want:
+            bad.append("case %d: wrote %r" % (k, got))
+        if check_text(got, "x") or fix_text(got) != got:
+            bad.append("case %d: not finished after one time" % k)
+    return bad + check()
+
+
 def main():
     args = sys.argv[1:]
     on_3ds = "--3ds" in args
@@ -1946,6 +2125,14 @@ def main():
     else:
         failed += 1
         print("FAIL  keeps translated (the test build deleted build/translated)")
+    if not on_3ds:
+        keys.append("braces")
+        bad = braces_test()
+        if bad:
+            failed += 1
+            print("FAIL  braces (AGENTS.md rule 11)\n      " + "\n      ".join(bad[:12]))
+        else:
+            print("ok    braces (every if and else of the engine's C code has them; tools/braces.py)")
     if not on_3ds and (not wanted or "roots" in args):
         keys.append("roots")
         problems = roots_check()

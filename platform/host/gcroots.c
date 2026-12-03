@@ -16,8 +16,9 @@ void host_gc_roots(void)
 	IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)((char *)m + dos->e_lfanew);
 	IMAGE_SECTION_HEADER *s = IMAGE_FIRST_SECTION(nt);
 	for (unsigned i = 0; i < nt->FileHeader.NumberOfSections; i++)
-		if ((s[i].Characteristics & IMAGE_SCN_MEM_WRITE) && !(s[i].Characteristics & IMAGE_SCN_MEM_EXECUTE))
+		if ((s[i].Characteristics & IMAGE_SCN_MEM_WRITE) && !(s[i].Characteristics & IMAGE_SCN_MEM_EXECUTE)) {
 			as3_gc_add_root((char *)m + s[i].VirtualAddress, s[i].Misc.VirtualSize);
+		}
 }
 #else
 extern char __data_start[], _end[];

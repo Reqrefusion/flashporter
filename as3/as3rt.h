@@ -62,10 +62,11 @@ static inline AnyBox any_box(Any a)
 	switch (a.tag) {
 	case ANY_T_NUM: {
 		uint64_t bits;
-		if (a.u.n != a.u.n)
+		if (a.u.n != a.u.n) {
 			bits = 0x7FF8000000000000ull;
-		else
+		} else {
 			memcpy(&bits, &a.u.n, sizeof bits);
+		}
 		b.v = bits ^ ANYBOX_FLIP;
 		return b;
 	}
@@ -79,8 +80,9 @@ static inline AnyBox any_box(Any a)
 		b.v = ((uint64_t)ANY_T_BOOL << 47) | (a.u.b ? 1u : 0u);
 		return b;
 	default:
-		if ((uint64_t)(uintptr_t)a.u.p > ANYBOX_PTR)
+		if ((uint64_t)(uintptr_t)a.u.p > ANYBOX_PTR) {
 			as3_box_bad_pointer(a.u.p);
+		}
 		b.v = ((uint64_t)a.tag << 47) | (uint64_t)(uintptr_t)a.u.p;
 		return b;
 	}
@@ -99,13 +101,15 @@ static inline Any any_unbox(AnyBox b)
 		memcpy(&a.u.n, &bits, sizeof bits);
 		return a;
 	}
-	if ((b.v >> 47) == ANYBOX_T_UNDEF_SET)
+	if ((b.v >> 47) == ANYBOX_T_UNDEF_SET) {
 		return a;
+	}
 	a.tag = (uint8_t)(b.v >> 47);
-	if (a.tag == ANY_T_BOOL)
+	if (a.tag == ANY_T_BOOL) {
 		a.u.b = (b.v & 1u) != 0;
-	else if (a.tag > ANY_T_BOOL)
+	} else if (a.tag > ANY_T_BOOL) {
 		a.u.p = (void *)(uintptr_t)(b.v & ANYBOX_PTR);
+	}
 	return a;
 }
 /* the item i of a list (no bounds check), and setting it */
@@ -113,13 +117,16 @@ static inline Any any_unbox(AnyBox b)
 static inline Any as3_wb_any_at(const void *slot, Any a)
 {
 #ifdef AS3_GC_PROBE
-	if (a.tag >= ANY_T_STR && a.u.p != NULL)
+	if (a.tag >= ANY_T_STR && a.u.p != NULL) {
 		as3_gc_probe_store(slot, a.u.p);
+	}
 #endif
-	if (slot != NULL && a.tag >= ANY_T_STR && a.u.p != NULL)
+	if (slot != NULL && a.tag >= ANY_T_STR && a.u.p != NULL) {
 		as3_gc_note_store(slot); /* the nursery (as3.h) */
-	if (as3_gc_marking && a.tag >= ANY_T_STR && a.u.p != NULL)
+	}
+	if (as3_gc_marking && a.tag >= ANY_T_STR && a.u.p != NULL) {
 		as3_gc_shade(a.u.p);
+	}
 	return a;
 }
 static inline Any as3_wb_any(Any a)
@@ -165,20 +172,30 @@ static inline Any any_raw(const void *p) { Any a = {.tag = p ? ANY_T_RAW : ANY_T
 
 static inline bool any_is_null(Any a) { return a.tag <= ANY_T_NULL; } /* x == null is true for undefined too */
 static inline bool any_is_num(Any a) { return a.tag == ANY_T_NUM; }
+static inline bool any_is_int(Any a) { return a.tag == ANY_T_NUM && a.u.n >= -2147483648.0 && a.u.n <= 2147483647.0 && a.u.n == (Number)(int32_t)a.u.n; }
+static inline bool any_is_uint(Any a) { return a.tag == ANY_T_NUM && a.u.n >= 0 && a.u.n <= 4294967295.0 && a.u.n == (Number)(uint32_t)a.u.n; }
 /* `v as int` / uint / Number / String / Boolean: v when it is a value of that type, else null
    (kind: 'i', 'u', 'n', 's', 'b') */
 Any any_as_prim(Any v, char kind);
 static inline bool any_is_str(Any a) { return a.tag == ANY_T_STR; }
 static inline bool any_is_bool(Any a) { return a.tag == ANY_T_BOOL; }
 static inline void *any_to_obj(Any a) { return a.tag >= ANY_T_OBJ ? a.u.p : NULL; }
+/* the object whose class `x is T` / `x as T` may look at: a class value, a Point and a Rectangle have no class at their
+   beginning. TweenMax.to(TooltipBtn, ..) asks `target is TweenCore` of a class: Fear Less!'s BACK buttons read a class's
+   name as its class and crashed (2026-12-03) */
+static inline void *any_to_inst(Any a) { return a.tag == ANY_T_OBJ || a.tag == ANY_T_RAW ? a.u.p : NULL; }
 
 Number any_to_num_slow(Any a);
 /* a Number is itself (no call) */
 static inline Number any_to_num(Any a) { return a.tag == ANY_T_NUM ? a.u.n : any_to_num_slow(a); }
-bool any_to_bool(Any a);
+bool any_to_bool_slow(Any a);
+static inline bool any_to_bool(Any a) { return a.tag == ANY_T_BOOL ? a.u.b : any_to_bool_slow(a); }
 const char *any_to_str_slow(Any a);
 /* a String value is itself (no call: `any_to_str(o.name)` in a search over names, 2026-11-26) */
 static inline const char *any_to_str(Any a) { return a.tag == ANY_T_STR ? a.u.s : any_to_str_slow(a); }
+/* a store into a String (a variable, a parameter, a return value): undefined becomes null, as null stays it (AVM2
+   coerce_s). any_to_str is for a text (+, trace, String(x), a key), where undefined is "undefined" */
+static inline const char *any_coerce_str(Any a) { return a.tag == ANY_T_STR ? a.u.s : a.tag <= ANY_T_NULL ? NULL : any_to_str_slow(a); }
 /* String + untyped, untyped + String: concatenation, or AVM2's number addition when the String is null
    (as2c emit.py cat_parts; as3rt.c) */
 const char *as3_str_add_any(const char *s, Any b);
@@ -207,11 +224,13 @@ int32_t as3_str_long_length(const char *s);
 static inline int32_t as3_strlen(const char *s)
 {
 	int32_t n = 0;
-	if (s == NULL)
+	if (s == NULL) {
 		return 0;
+	}
 	for (int i = 0; i < 64; i++, s++) {
-		if (*s == 0)
+		if (*s == 0) {
 			return n;
+		}
 		/* UTF-16 units: a 4-byte character (outside the BMP) is two (as3rt.c UNITS_OF) */
 		n += (((unsigned char)*s & 0xC0) != 0x80) + ((unsigned char)*s >= 0xF0);
 	}
@@ -314,8 +333,9 @@ typedef struct As3List {
 static inline bool as3_is_list_class(const As3Class *k)
 {
 	for (; k != NULL; k = k->super)
-		if (k == &As3List_class)
+		if (k == &As3List_class) {
 			return true;
+		}
 	return false;
 }
 As3List *List_new(void);
@@ -351,11 +371,13 @@ static inline bool list_short_of(Any v, int16_t *out)
 		*out = LIST_SHORT_UNDEF;
 		return true;
 	}
-	if (v.tag != ANY_T_NUM || !(v.u.n >= -32767.0 && v.u.n <= 32767.0))
+	if (v.tag != ANY_T_NUM || !(v.u.n >= -32767.0 && v.u.n <= 32767.0)) {
 		return false;
+	}
 	int16_t s = (int16_t)v.u.n;
-	if ((Number)s != v.u.n || (s == 0 && signbit(v.u.n)))
+	if ((Number)s != v.u.n || (s == 0 && signbit(v.u.n))) {
 		return false;
+	}
 	*out = s;
 	return true;
 }
@@ -378,16 +400,18 @@ static inline void list_put(As3List *l, uint32_t i, Any x)
 /* item i becomes a hole (never written: delete a[i], a shorter length) */
 static inline void list_put_hole(As3List *l, uint32_t i)
 {
-	if (l->compact)
+	if (l->compact) {
 		((int16_t *)(void *)l->items)[i] = LIST_SHORT_UNDEF;
-	else
+	} else {
 		l->items[i].v = 0;
+	}
 }
 /* item i is there (written, even with undefined), not a hole */
 static inline bool list_has_item(const As3List *l, uint32_t i)
 {
-	if (l->compact)
+	if (l->compact) {
 		return ((const int16_t *)(const void *)l->items)[i] != LIST_SHORT_UNDEF;
+	}
 	return l->items[i].v != 0;
 }
 static inline Any list_item(const As3List *l, uint32_t i)
@@ -397,8 +421,9 @@ static inline Any list_item(const As3List *l, uint32_t i)
 		return s == LIST_SHORT_UNDEF ? ANY_UNDEF : any_num((Number)s);
 	}
 	AnyBox b = l->items[i];
-	if ((b.v >> 47) == ANYBOX_T_RECT_IN)
+	if ((b.v >> 47) == ANYBOX_T_RECT_IN) {
 		return list_item_rect(l, i);
+	}
 	return any_unbox(b);
 }
 /* An item that is a string or an object is read here, without the call and the cases of list_item: a search over
@@ -406,8 +431,9 @@ static inline Any list_item(const As3List *l, uint32_t i)
    was 8 % of it, 2026-12-03) */
 static inline Any List_get(const As3List *l, int32_t i)
 {
-	if (l == NULL || (uint32_t)i >= l->length)
+	if (l == NULL || (uint32_t)i >= l->length) {
 		return List_getMiss(l, i);
+	}
 	if (!l->compact) {
 		uint64_t v = l->items[i].v;
 		uint32_t tag = (uint32_t)(v >> 47);
@@ -428,8 +454,9 @@ static inline void *List_getObj(const As3List *l, int32_t i)
 {
 	if (l != NULL && (uint32_t)i < l->length && !l->compact) {
 		uint64_t v = l->items[i].v;
-		if ((v >> 47) == ANY_T_OBJ)
+		if ((v >> 47) == ANY_T_OBJ) {
 			return (void *)(uintptr_t)(v & ANYBOX_PTR);
+		}
 	}
 	return any_to_obj(List_get(l, i));
 }
@@ -618,7 +645,7 @@ As3List *XmlList_children(const As3List *l);
 /* E4X list.name: the children of that name of every element of the list */
 As3List *XmlList_child(const As3List *l, const char *name);
 bool Xml_hasOwnProperty(const As3Xml *x, const char *name);
-static inline void Xml_setName(As3Xml *x, const char *name) { if (x) x->name = name; }
+static inline void Xml_setName(As3Xml *x, const char *name) { if (x) { x->name = name; } }
 
 /* ---- ByteArray (embedded files) --------------------------------------------------------------------- */
 extern const As3Class As3Bytes_class;
@@ -633,8 +660,9 @@ typedef struct As3Bytes {
 static inline bool as3_is_bytes_class(const As3Class *k)
 {
 	for (; k != NULL; k = k->super)
-		if (k == &As3Bytes_class)
+		if (k == &As3Bytes_class) {
 			return true;
+		}
 	return false;
 }
 void As3Bytes_init(As3Bytes *b);
@@ -733,6 +761,12 @@ typedef struct As3ClassInfo {
 /* The table that as2c generates (game/gen/reflect.c: `As3_reflect`). The generated
    Game_static_init() stores it here; hand-translated games have none (NULL: no member is found). */
 extern const As3ClassInfo *As3_reflectTable;
+/* the interfaces (classes.c): `x is t` where the Class t is one (emit.py emit_interface_checks); ends with a NULL */
+typedef struct As3InterfaceInfo {
+	const As3Class *klass;
+	bool (*is)(const void *object);
+} As3InterfaceInfo;
+extern const As3InterfaceInfo *As3_interfaceTable;
 /* every static variable of the translated classes (classes.c): name, address, size. Used to name
    the roots in as3_gc_why_alive. */
 typedef struct As3StaticInfo {
@@ -798,6 +832,18 @@ static inline Any dyn_get_site(As3DynSite *site, const As3Class *scope, Any obje
 	}
 	return dyn_get_site_slow(site, scope, object, name);
 }
+/* Boolean(o.name) (as2c: any_to_bool(dyn_get_in(..))): a plain Boolean field is one byte read, no Any. Robot Wants
+   Kitty's FlxLayer asks 2200 objects for exists / active / visible, twice a frame (2026-12-03) */
+static inline bool dyn_bool_site(As3DynSite *site, const As3Class *scope, Any object, const char *name)
+{
+	if (object.tag == ANY_T_OBJ && object.u.p != NULL && site->klass != NULL && ((As3Object *)object.u.p)->klass == site->klass) {
+		const As3FieldInfo *f = (const As3FieldInfo *)site->hit;
+		if (f->type == 'b' && f->address == NULL) {
+			return *(const bool *)((const char *)object.u.p + f->offset);
+		}
+	}
+	return any_to_bool(dyn_get_site_slow(site, scope, object, name));
+}
 /* the search `while (i < n) { if (list[i].name == key) ... i++; }` (as2c name_search): the first index from i on,
    below n, whose item may match; n when none does. An item that is not an object with a plain String field of that
    name ends it too (the loop's own code reads that one, with its errors) */
@@ -809,6 +855,7 @@ Any dyn_set_in(const As3Class *scope, Any object, const char *name, Any value);
 Any dyn_callv_in(const As3Class *scope, Any object, const char *name, int argc, const Any *argv);
 Any dyn_index_in(const As3Class *scope, Any object, Any key);
 Any dyn_index_set_in(const As3Class *scope, Any object, Any key, Any value);
+Any dyn_call_index_in(const As3Class *scope, Any object, Any key, int argc, const Any *argv); /* object[key](...) */
 bool dyn_has_in(const As3Class *scope, Any object, Any name);
 Any dyn_get(Any object, const char *name);
 Any dyn_set(Any object, const char *name, Any value);
@@ -824,6 +871,16 @@ Any as3_newv(const void *klass, int argc, const Any *argv); /* new SomeClassValu
 #define as3_new(klass, argc, ...) as3_newv(klass, argc, (Any[]){ANY_UNDEF, ##__VA_ARGS__} + 1)
 
 /* `x as T`: x when it is a T, else null */
+/* T(x): x, null stays null, anything else is TypeError #1034 */
+void *as3_cast_fail(Any value, const char *name);
+static inline void *as3_cast(void *object, const As3Class *klass)
+{
+	return object == NULL || as3_is(object, klass) ? object : as3_cast_fail(any_obj(object), klass->name);
+}
+static inline void *any_cast(Any value, const As3Class *klass)
+{
+	return value.tag <= ANY_T_NULL ? NULL : as3_is(any_to_inst(value), klass) ? value.u.p : as3_cast_fail(value, klass->name);
+}
 #define AS3_AS(object, T) ((T *)as3_as((object), &T##_class))
 static inline void *as3_as(const void *object, const As3Class *klass) { return as3_is(object, klass) ? (void *)object : NULL; }
 
@@ -848,8 +905,9 @@ Any as3_global(void);
 void NativeError_uncaught(Any error);
 static inline void *as3_nn(const void *p)
 {
-	if (p == NULL)
+	if (p == NULL) {
 		as3_null_error();
+	}
 	return (void *)p;
 }
 #define AS3_NN(T, p) ((T)as3_nn((const void *)(p)))
@@ -866,8 +924,11 @@ extern As3Try *as3_tryTop;
    before it (tools/as2c emit.py argc_set, the thunks), read and reset to -1 (= unknown: every declared
    parameter) on entry (emit.py arguments_lines). */
 extern int32_t as3_argc;
+/* all the arguments of a call through a thunk (as3_argc of them), else NULL: those beyond the declared parameters are in
+   `arguments` too (a function without parameters that reads them: the usual Delegate) */
+extern const Any *as3_argv;
 static inline void as3_try_enter(As3Try *t) { t->outer = as3_tryTop; as3_tryTop = t; }
-static inline void as3_try_leave(void) { if (as3_tryTop != NULL) as3_tryTop = as3_tryTop->outer; }
+static inline void as3_try_leave(void) { if (as3_tryTop != NULL) { as3_tryTop = as3_tryTop->outer; } }
 /* an error is the text "Type: message" (new Error("x") -> "Error: x"); `catch (e:Error)` takes every error,
    `catch (e:ReferenceError)` the ones whose text starts with that type */
 bool as3_error_is(Any error, const char *type);

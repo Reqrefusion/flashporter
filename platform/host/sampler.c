@@ -42,8 +42,9 @@ static DWORD WINAPI sampler(LPVOID arg)
 	timeBeginPeriod(1);
 	while (running && samples < MAX_SAMPLES) {
 		Sleep(1);
-		if (SuspendThread(target) == (DWORD)-1)
+		if (SuspendThread(target) == (DWORD)-1) {
 			break;
+		}
 		CONTEXT c;
 		memset(&c, 0, sizeof c);
 		c.ContextFlags = CONTEXT_FULL;
@@ -75,8 +76,9 @@ static DWORD WINAPI sampler(LPVOID arg)
 void host_profile_start(void)
 {
 	stacks = calloc(MAX_SAMPLES, sizeof *stacks);
-	if (stacks == NULL)
+	if (stacks == NULL) {
 		return;
+	}
 	DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &target, 0, FALSE, DUPLICATE_SAME_ACCESS);
 	running = 1;
 	samplerThread = CreateThread(NULL, 0, sampler, NULL, 0, NULL);
@@ -100,8 +102,9 @@ static Fn *fn_of(DWORD64 pc)
 		name = s->Name;
 	}
 	for (int i = 0; i < fnCount; i++)
-		if (fns[i].start == start)
+		if (fns[i].start == start) {
 			return &fns[i];
+		}
 	if (fnCount == fnCap) {
 		fnCap = fnCap ? fnCap * 2 : 1024;
 		fns = realloc(fns, (size_t)fnCap * sizeof *fns);
@@ -126,8 +129,9 @@ static int by_total(const void *a, const void *b)
 
 void host_profile_report(FILE *out)
 {
-	if (stacks == NULL)
+	if (stacks == NULL) {
 		return;
+	}
 	running = 0;
 	WaitForSingleObject(samplerThread, 1000);
 	SymSetOptions(SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS);
@@ -160,28 +164,34 @@ void host_profile_report(FILE *out)
 			}
 			fnOf[d] = cacheFn[h];
 			if (!keep) {
-				if (underFn < 0 && strcmp(fns[fnOf[d]].name, under) == 0)
+				if (underFn < 0 && strcmp(fns[fnOf[d]].name, under) == 0) {
 					underFn = fnOf[d];
+				}
 				keep = fnOf[d] == underFn;
 			}
 		}
-		if (!keep)
+		if (!keep) {
 			continue;
+		}
 		n++;
-		if (callersOf != NULL)
+		if (callersOf != NULL) {
 			for (int d = 0; d + 1 < depth; d++) {
-				if (callersFn < 0 && strcmp(fns[fnOf[d]].name, callersOf) == 0)
+				if (callersFn < 0 && strcmp(fns[fnOf[d]].name, callersOf) == 0) {
 					callersFn = fnOf[d];
+				}
 				if (fnOf[d] == callersFn && fnOf[d + 1] != callersFn) {
-					if (fnOf[d + 1] < (1 << 14))
+					if (fnOf[d + 1] < (1 << 14)) {
 						callerCount[fnOf[d + 1]]++;
+					}
 					break;
 				}
 			}
+		}
 		for (int d = 0; d < depth; d++) {
 			Fn *f = &fns[fnOf[d]];
-			if (d == 0)
+			if (d == 0) {
 				f->self++;
+			}
 			if (f->lastSample != i) { /* a recursive function counts once per sample */
 				f->total++;
 				f->lastSample = i;
@@ -191,13 +201,16 @@ void host_profile_report(FILE *out)
 	if (callersOf != NULL) {
 		fprintf(out, "callers of %s:\n", callersOf);
 		for (int k = 0; k < fnCount && k < (1 << 14); k++)
-			if (callerCount[k] > 0)
+			if (callerCount[k] > 0) {
 				fprintf(out, "  %6d  %s\n", callerCount[k], fns[k].name);
+			}
 	}
-	if (n == 0)
+	if (n == 0) {
 		n = 1;
-	if (under != NULL)
+	}
+	if (under != NULL) {
 		fprintf(out, "only the samples under %s\n", under);
+	}
 	qsort(fns, (size_t)fnCount, sizeof *fns, by_self);
 	fprintf(out, "time IN the function (%u samples, about 1 ms each):\n", n);
 	for (int i = 0; i < 45 && i < fnCount && fns[i].self; i++)
@@ -211,8 +224,9 @@ static LONG WINAPI on_crash(EXCEPTION_POINTERS *e)
 {
 	DWORD code = e->ExceptionRecord->ExceptionCode;
 	if (code != EXCEPTION_ACCESS_VIOLATION && code != EXCEPTION_STACK_OVERFLOW && code != EXCEPTION_ILLEGAL_INSTRUCTION &&
-		code != EXCEPTION_INT_DIVIDE_BY_ZERO)
+		code != EXCEPTION_INT_DIVIDE_BY_ZERO) {
 		return EXCEPTION_CONTINUE_SEARCH;
+	}
 	fprintf(stderr, "CRASH %s at %p\n", code == EXCEPTION_STACK_OVERFLOW ? "stack overflow" : "bad memory access",
 		e->ExceptionRecord->ExceptionAddress);
 	SymSetOptions(SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS | SYMOPT_LOAD_LINES);
@@ -236,11 +250,13 @@ static LONG WINAPI on_crash(EXCEPTION_POINTERS *e)
 		if (strcmp(name, last) == 0) {
 			repeats++;
 		} else {
-			if (repeats)
+			if (repeats) {
 				fprintf(stderr, "    ... %s again %d times\n", last, repeats);
+			}
 			repeats = 0;
-			if (n < 60)
+			if (n < 60) {
 				fprintf(stderr, "  #%d %s %s:%lu\n", n, name, hasLine ? line.FileName : "", hasLine ? (unsigned long)line.LineNumber : 0ul);
+			}
 			snprintf(last, sizeof last, "%s", name);
 		}
 		DWORD64 base = 0;
@@ -254,8 +270,9 @@ static LONG WINAPI on_crash(EXCEPTION_POINTERS *e)
 			RtlVirtualUnwind(UNW_FLAG_NHANDLER, base, c.Rip, fn, &c, &handler, &frame, NULL);
 		}
 	}
-	if (repeats)
+	if (repeats) {
 		fprintf(stderr, "    ... %s again %d times\n", last, repeats);
+	}
 	fflush(stderr);
 	TerminateProcess(GetCurrentProcess(), code);
 	return EXCEPTION_CONTINUE_SEARCH;
@@ -288,8 +305,9 @@ void host_print_stack(FILE *out, int depth)
 		fprintf(out, "    %s %s:%lu\n", name, hasLine ? line.FileName : "", hasLine ? (unsigned long)line.LineNumber : 0ul);
 		DWORD64 base = 0;
 		PRUNTIME_FUNCTION fn = RtlLookupFunctionEntry(c.Rip, &base, NULL);
-		if (fn == NULL)
+		if (fn == NULL) {
 			break;
+		}
 		void *handler;
 		DWORD64 frame;
 		RtlVirtualUnwind(UNW_FLAG_NHANDLER, base, c.Rip, fn, &c, &handler, &frame, NULL);

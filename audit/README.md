@@ -21,6 +21,10 @@ Raporlar yazıldıkları tarihteki ortak klasörü anlatır: içlerinde geçen s
 | [Online (ağ) özellikleri](FLASH_ONLINE_FEATURES_AUDIT.md) | Flash online özellikleri, 3DS'te yapılabilirlik, HTTP/Socket/multiplayer planı |
 | [AS2 API eksikleri](AS2_API_GAPS_AUDIT.md) | AS2/AVM1 destegi yok; AS2 API siniflari ve farklar |
 | [AS2 vs AS3 detayli karsilastirma](AS2_VS_AS3_DETAILED_COMPARISON.md) | AS2 ve AS3 API'lerinin FlashPorter perspektifinden detayli karsilastirmasi (286 sinif, fark kategorileri) |
+| [Starling kütüphane kaynakları ve Nape](STARLING_LIBRARY_SOURCES.md) | 11 Starling projesinin kaynakları nerede, indirilen kütüphaneler, Haxe ile yazılmış Nape için iki yol, fizik motorlarında (Box2D, Nape) izlenecek yol. 3.12: bekliyor |
+| [Jangaroo'nun dil testleri ve JooFlash](JANGAROO_LANGUAGE_TESTS.md) | Alınan dil testleri, gösterdikleri çevirmen hataları (düzeltildi), JooFlash'ta neden alınacak bir şey olmadığı |
+| [Stage3D ve Starling oyunları](STAGE3D_PLAN.md) | Ertelenen proje: neden, Hungry Hero'nun deneme çevirisinden ölçümler, aşamalar ve riskler |
+| [Alt ekran ve 3D planı](LOWER_SCREENS_AND_3D_PLAN.md) | Alt ekranı ya da 3D'si olmayan 12 oyun; Blocks Cometh iki ekranda. 3.12: konuşuluyor |
 
 ## Araştırmalar
 

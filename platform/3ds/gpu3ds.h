@@ -8,6 +8,9 @@
 bool Gpu3ds_init(void);
 /* every frame BEFORE C3D_FrameBegin: makes the scene textures fit the game picture (Port_sceneW/H) */
 void Gpu3ds_prepare(void);
+extern bool Gpu3ds_wantLower; /* before Gpu3ds_prepare: something is drawn into the lower screen's own picture */
+bool Gpu3ds_vramRoom(size_t bytes);
+void *Gpu3ds_vramSteer(size_t bytes);
 /* inside C3D_FrameBegin/End: plays the list recorded by the last Port_frame.
    game = true: into the scene textures (left eye, and right eye when Port_stereo).
    bottomView != NULL: the commands of that view (Port_bottom) into the lower screen's picture. */

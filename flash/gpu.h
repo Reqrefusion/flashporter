@@ -119,6 +119,10 @@ extern void (*Gpu_releaseTexture)(BitmapData *self);
 /* the platform writes a GPU surface's picture (as the last played frame left it) into its CPU pixels; false: it cannot.
    NULL on the PC: its player keeps the CPU pixels of the surfaces up to date */
 extern bool (*Gpu_readSurface)(BitmapData *self);
+/* the platform plays the commands recorded so far, all of them into GPU surfaces, now, while the game runs (flash/gpu.c
+   canvas_now); false: it cannot. NULL: the PC, its reference player does it */
+extern bool (*Gpu_playNow)(void);
+extern uint32_t Gpu_playedNow; /* how often (runtime.log) */
 /* platform: is there room for one more automatic GPU surface of w x h pixels (a slot and the video
    memory for it)? NULL = always (the PC) */
 extern bool (*Gpu_surfaceRoom)(int w, int h);
@@ -167,6 +171,7 @@ extern uint32_t Gpu_stripsMade;
 bool Gpu_drawSprite(BitmapData *screen, BitmapData *sheet, BitmapData *frame, Number sx, Number sy, Number w, Number h,
 	const Matrix *m, const ColorTransform *ct, const char *blend, bool smoothing);
 
+bool Gpu_surfaceShifted(const GpuList *list, const BitmapData *surface);
 /* reference player on the CPU (host checks of the recorded list) */
 void Gpu_playSoftware(const GpuList *list, BitmapData *dst, bool rightEye);
 /* same for one camera: plays the commands recorded for the camera buffer `view` into dst.

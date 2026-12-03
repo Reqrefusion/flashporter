@@ -41,18 +41,21 @@ typedef struct Turbulence {
 
 static int32_t turb_setup_seed(int32_t seed)
 {
-	if (seed <= 0)
+	if (seed <= 0) {
 		seed = -(seed % (RAND_m - 1)) + 1;
-	if (seed > RAND_m - 1)
+	}
+	if (seed > RAND_m - 1) {
 		seed = RAND_m - 1;
+	}
 	return seed;
 }
 
 static int32_t turb_random(int32_t seed)
 {
 	int32_t result = RAND_a * (seed % RAND_q) - RAND_r * (seed / RAND_q);
-	if (result <= 0)
+	if (result <= 0) {
 		result += RAND_m;
+	}
 	return result;
 }
 
@@ -103,8 +106,9 @@ static TurbAxis turb_axis(const Turbulence *T, double v, bool column)
 	a.b0 = ((int)t) & BM, a.b1 = (a.b0 + 1) & BM;
 	a.r0 = t - (int)t, a.r1 = a.r0 - 1.0;
 	a.s = s_curve(a.r0);
-	if (column)
+	if (column) {
 		a.b0 = T->latticeSelector[a.b0], a.b1 = T->latticeSelector[a.b1];
+	}
 	return a;
 }
 
@@ -143,12 +147,14 @@ void BitmapData_perlinNoise(BitmapData *self, Number baseX, Number baseY, uint32
 	int channels[4] = {(channelOptions & 1) != 0, (channelOptions & 2) != 0, (channelOptions & 4) != 0, (channelOptions & 8) != 0};
 	/* GPU adapter: a ripple map read by the GPU strips needs every (Gpu_waterSeg / 2)-th column */
 	int32_t step = Gpu_recording && self->gpuSparse >= 0 ? Gpu_waterSeg / 2 : 1, first = 0;
-	if (numOctaves > 32) /* further ones add less than the last bit */
+	if (numOctaves > 32) { /* further ones add less than the last bit */
 		numOctaves = 32;
+	}
 	size_t columns = (size_t)((self->width - first + step - 1) / step);
 	TurbAxis *cols = malloc(sizeof(TurbAxis) * (columns * numOctaves + 1)), rows[32];
-	if (cols == NULL)
+	if (cols == NULL) {
 		return;
+	}
 	for (uint32_t o = 0; o < numOctaves; o++) {
 		Number ox = o < offsetCount ? offsets[o].x : 0;
 		size_t k = 0;
@@ -162,8 +168,9 @@ void BitmapData_perlinNoise(BitmapData *self, Number baseX, Number baseY, uint32
 		for (int32_t x = first; x < self->width; x += step, col += numOctaves) {
 			uint32_t value[4] = {0, 0, 0, 255};
 			for (int c = 0; c < 4; c++) {
-				if (!channels[c] && !(grayScale && c < 3))
+				if (!channels[c] && !(grayScale && c < 3)) {
 					continue;
+				}
 				if (grayScale && c > 0 && c < 3) {
 					value[c] = value[0];
 					continue;
@@ -175,12 +182,13 @@ void BitmapData_perlinNoise(BitmapData *self, Number baseX, Number baseY, uint32
 					part *= 0.5;
 				}
 				double col = fractalNoise ? (sum * 255 + 255) / 2 : sum * 255;
-				if (col < 0) col = 0;
-				if (col > 255) col = 255;
+				if (col < 0) { col = 0; }
+				if (col > 255) { col = 255; }
 				value[c] = (uint32_t)col;
 			}
-			if (!self->transparent || !channels[3])
+			if (!self->transparent || !channels[3]) {
 				value[3] = 255;
+			}
 			self->pixels[y * self->width + x] = value[3] << 24 | value[0] << 16 | value[1] << 8 | value[2];
 		}
 	}
@@ -207,8 +215,9 @@ void BitmapData_applyDisplacementFilter(BitmapData *self, const BitmapData *sour
 	BITMAP_SETTLE(source);
 	BITMAP_SETTLE(self);
 	BITMAP_SETTLE(f->mapBitmap);
-	if (Gpu_skipDisplacement(self, f->mapBitmap, f->mapPoint, f->componentX, f->componentY, f->scaleX, f->scaleY))
+	if (Gpu_skipDisplacement(self, f->mapBitmap, f->mapPoint, f->componentX, f->componentY, f->scaleX, f->scaleY)) {
 		return;
+	}
 	BITMAP_WRITTEN(self);
 	self->solid = false;
 	BitmapData *src = BitmapData_clone(source);
@@ -218,12 +227,14 @@ void BitmapData_applyDisplacementFilter(BitmapData *self, const BitmapData *sour
 	for (int32_t j = 0; j < h; j++)
 		for (int32_t i = 0; i < w; i++) {
 			int32_t dx = (int32_t)floor(destPoint.x) + i, dy = (int32_t)floor(destPoint.y) + j;
-			if (dx < 0 || dy < 0 || dx >= self->width || dy >= self->height)
+			if (dx < 0 || dy < 0 || dx >= self->width || dy >= self->height) {
 				continue;
+			}
 			int32_t mx = i - (int32_t)f->mapPoint.x, my = j - (int32_t)f->mapPoint.y;
 			uint32_t m = BitmapData_getPixel32(f->mapBitmap, mx, my);
-			if (!f->mapBitmap->transparent)
+			if (!f->mapBitmap->transparent) {
 				m |= 0xFF000000u;
+			}
 			/* ADAPTATION: nearest-pixel sampling of the displaced position. */
 			Number ox = ((Number)channel_of(m, f->componentX) - 128) * f->scaleX / 256;
 			Number oy = ((Number)channel_of(m, f->componentY) - 128) * f->scaleY / 256;
@@ -238,12 +249,14 @@ void BitmapData_applyDisplacementFilter(BitmapData *self, const BitmapData *sour
 				sy = sy < 0 ? 0 : sy >= src->height ? src->height - 1 : sy;
 			}
 			uint32_t c;
-			if (sx < 0 || sy < 0 || sx >= src->width || sy >= src->height)
+			if (sx < 0 || sy < 0 || sx >= src->width || sy >= src->height) {
 				c = as3_streq(f->mode, "color") ? outside : (as3_streq(f->mode, "ignore") ? BitmapData_getPixel32(src, x0 + i, y0 + j) : 0);
-			else
+			} else {
 				c = src->pixels[sy * src->width + sx];
-			if (!self->transparent)
+			}
+			if (!self->transparent) {
 				c |= 0xFF000000u;
+			}
 			self->pixels[dy * self->width + dx] = c;
 		}
 	BitmapData_dispose(src);
@@ -271,12 +284,14 @@ static void color_matrix_rows(void *ctx, int32_t j0, int32_t j1)
 	const float *fm = c->fm;
 	for (int32_t j = j0; j < j1; j++) {
 		int32_t sy = c->y0 + j, dy = c->dyo + j;
-		if (sy < 0 || sy >= source->height || dy < 0 || dy >= self->height)
+		if (sy < 0 || sy >= source->height || dy < 0 || dy >= self->height) {
 			continue;
+		}
 		for (int32_t i = 0; i < c->w; i++) {
 			int32_t sx = c->x0 + i, dx = c->dxo + i;
-			if (sx < 0 || sx >= source->width || dx < 0 || dx >= self->width)
+			if (sx < 0 || sx >= source->width || dx < 0 || dx >= self->width) {
 				continue;
+			}
 			uint32_t p = source->pixels[sy * source->width + sx];
 			uint32_t c0 = (p >> 16) & 255, c1 = (p >> 8) & 255, c2 = p & 255, c3 = p >> 24;
 			uint32_t out[4];
@@ -285,8 +300,9 @@ static void color_matrix_rows(void *ctx, int32_t j0, int32_t j1)
 				float v = t[c0] + t[256 + c1] + t[512 + c2] + t[768 + c3] + fm[r * 5 + 4];
 				out[r] = v <= 0 ? 0 : v >= 255 ? 255 : (uint32_t)(v + 0.5f);
 			}
-			if (!self->transparent)
+			if (!self->transparent) {
 				out[3] = 255;
+			}
 			self->pixels[dy * self->width + dx] = out[3] << 24 | out[0] << 16 | out[1] << 8 | out[2];
 		}
 	}
@@ -305,8 +321,9 @@ static void BitmapData_applyColorMatrixFilter_impl(BitmapData *self, const Bitma
 	int32_t w = (int32_t)sourceRect.width, h = (int32_t)sourceRect.height;
 	/* the filter applied from a bitmap onto itself at another place: the rows (split between threads too)
 	   read pixels already written; from a copy (audit GFX-01, 2026-11-25) */
-	if (source == self && ((int32_t)floor(destPoint.x) != x0 || (int32_t)floor(destPoint.y) != y0))
+	if (source == self && ((int32_t)floor(destPoint.x) != x0 || (int32_t)floor(destPoint.y) != y0)) {
 		source = BitmapData_clone(source);
+	}
 	/* ADAPTATION: single precision is enough for 8-bit channels */
 	float fm[20];
 	for (int k = 0; k < 20; k++)
@@ -316,8 +333,9 @@ static void BitmapData_applyColorMatrixFilter_impl(BitmapData *self, const Bitma
 	   direct formula (fm[r*5+k] * in[k]). */
 	static float lastM[20];
 	static bool prodValid;
-	if (!prodValid)
+	if (!prodValid) {
 		as3_gc_skip_root(prod, sizeof prod); /* numbers: no block (as3/as3gc.c) */
+	}
 	if (!prodValid || memcmp(lastM, fm, sizeof fm) != 0) {
 		for (int r = 0; r < 4; r++)
 			for (int k = 0; k < 4; k++)
@@ -327,10 +345,11 @@ static void BitmapData_applyColorMatrixFilter_impl(BitmapData *self, const Bitma
 		prodValid = true;
 	}
 	ColorMatrixRows job = {self, source, x0, y0, w, (int32_t)floor(destPoint.x), (int32_t)floor(destPoint.y), fm};
-	if (FlashParallel_split != NULL && h >= 32)
+	if (FlashParallel_split != NULL && h >= 32) {
 		FlashParallel_split(color_matrix_rows, &job, h);
-	else
+	} else {
 		color_matrix_rows(&job, 0, h);
+	}
 }
 
 void BitmapData_applyColorMatrixFilter(BitmapData *self, const BitmapData *source, Rectangle sourceRect,
@@ -340,15 +359,18 @@ void BitmapData_applyColorMatrixFilter(BitmapData *self, const BitmapData *sourc
 	BITMAP_SETTLE(source);
 	BITMAP_SETTLE(self);
 	/* a camera picture filtered in place (Kingdom's night colour): a GPU command */
-	if (source == self && sourceRect.x == destPoint.x && sourceRect.y == destPoint.y && Gpu_colorMatrix(self, sourceRect, matrix))
+	if (source == self && sourceRect.x == destPoint.x && sourceRect.y == destPoint.y && Gpu_colorMatrix(self, sourceRect, matrix)) {
 		return;
-	if (Gpu_screenFilter(self))
+	}
+	if (Gpu_screenFilter(self)) {
 		return;
+	}
 	BitmapData_applyColorMatrixFilter_impl(self, source, sourceRect, destPoint, matrix);
 	/* stereo mirror (see flash.c): a full-buffer in-place filter on the left
 	   eye is applied to the right eye as well */
-	if (self == Stereo_left && source == Stereo_left && Stereo_right)
+	if (self == Stereo_left && source == Stereo_left && Stereo_right) {
 		BitmapData_applyColorMatrixFilter_impl(Stereo_right, Stereo_right, sourceRect, destPoint, matrix);
+	}
 }
 
 /* ---- the AS3 library's filters (tools/as2c/lib/flash/filters/ColorMatrixFilter.as, DisplacementMapFilter.as) ---- */

@@ -23,8 +23,9 @@ int32_t SoundBackend_load(const char *embedName)
 	}
 	Number length = 0;
 	int id = FlashMediaBackend_load(embedName, &length);
-	if (id >= 0 && id < BACKEND_SOUNDS)
+	if (id >= 0 && id < BACKEND_SOUNDS) {
 		backendLength[id] = length;
+	}
 	return id;
 }
 
@@ -35,13 +36,15 @@ bool SoundBackend_exists(const char *embedName)
 {
 	extern const char *Embed_root;
 	static const char *const ext[] = {".dsp", ".pcm", ""};
-	if (embedName == NULL)
+	if (embedName == NULL) {
 		return false;
+	}
 	const char *rel = embedName;
 	while (rel[0] == '.' && rel[1] == '/')
 		rel += 2;
-	if (rel[0] == '/')
+	if (rel[0] == '/') {
 		rel++;
+	}
 	for (int i = 0; i < 3; i++) {
 		char path[600];
 		snprintf(path, sizeof path, "%s/%s%s", Embed_root, rel, ext[i]);
@@ -66,14 +69,16 @@ int32_t SoundBackend_play(int32_t sound, Number startTimeMs, int32_t loops, Numb
 
 void SoundBackend_stop(int32_t voice)
 {
-	if (voice >= 0)
+	if (voice >= 0) {
 		FlashMediaBackend_stop(voice);
+	}
 }
 
 void SoundBackend_setTransform(int32_t voice, Number volume, Number pan)
 {
-	if (voice >= 0)
+	if (voice >= 0) {
 		FlashMediaBackend_setTransform(voice, volume, pan);
+	}
 }
 
 Number SoundBackend_position(int32_t voice)

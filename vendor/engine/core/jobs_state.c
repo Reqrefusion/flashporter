@@ -32,9 +32,9 @@ void lume_runtime_set_flags_directory(const char *directory) {
  snprintf(flags_directory,sizeof flags_directory,"%s",directory?directory:"");
 }
 bool lume_runtime_flag(const char *name) {
- if(!flags_directory[0]||!name||strstr(name,"..")||strchr(name,'/')||strchr(name,':'))return false;
- char path[208];if(snprintf(path,sizeof path,"%s/%s",flags_directory,name)>=(int)sizeof path)return false;
- FILE *f=fopen(path,"rb");if(!f)return false;fclose(f);return true;
+ if(!flags_directory[0]||!name||strstr(name,"..")||strchr(name,'/')||strchr(name,':')) { return false; }
+ char path[208];if(snprintf(path,sizeof path,"%s/%s",flags_directory,name)>=(int)sizeof path) { return false; }
+ FILE *f=fopen(path,"rb");if(!f) { return false; }fclose(f);return true;
 }
 
 #ifndef LUME_ENGINE_ASSET_ROOT
@@ -49,6 +49,6 @@ void lume_runtime_set_asset_directory(const char *directory) {
  snprintf(asset_directory,sizeof asset_directory,"%s",directory&&*directory?directory:".");
 }
 bool lume_runtime_asset_path(char *out,size_t bytes,const char *relative) {
- if(!relative||!*relative||strstr(relative,"..")||strchr(relative,':')||relative[0]=='/'||strchr(relative,'\\'))return false;
+ if(!relative||!*relative||strstr(relative,"..")||strchr(relative,':')||relative[0]=='/'||strchr(relative,'\\')) { return false; }
  int n=snprintf(out,bytes,"%s/%s",asset_directory,relative);return n>=0&&(size_t)n<bytes;
 }

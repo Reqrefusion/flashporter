@@ -33,10 +33,12 @@ static int screen3ds_pow2(int v)
    was written without the check (a NULL pointer: audit F3DS-09, 2026-11-25). */
 static bool Screen3ds_fit(Screen3ds *s, int w, int h)
 {
-	if (s->ready && s->w == w && s->h == h)
+	if (s->ready && s->w == w && s->h == h) {
 		return true;
-	if (s->ready)
+	}
+	if (s->ready) {
 		C3D_TexDelete(&s->tex);
+	}
 	s->ready = false;
 	s->w = w;
 	s->h = h;
@@ -61,12 +63,14 @@ static bool Screen3ds_fit(Screen3ds *s, int w, int h)
 static void Screen3ds_upload(Screen3ds *s, const BitmapData *bd)
 {
 	static uint8_t morton[64];
-	if (morton[63] == 0)
+	if (morton[63] == 0) {
 		for (uint32_t py = 0; py < 8; py++)
 			for (uint32_t px = 0; px < 8; px++)
 				morton[py * 8 + px] = (uint8_t)((px & 1) | ((py & 1) << 1) | ((px & 2) << 1) | ((py & 2) << 2) | ((px & 4) << 2) | ((py & 4) << 3));
-	if (!Screen3ds_fit(s, bd->width, bd->height))
+	}
+	if (!Screen3ds_fit(s, bd->width, bd->height)) {
 		return;
+	}
 	BITMAP_PIXELS(bd);
 	uint32_t *dst = (uint32_t *)s->tex.data;
 	const int tilesPerRow = s->tw >> 3;
@@ -82,8 +86,9 @@ static void Screen3ds_upload(Screen3ds *s, const BitmapData *bd)
 
 static void Screen3ds_draw(Screen3ds *s, float x, float y, float scale, bool smooth)
 {
-	if (!s->ready)
+	if (!s->ready) {
 		return;
+	}
 	C3D_TexSetFilter(&s->tex, smooth ? GPU_LINEAR : GPU_NEAREST, smooth ? GPU_LINEAR : GPU_NEAREST);
 	C2D_DrawImageAt(s->image, x, y, 0.5f, NULL, scale, scale);
 }
@@ -93,11 +98,12 @@ static void Screen3ds_draw(Screen3ds *s, float x, float y, float scale, bool smo
 static C3D_RenderTarget *Screen3ds_target(gfxScreen_t screen, gfx3dSide_t side)
 {
 	C3D_RenderTarget *t = C3D_RenderTargetCreate(240, screen == GFX_TOP ? 400 : 320, GPU_RB_RGBA8, -1);
-	if (t != NULL)
+	if (t != NULL) {
 		C3D_RenderTargetSetOutput(t, screen, side,
 			GX_TRANSFER_FLIP_VERT(0) | GX_TRANSFER_OUT_TILED(0) | GX_TRANSFER_RAW_COPY(0) |
 			GX_TRANSFER_IN_FORMAT(GX_TRANSFER_FMT_RGBA8) | GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGB8) |
 			GX_TRANSFER_SCALING(GX_TRANSFER_SCALE_NO));
+	}
 	return t;
 }
 
@@ -107,8 +113,9 @@ static void Screen3ds_fatal(const char *message)
 	printf("%s\n\nSTART: exit\n", message);
 	while (aptMainLoop()) {
 		hidScanInput();
-		if (hidKeysDown() & KEY_START)
+		if (hidKeysDown() & KEY_START) {
 			break;
+		}
 		gspWaitForVBlank();
 	}
 }
@@ -123,8 +130,9 @@ static void Screen3ds_dump(gfxScreen_t screen, gfx3dSide_t side, const char *pat
 	int w = fh, h = fw;
 	FILE *f = fopen(path, "wb");
 	if (f == NULL || fb == NULL) {
-		if (f)
+		if (f) {
 			fclose(f);
+		}
 		return;
 	}
 	int row = (w * 3 + 3) & ~3;
@@ -141,11 +149,11 @@ static void Screen3ds_dump(gfxScreen_t screen, gfx3dSide_t side, const char *pat
 		for (int x = 0; x < w; x++) {
 			const u8 *px = fb + ((size_t)x * fw + (size_t)(fw - 1 - y)) * (size_t)bpp;
 			u8 r, g, b;
-			if (bpp == 4)
+			if (bpp == 4) {
 				r = px[3], g = px[2], b = px[1];
-			else if (bpp == 3)
+			} else if (bpp == 3) {
 				r = px[2], g = px[1], b = px[0];
-			else {
+			} else {
 				u16 v = (u16)(px[0] | px[1] << 8);
 				r = (u8)((v >> 11) << 3), g = (u8)(((v >> 5) & 63) << 2), b = (u8)((v & 31) << 3);
 			}

@@ -29,8 +29,9 @@ static void drain(Stream *s)
 {
 	while (s->tail != s->head) {
 		u32 at = s->tail & (s->size - 1), n = s->head - s->tail;
-		if (n > s->size - at)
+		if (n > s->size - at) {
 			n = s->size - at;
+		}
 		ssize_t done = write(s->fd, s->buf + at, n);
 		if (done <= 0) { /* a full or missing card: dropped, the game goes on */
 			s->tail = s->head;
@@ -45,8 +46,9 @@ static void drain_all(void)
 {
 	LightLock_Lock(&ioLock);
 	for (int i = 0; i < STREAMS; i++)
-		if (streams[i] != NULL)
+		if (streams[i] != NULL) {
 			drain(streams[i]);
+		}
 	LightLock_Unlock(&ioLock);
 }
 
@@ -73,8 +75,9 @@ static void writer_main(void *arg)
 
 static bool writer_start(void)
 {
-	if (tried)
+	if (tried) {
 		return writer != NULL;
+	}
 	tried = true;
 	LightLock_Init(&ioLock);
 	LightLock_Init(&putLock);
@@ -110,8 +113,9 @@ static _READ_WRITE_RETURN_TYPE stream_write(void *cookie, const char *data, _REA
 	}
 	bool much = s->head - s->tail >= s->size / 4;
 	LightLock_Unlock(&putLock);
-	if (much)
+	if (much) {
 		LightEvent_Signal(&wake);
+	}
 	return n;
 }
 
@@ -121,8 +125,9 @@ static int stream_close(void *cookie)
 	LightLock_Lock(&ioLock);
 	drain(s);
 	for (int i = 0; i < STREAMS; i++)
-		if (streams[i] == s)
+		if (streams[i] == s) {
 			streams[i] = NULL;
+		}
 	LightLock_Unlock(&ioLock);
 	int r = close(s->fd);
 	free(s->buf);
@@ -140,8 +145,9 @@ FILE *AsyncLog_open(const char *path, uint32_t bytes)
 	int fd = buf != NULL ? open(path, O_WRONLY | O_CREAT | O_TRUNC, 0666) : -1;
 	FILE *f = fd >= 0 ? funopen(s, NULL, stream_write, NULL, stream_close) : NULL;
 	if (f == NULL) {
-		if (fd >= 0)
+		if (fd >= 0) {
 			close(fd);
+		}
 		free(buf);
 		free(s);
 		return fopen(path, "w");
@@ -154,14 +160,16 @@ FILE *AsyncLog_open(const char *path, uint32_t bytes)
 
 void AsyncLog_sync(void)
 {
-	if (writer != NULL)
+	if (writer != NULL) {
 		drain_all();
+	}
 }
 
 void AsyncLog_crash(void)
 {
-	if (writer == NULL)
+	if (writer == NULL) {
 		return;
+	}
 	/* the log's thread first: the file functions of this one may be what broke */
 	bool left = true;
 	for (int i = 0; i < 20 && left; i++) {
@@ -171,10 +179,12 @@ void AsyncLog_crash(void)
 		for (int k = 0; k < STREAMS; k++)
 			left = left || (streams[k] != NULL && streams[k]->tail != streams[k]->head);
 	}
-	if (left)
+	if (left) {
 		for (int k = 0; k < STREAMS; k++)
-			if (streams[k] != NULL)
+			if (streams[k] != NULL) {
 				drain(streams[k]);
+			}
+	}
 }
 
 void AsyncLog_alive(uint32_t frame)

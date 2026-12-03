@@ -1,0 +1,5 @@
+0 foo/5 foo/1
+1 foo/bar/3 foo/bar/0 foo/foo/0
+2 foo/bar/baz/3 foo/bar/null/0 foo/foo/null/0 null/foo/null/0
+3 495 528
+4 3 3 42

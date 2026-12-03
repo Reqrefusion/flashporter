@@ -23,7 +23,7 @@ Read `docs/PORTING_GUIDE.md` and `docs/AS2C_GENERAL_PLAN.md`.
 3. After an engine change: `python tools/as2c/tests/run_tests.py` (all must pass) and
    `python tools/all_games.py check build deploy` (every game must pass).
 4. A deviation from Flash needs an `ADAPTATION:` comment with the reason.
-5. No mouse pointer: buttons and the lower touch screen replace the mouse (guide section 3).
+5. No mouse pointer: buttons and the lower touch screen replace the mouse (guide section 3; the arrow is never drawn).
 6. Speed is checked, not assumed: `runtime.log` must show the frame rate (guide section 5).
 7. Report honestly: say what you looked at (PC pictures, emulator picture, speed log) and what
    you did not verify. Real hardware is not verified unless a person did it.
@@ -36,6 +36,10 @@ Read `docs/PORTING_GUIDE.md` and `docs/AS2C_GENERAL_PLAN.md`.
     copy belong to flixel-3ds: never change them from here. `port/` (the game's function
     overrides) is written by people; from here only `port.py override-accept` writes in it (the
     as2c-base hashes), and only when asked.
+11. Every `if` and `else` of the C code has braces, also around one line (`else if` is one chain).
+    `python tools/braces.py --fix` writes them; run_tests.py and the build of a game's `port/` files
+    refuse code without them. A line added in front of the only statement of an `else` made that
+    statement run always (2026-12-03: a lower screen drawn twice a frame).
 
 ## Commands (run in this folder)
 
