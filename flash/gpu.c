@@ -564,8 +564,9 @@ static void becomes_surface(BitmapData *self)
 	self->gpuAuto = true;
 	static int told;
 	if (Gpu_noteHook != NULL && told++ < 64) {
-		char line[96];
-		snprintf(line, sizeof line, "GPU: a %dx%d bitmap is composed on the GPU from now on", (int)self->width, (int)self->height);
+		char line[120];
+		snprintf(line, sizeof line, "GPU: a %dx%d bitmap (%u) is composed on the GPU from now on, frame %u", (int)self->width, (int)self->height,
+			(unsigned)self->serial, (unsigned)frameNo);
 		Gpu_noteHook(line);
 	}
 }
@@ -587,7 +588,10 @@ static void becomes_surface(BitmapData *self)
    upload. Kingdom's 32x32 sprite frames and its 288x36 day text took all eight slots (2026-11-21): the
    3DS then showed their first picture forever (the day text stayed opaque white). */
 #define AUTO_MIN_PIXELS 16384
+#define REPAINT_MIN_PIXELS 65536 /* 256 KB to upload: ~6 ms */
+#define REPAINT_FRAMES 60
 bool (*Gpu_surfaceRoom)(int w, int h);
+bool (*Gpu_readSurface)(BitmapData *self);
 
 /* promoted only while the platform has a surface slot and the video memory for it: a surface that
    cannot be made goes back to the CPU with pixels a frame old, and is promoted again two frames later:
@@ -637,12 +641,38 @@ static void canvas_early(BitmapData *self)
 		self->gpuNoAuto || self->ctPending || self == Gpu_screen || self->width * self->height < AUTO_MIN_PIXELS)
 		return;
 	int k = canvas_size(self, false);
-	if (k >= 0 && !canvasSizes[k].never)
+	if (k >= 0 && !canvasSizes[k].never) {
 		promote(self);
+		self->gpuEarly = self->gpuSurface;
+	}
+}
+
+/* A canvas that pixel writes turned back is a surface again once it was shown BACK_QUIET frames in a row without one
+   (each time it happens again: twice as long). Anodyne's camera buffer is written pixel by pixel for the half second
+   of a change of map; kept on the CPU for good, the rest of the play was drawn there, 24-29 ms a frame (3DS,
+   2026-12-03) */
+#define BACK_QUIET 60
+static void quiet_again(BitmapData *bd)
+{
+	if (bd->backTimes == 0 || bd->shownFrame == frameNo)
+		return; /* (0: no surface could be made for it) */
+	bd->shownFrame = frameNo;
+	bool recordable = bd->gen - bd->shownGen == bd->recGen - bd->shownRec;
+	bd->shownGen = bd->gen;
+	bd->shownRec = bd->recGen;
+	if (!recordable) {
+		bd->backQuiet = 0;
+		bd->backFrame = frameNo;
+	} else if (++bd->backQuiet >= BACK_QUIET << (bd->backTimes < 6 ? bd->backTimes - 1 : 5)) {
+		bd->gpuNoAuto = false;
+		bd->shownChanged = 0;
+	}
 }
 
 static void shown(BitmapData *source, int blend, bool toStage)
 {
+	if (source->gpuNoAuto && !source->gpuSurface && !source->gpuView)
+		quiet_again(source);
 	if (source->gpuSurface || source->gpuView || source->gpuNoAuto || source == Gpu_screen)
 		return;
 	/* once a frame: a bitmap drawn twice in one frame looked unchanged the second time and its count
@@ -678,9 +708,14 @@ static void shown(BitmapData *source, int blend, bool toStage)
 		return;
 	}
 	if (source->gen == source->shownGen) {
-		source->shownChanged = 0;
+		/* unchanged this time: not a canvas, unless it is a big one changed again soon. A tile map's buffer is painted
+		   anew when the camera has moved a tile, every 6-10 frames of a walk: Snailiad's three of 416x256 were drawn on
+		   the CPU and uploaded each time, 50 ms frames (1.2 MB) for the first 200 frames of a room (3DS, 2026-12-03) */
+		if (source->width * source->height < REPAINT_MIN_PIXELS || frameNo - source->changedFrame > REPAINT_FRAMES)
+			source->shownChanged = 0;
 		return;
 	}
+	source->changedFrame = frameNo;
 	bool recordable = source->gen - source->shownGen == source->recGen - source->shownRec;
 	source->shownGen = source->gen;
 	source->shownRec = source->recGen;
@@ -692,10 +727,13 @@ static void shown(BitmapData *source, int blend, bool toStage)
 		promote(source);
 }
 
-/* an automatic surface turns back into a CPU bitmap for good. Its CPU pixels are behind (the GPU had them):
-   the game paints such a canvas again every frame, so at most one frame is wrong. */
+/* an automatic surface turns back into a CPU bitmap. Its picture is read back from the GPU: the last played frame's,
+   what was recorded into it in this frame is lost (the game paints such a canvas again every frame). Its CPU pixels
+   were as old as the surface: the first frame of each of Anodyne's fades showed the room before (2026-12-03) */
 static void back_to_cpu(BitmapData *bd, const char *why, bool forever)
 {
+	if (Gpu_readSurface != NULL && bd->gpuSurface && !bd->gpuLost)
+		Gpu_readSurface(bd);
 	bd->gpuSurface = false;
 	bd->gpuAuto = false;
 	bd->gpuNoAuto = forever;
@@ -704,8 +742,9 @@ static void back_to_cpu(BitmapData *bd, const char *why, bool forever)
 		Gpu_releaseTexture(bd);
 	static int told;
 	if (Gpu_noteHook != NULL && told++ < 64) {
-		char line[96];
-		snprintf(line, sizeof line, "GPU: a %dx%d bitmap is drawn on the CPU again (%s)", (int)bd->width, (int)bd->height, why);
+		char line[160];
+		snprintf(line, sizeof line, "GPU: a %dx%d bitmap (%u) is drawn on the CPU again (%s%s), frame %u", (int)bd->width, (int)bd->height,
+			(unsigned)bd->serial, why, forever ? ", for a while" : "", (unsigned)frameNo);
 		Gpu_noteHook(line);
 	}
 }
@@ -719,7 +758,30 @@ void Gpu_cpuWrote(BitmapData *bd)
 	int k = canvas_size(bd, false);
 	if (k >= 0)
 		canvasSizes[k].never = true;
-	back_to_cpu(bd, "written pixel by pixel", true);
+	/* one taken early had not shown yet that it is painted every frame: it may still do that (Anodyne's state writes its
+	   camera buffer pixel by pixel while it is set up, and then never again: kept on the CPU for good, it was uploaded
+	   every frame and shown unsmoothed) */
+	bool early = bd->gpuEarly;
+	bd->gpuEarly = false;
+	back_to_cpu(bd, "written pixel by pixel", !early);
+	if (!early) {
+		bd->backTimes += bd->backTimes < 255;
+		bd->backQuiet = 0;
+		bd->backFrame = frameNo;
+		bd->shownGen = bd->gen;
+		bd->shownRec = bd->recGen;
+	}
+}
+
+/* a surface copied or drawn into a CPU bitmap: that one becomes a surface too (the pixels are on the GPU). Not when it
+   was written pixel by pixel a moment ago: it would be turned back by the next write, every frame again (Anodyne's
+   fade: 64 times in a second). Then the source comes to the CPU instead, until it is drawn somewhere else */
+static void follow_source(BitmapData *self, const BitmapData *source)
+{
+	if (self != NULL && self->gpuNoAuto && self->backTimes > 0 && frameNo - self->backFrame < BACK_QUIET && source->gpuAuto)
+		back_to_cpu((BitmapData *)source, "copied into one written pixel by pixel", false);
+	else
+		becomes_surface(self);
 }
 
 /* the platform could not make the surface (gpuLost: no slot or no video memory left): an automatic one
@@ -1128,7 +1190,7 @@ static bool copy_record(BitmapData *self, const BitmapData *source, Rectangle r,
 	lost(self), lost(source);
 	canvas_early(self);
 	if (Gpu_autoSurfaces && Gpu_recording && source != NULL && source->gpuSurface && !active(self))
-		becomes_surface(self);
+		follow_source(self, source);
 	if (Gpu_recording && source != NULL && (source->gpuSurface || source->gpuView) && !active(self))
 		return true; /* e.g. calcFrame of the darkness sprite: drawn from the surface instead */
 	if (!active(self))
@@ -1249,7 +1311,7 @@ static bool draw_record(BitmapData *self, const BitmapData *source, const Matrix
 		return true;
 	}
 	if (Gpu_autoSurfaces && Gpu_recording && source != NULL && source->gpuSurface && !active(self))
-		becomes_surface(self);
+		follow_source(self, source);
 	if (Gpu_recording && source != NULL && source->gpuSurface && !active(self))
 		return true;
 	if (!active(self))

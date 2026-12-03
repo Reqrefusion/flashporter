@@ -116,6 +116,15 @@ def translate():
 def write_main(tests):
     lines = ['#include "game/game.h"', '#include "flash/gpu.h"', '#include "flash/filters.h"', "#include <stdio.h>", "#include <string.h>",
              "#include <math.h>", "#include <stdlib.h>", "#include \"platform/common/script.h\"", "#include \"platform/common/playlog.h\"",
+             "static uint32_t xml_sum(const As3Xml *x, uint32_t h)", "{",
+             "\tfor (const char *c = x->name; *c; c++) h = (h ^ (uint8_t)*c) * 16777619u;",
+             "\tfor (const char *c = x->text; *c; c++) h = (h ^ (uint8_t)*c) * 16777619u;",
+             "\tfor (uint32_t i = 0; i < x->attrCount; i++) {",
+             "\t\tfor (const char *c = x->attrNames[i]; *c; c++) h = (h ^ (uint8_t)*c) * 16777619u;",
+             "\t\tfor (const char *c = x->attrValues[i]; *c; c++) h = (h ^ (uint8_t)*c ^ 0x100u) * 16777619u;", "\t}",
+             "\tfor (uint32_t i = 0; i < x->childList->length; i++) {",
+             "\t\tconst As3Xml *c = LIST_AT(x->childList, i).u.p;",
+             "\t\th = (xml_sum(c, h) ^ (c->parentNode == x)) * 16777619u;", "\t}", "\treturn h;", "}",
              "static uint32_t playLogState;", "static uint32_t play_log_state(void) { return playLogState; }", "void Game_static_init(void);",
              "void host_gc_roots(void); /* platform/host/gcroots.c */", "",
              "/* @pack_dead: bitmaps with pixels (in flash.c's pack list), then dropped. After a collection they are",
@@ -212,6 +221,9 @@ def write_main(tests):
              "\tprintf(\"%d cases, %d bad\\n\", k, bad);", "\tif (bad == 0 && k > 0) printf(\"ok\\n\");", "\treturn bad != 0 || k == 0;", "}", "",
              "/* @gc_paced: a chain kept alive, and lots of free memory (as in Kingdom on the 3DS: ~75 MB) */",
              "static void *pacedChain;", "static uint32_t paced_free_kb(void) { return 80u * 1024u; }", "",
+             "static int test_reads; /* @gfx_canvas_back */",
+             "static bool test_read_surface(BitmapData *bd)", "{", "\tuint32_t *p = BitmapData_pixelsNow(bd);",
+             "\tfor (int i = 0; i < bd->width * bd->height; i++) p[i] = 0xFF123456u;", "\ttest_reads++;", "\treturn true;", "}",
              "int main(int argc, char **argv)", "{", "\tvolatile char stackBase = 0;", "\tif (argc < 2) return 2;",
              "\tif (argc > 2 && strcmp(argv[2], \"gc\") == 0) { /* collector stress: collect at EVERY allocation */",
              "\t\tas3_gc_set_stack_base((const char *)&stackBase + 256);", "\t\thost_gc_roots();",
@@ -1083,6 +1095,104 @@ def write_main(tests):
               "\t\t\tScript_random == 12345, Script_date == 1796270999000LL, (unsigned)Script_checks, (unsigned)Script_differs, (unsigned)Script_differsAt, size);",
               "\t\tif (wrong || Script_random != 12345 || Script_checks != 84 || Script_differs != 1 || Script_differsAt != 4500) return 1;",
               "\t\tprintf(\"ok\\n\");", "\t\treturn 0;", "\t}"]
+    # as3rt.c xml_element (2026-12-03): names shared, the attributes' tables made once, blank text not copied. The sum is
+    # that of the tree the code before made: odd spaces, entities, 40 attributes, the same attribute twice, CDATA
+    lines += ["\tif (strcmp(argv[1], \"@xml_same\") == 0) {",
+              "\t\tchar *text = malloc(200000), *q = text;",
+              "\t\tq += sprintf(q, \"<?xml version='1.0'?><!-- c --><!DOCTYPE m>\\n<map w = \\\"12\\\" h='007' e=\\\"a&lt;b&amp;&bad;&quot;\\\" e=\\\"2\\\" flag >\\n\\t \");",
+              "\t\tuint32_t seed = 3;",
+              "\t\tfor (int i = 0; i < 900; i++) {",
+              "\t\t\tseed = seed * 1103515245u + 12345u;",
+              "\t\t\tuint32_t r = seed >> 9;",
+              "\t\t\tq += sprintf(q, \"<%s%u x=\\\"%u\\\" y='%u.%u' n%u=\\\"-%u\\\" z=''\", i % 3 ? \"obj\" : \"t\", r % 130, r % 5000, r % 90, r % 10, r % 200, r % 77);",
+              "\t\t\tif (i == 400) for (int k = 0; k < 40; k++) q += sprintf(q, \" a%d=\\\"%d\\\"\", k, k * k);",
+              "\t\t\tif (r % 4 == 0) q += sprintf(q, \"/>%s\", r % 8 ? \"\\n  \" : \"\");",
+              "\t\t\telse if (r % 4 == 1) q += sprintf(q, \"> some &gt; text %u <in k=\\\"1\\\"/> \\t tail &#x; </e>\", r % 100);",
+              "\t\t\telse if (r % 4 == 2) q += sprintf(q, \"><![CDATA[ <raw> & %u ]]> \\n</e>\\n\", r % 100);",
+              "\t\t\telse q += sprintf(q, \">  \\n <in/>&amp;<in2 a='b'>0042</in2></e>\");",
+              "\t\t}",
+              "\t\tq += sprintf(q, \"</map>\");",
+              "\t\tAs3Xml *x = Xml_parse(text);",
+              "\t\tuint32_t sum = xml_sum(x, 2166136261u);",
+              "\t\tbool tail = Xml_parse(\"<a b='1' \") != NULL && Xml_parse(\"<\") != NULL && Xml_parse(\"\") != NULL && strcmp(Xml_attr(Xml_parse(\"<a b='1\"), \"b\"), \"1\") == 0;",
+              "\t\tXml_setAttr(x, \"w\", \"99\"); Xml_setAttr(x, \"new\", \"1\"); /* the tables grow afterwards as before */",
+              "\t\tsum = xml_sum(x, sum);",
+              "\t\tprintf(\"sum of the tree %08x, cut off texts %d\\n\", (unsigned)sum, tail);",
+              "\t\tif (sum != 0x0353948fu || !tail) return 1;",
+              "\t\tprintf(\"ok\\n\");", "\t\treturn 0;", "\t}"]
+    # flash/gpu.c (2026-12-03): a canvas made a surface at its first draw (canvas_early) and then written by pixel is a CPU
+    # bitmap again, but not for good (Anodyne's camera buffer: each state writes one pixel by pixel while it is set up);
+    # a second time it is. A big buffer repainted every 7th frame (a tile map's) is a surface after two repaints (shown);
+    # a small one changed as often is not, nor a big one changed every 300th frame
+    lines += ["\tif (strcmp(argv[1], \"@gfx_canvas_again\") == 0) {",
+              "\t\tas3_gc_set_stack_base((const char *)&stackBase + 256);", "\t\thost_gc_roots();", "\t\tas3_gc_enabled = true;",
+              "\t\tBitmapData *screen = BitmapData_new(160, 120, false, 0xFF000000u), *man = BitmapData_new(8, 8, true, 0xFF00FF00u);",
+              "\t\tBitmapData_pixelsNow(screen); BitmapData_setPixel32(man, 1, 1, 0xFF0000FFu);",
+              "\t\tGpu_autoSurfaces = true;", "\t\tMatrix one = {1, 0, 0, 1, 0, 0};",
+              "\t\tbool was[6] = {0}; int again = 0;",
+              "\t\tfor (int k = 0; k < 2; k++) {",
+              "\t\t\tBitmapData *c = BitmapData_new(160, 120, true, 0xFF000000u);", "\t\t\tGpu_stageBitmap(c);",
+              "\t\t\tfor (int f = 1; f <= 12; f++) {",
+              "\t\t\t\tGpu_beginFrame(screen);", "\t\t\t\tGpu_recording = true;",
+              "\t\t\t\tBitmapData_fillRect(c, Rectangle_new(0, 0, 160, 120), 0xFF800000u + (uint32_t)f);",
+              "\t\t\t\tBitmapData_copyPixels(c, man, Rectangle_new(0, 0, 8, 8), Point_new(10 * f, 20), true);",
+              "\t\t\t\tif (k == 1 && f == 1) was[0] = c->gpuSurface;",
+              "\t\t\t\tif (k == 1 && (f == 1 || f == 8)) { BitmapData_setPixel32(c, 3, 3, 0xFFFFFFFFu); was[f == 1 ? 1 : 4] = c->gpuSurface; }",
+              "\t\t\t\tBitmapData_draw(screen, c, &one, NULL, NULL, NULL, false);",
+              "\t\t\t\tif (k == 1 && f == 7) was[2] = c->gpuSurface;", "\t\t\t\tif (k == 1 && f == 12) was[5] = c->gpuSurface;",
+              "\t\t\t\tGpu_recording = false;", "\t\t\t\tGpu_playSoftwareView(&Gpu_list, screen, NULL, false, true);", "\t\t\t}", "\t\t}",
+              "\t\tagain = was[0] && !was[1] && was[2] && !was[4] && !was[5];",
+              "\t\tint at[3] = {0, 0, 0};",
+              "\t\tfor (int k = 0; k < 3; k++) {",
+              "\t\t\tBitmapData *room = BitmapData_new(500, 400, false, 0), *map = k == 1 ? BitmapData_new(160, 120, true, 0) : BitmapData_new(416, 256, true, 0);",
+              "\t\t\tint every = k == 2 ? 300 : 7;", "\t\t\tBitmapData *cam = BitmapData_new(500, 400, false, 0);", "\t\t\tcam->gpuSurface = true; /* the camera buffer the map is drawn into */",
+              "\t\t\tfor (int f = 0; f < every * 3 + 2; f++) {",
+              "\t\t\t\tGpu_beginFrame(room);", "\t\t\t\tGpu_recording = true;",
+              "\t\t\t\tif (f % every == 0) {",
+              "\t\t\t\t\tBitmapData_fillRect(map, Rectangle_new(0, 0, map->width, map->height), 0);",
+              "\t\t\t\t\tBitmapData_copyPixels(map, man, Rectangle_new(0, 0, 8, 8), Point_new(f % 90, 20), true);", "\t\t\t\t}",
+              "\t\t\t\tBitmapData_copyPixels(cam, map, Rectangle_new(0, 0, map->width, map->height), Point_new(0, 0), true);",
+              "\t\t\t\tif (map->gpuSurface && at[k] == 0) at[k] = f + 1;",
+              "\t\t\t\tGpu_recording = false;", "\t\t\t}", "\t\t}",
+              "\t\tprintf(\"early %d, written %d, a surface again %d, written again %d, then %d; repainted every 7th frame: big at %d, small at %d; every 300th: at %d\\n\",",
+              "\t\t\twas[0], was[1], was[2], was[4], was[5], at[0], at[1], at[2]);",
+              "\t\tif (!again || at[0] == 0 || at[0] > 15 || at[1] != 0 || at[2] != 0) return 1;",
+              "\t\tprintf(\"ok\\n\");", "\t\treturn 0;", "\t}"]
+    # as3.h as3_floor (2026-12-03): the C library's floor, bit for bit
+    lines += ["\tif (strcmp(argv[1], \"@floor_same\") == 0) {",
+              "\t\tstatic const double at[] = {0.0, -0.0, 0.5, -0.5, 1, -1, 1e-300, -1e-300, 2147483646.5, 2147483647.0, 2147483647.5, 2147483648.0, -2147483647.5, -2147483648.0, -2147483648.5, 1e300, -1e300, INFINITY, -INFINITY, NAN};",
+              "\t\tint bad = 0; uint32_t r = 1;",
+              "\t\tfor (int i = 0; i < 2000000; i++) {", "\t\t\tdouble x;", "\t\t\tr = r * 1664525u + 1013904223u;",
+              "\t\t\tif (i < (int)(sizeof at / sizeof at[0])) x = at[i]; else x = ((double)r - 2147483648.0) / (double)(1u << (i % 31));",
+              "\t\t\tdouble a = floor(x), b = (floor)(x);", "\t\t\tif (memcmp(&a, &b, sizeof a) != 0 && !(a != a && b != b)) bad++;", "\t\t}",
+              "\t\tprintf(\"%d different\\n\", bad);", "\t\tif (bad) return 1;", "\t\tprintf(\"ok\\n\");", "\t\treturn 0;", "\t}"]
+    # flash/gpu.c back_to_cpu, quiet_again, follow_source (2026-12-03): a canvas that was a surface and is written pixel by
+    # pixel: the platform reads its picture back first; it is a surface again after BACK_QUIET frames without a write, the
+    # second time after twice as many. A surface copied into it meanwhile comes to the CPU too: it does not go to and fro.
+    lines += ["\tif (strcmp(argv[1], \"@gfx_canvas_back\") == 0) {",
+              "\t\tas3_gc_set_stack_base((const char *)&stackBase + 256);", "\t\thost_gc_roots();", "\t\tas3_gc_enabled = true;",
+              "\t\tBitmapData *screen = BitmapData_new(160, 120, false, 0xFF000000u), *man = BitmapData_new(8, 8, true, 0xFF00FF00u);",
+              "\t\tBitmapData_pixelsNow(screen); BitmapData_setPixel32(man, 1, 1, 0xFF0000FFu);",
+              "\t\tGpu_autoSurfaces = true; Gpu_readSurface = test_read_surface;", "\t\tMatrix one = {1, 0, 0, 1, 0, 0};",
+              "\t\tBitmapData *c = BitmapData_new(160, 120, true, 0xFF000000u), *o = BitmapData_new(160, 120, true, 0xFF000000u);",
+              "\t\tint back[2] = {0, 0}, flips = 0, reads[2] = {0, 0}; uint32_t kept = 0; bool was = false;",
+              "\t\tfor (int f = 1; f <= 300; f++) {",
+              "\t\t\tGpu_beginFrame(screen);", "\t\t\tGpu_recording = true;",
+              "\t\t\tbool fade = (f >= 10 && f < 30) || (f >= 110 && f < 130);",
+              "\t\t\tBitmapData_fillRect(o, Rectangle_new(0, 0, 160, 120), 0xFF000080u + (uint32_t)(f & 63));",
+              "\t\t\tBitmapData_copyPixels(o, man, Rectangle_new(0, 0, 8, 8), Point_new(f % 90, 20), true);",
+              "\t\t\tif (f < 10 || fade) BitmapData_copyPixels(c, o, Rectangle_new(0, 0, 160, 120), Point_new(0, 0), false);",
+              "\t\t\telse BitmapData_fillRect(c, Rectangle_new(0, 0, 160, 120), 0xFF800000u + (uint32_t)f);",
+              "\t\t\tif (f < 10) BitmapData_draw(screen, o, &one, NULL, NULL, NULL, false);",
+              "\t\t\tif (fade) BitmapData_setPixel32(c, 3, 3, 0xFFFFFFFFu);",
+              "\t\t\tif (f == 10) kept = BitmapData_getPixel32(c, 5, 5), reads[0] = test_reads;",
+              "\t\t\tBitmapData_draw(screen, c, &one, NULL, NULL, NULL, false);",
+              "\t\t\tif (f > 10 && c->gpuSurface != was) flips++;", "\t\t\twas = c->gpuSurface;",
+              "\t\t\tif (f > 30 && f < 110 && was && back[0] == 0) back[0] = f;", "\t\t\tif (f > 130 && was && back[1] == 0) back[1] = f;",
+              "\t\t\tGpu_recording = false;", "\t\t\tGpu_playSoftwareView(&Gpu_list, screen, NULL, false, true);", "\t\t}",
+              "\t\tprintf(\"read back %d, pixel %08x, a surface again at %d and %d, changes %d\\n\", reads[0], (unsigned)kept, back[0], back[1], flips);",
+              "\t\tif (reads[0] < 1 || kept != 0xFF123456u || back[0] < 85 || back[0] > 95 || back[1] < 245 || back[1] > 255 || flips != 3) return 1;",
+              "\t\tprintf(\"ok\\n\");", "\t\treturn 0;", "\t}"]
     # flash/gpu.c ripple_strips (2026-11-27): a DisplacementMapFilter applied to a GPU surface is drawn when the
     # surface is drawn, as strips of 8 pixels: ONE command (GpuCmd segN). Each strip reads the horizontal move at both
     # of its ends and stretches its piece of the source between them. A map whose move is the same along each row:
@@ -1289,7 +1399,7 @@ def run_pool_checks():
     env = dict(os.environ, FLASH_PACK_CHECK="1")
     cases = inflate_cases()
     runs = [(exe, ["@pack_dead"]), (exe, ["@pack_view"]), (exe, ["@pack_age"]), (exe, ["@gfx02"]), (exe, ["@gc_paced"]), (exe, ["@save_old"]), (exe, ["@inflate", str(cases)]), (exe, ["@list_tail"]),
-            (exe, ["@gc_young_marking"]), (exe, ["@gc_young_final"]), (exe, ["@gfx_gradient"]), (exe, ["@draw_same"]), (exe, ["@gc_minor_pace"]), (exe, ["@play_log"]), (exe, ["@gfx_copy_outside"]), (exe, ["@gfx_canvas_early"]), (exe, ["@noise_same"]), (exe, ["@rows_uniform"]), (exe, ["@gfx_strip_shared"]), (exe, ["@gfx_ripple"]), (exe, ["@blend_div"]), (exe, ["@pack_same"]),
+            (exe, ["@gc_young_marking"]), (exe, ["@gc_young_final"]), (exe, ["@gfx_gradient"]), (exe, ["@draw_same"]), (exe, ["@gc_minor_pace"]), (exe, ["@gfx_canvas_again"]), (exe, ["@gfx_canvas_back"]), (exe, ["@floor_same"]), (exe, ["@xml_same"]), (exe, ["@play_log"]), (exe, ["@gfx_copy_outside"]), (exe, ["@gfx_canvas_early"]), (exe, ["@noise_same"]), (exe, ["@rows_uniform"]), (exe, ["@gfx_strip_shared"]), (exe, ["@gfx_ripple"]), (exe, ["@blend_div"]), (exe, ["@pack_same"]),
             (exe, ["@ct_small"]), (exe, ["@find_nopage"]), (exe, ["@dstack"]), (exe, ["@bytes_self"]), (exe, ["@list_source"]), (exe, ["@weak_full"]), (exe, ["@final_full"]), (exe, ["@gc_table_reserve"]), (exe, ["@heap_region"]), (exe, ["@gc_grow_twice"]), (exe, ["@gfx_tint_settle"]), (exe, ["@embed_damaged"]), (exe, ["@view_tint"]), (exe, ["@bake_idle"]), (exe, ["@ripple_five"]), (exe, ["@ripple_bands"]), (exe, ["@gfx_copymask"]), (exe, ["@gfx_frame_view"]), (exe, ["@gfx_surface_alias"])]
     if ASAN:  # the decoder under the address sanitizer too; and the read of a freed big block (only it sees that)
         runs.append((WORK / "as2c_tests.exe", ["@inflate", str(cases)]))

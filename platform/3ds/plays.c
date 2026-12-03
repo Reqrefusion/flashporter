@@ -126,6 +126,20 @@ static int copy_saves(void)
 	return failed;
 }
 
+/* runtime.log in the data folder is a person's play, not a test script's run after it */
+static bool log_of_play(void)
+{
+	char path[600], text[400];
+	snprintf(path, sizeof path, "%s/runtime.log", root);
+	FILE *f = fopen(path, "rb");
+	if (f == NULL)
+		return false;
+	size_t n = fread(text, 1, sizeof text - 1, f);
+	fclose(f);
+	text[n] = 0;
+	return strstr(text, "autotest=0") != NULL;
+}
+
 FILE *Plays_begin(const char *dataRoot, uint32_t seed, int64_t dateMs, float slider)
 {
 	char plays[180], path[600], to[600];
@@ -141,10 +155,12 @@ FILE *Plays_begin(const char *dataRoot, uint32_t seed, int64_t dateMs, float sli
 	names_free(names, n);
 	qsort(numbers, (size_t)count, sizeof *numbers, newest_first);
 	if (count > 0) {
-		/* the log files in the data folder are the last play's. It had a problem if it said so, or crashed (the crash
-		   handler writes crash.txt only: the program may be broken) */
+		/* the log files in the data folder are the last play's: they go to its folder (a play that just stops, its
+		   console switched off or the crash handler broken too, has nothing else to say why). It had a problem if it
+		   said so, or crashed (the crash handler writes crash.txt only: the program may be broken) */
 		snprintf(folder, sizeof folder, "%s/%04d", plays, numbers[0]);
-		if (is_there(folder, "problem.txt", false) || is_there(root, "crash.txt", true)) {
+		if (log_of_play()) {
+			bool crashed = is_there(root, "crash.txt", true);
 			static const char *const logs[] = {"runtime.log", "stderr.txt", "crash.txt"};
 			for (size_t i = 0; i < sizeof logs / sizeof logs[0]; i++) {
 				snprintf(path, sizeof path, "%s/%s", root, logs[i]);
@@ -152,7 +168,7 @@ FILE *Plays_begin(const char *dataRoot, uint32_t seed, int64_t dateMs, float sli
 				if (is_there(root, logs[i], true) && !is_there(folder, logs[i], false))
 					rename(path, to);
 			}
-			if (!is_there(folder, "problem.txt", false))
+			if (crashed && !is_there(folder, "problem.txt", false))
 				Plays_problem(0, "crash", "see crash.txt");
 		}
 	}

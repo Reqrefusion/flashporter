@@ -173,7 +173,12 @@ void ColorTransform_set_color(ColorTransform *t, uint32_t c);
 	float ctMul[4];   /* ... carry it as a tint (a, r, g, b); a CPU use applies it first (BITMAP_SETTLE) */ \
 	uint32_t ctFrame; /* ... the recorded frame it was last drawn in with that tint (gpu.c) */ \
 	uint32_t gpuReadFrame; /* the recorded frame a command took it as its source (gpu.c use_src), 0 none */ \
-	bool gpuNoAuto;   /* turned back once: stays a CPU bitmap */ \
+	bool gpuNoAuto;   /* turned back: stays a CPU bitmap (until it was left alone for a while: flash/gpu.c quiet_again) */ \
+	uint8_t backTimes; /* how often pixel writes turned it back: it waits longer each time */ \
+	uint16_t backQuiet; /* ... the frames in a row it was shown without one */ \
+	uint32_t backFrame; /* ... the frame of the last one seen */ \
+	uint32_t changedFrame; /* the last frame it was shown with new pixels (flash/gpu.c shown) */ \
+	bool gpuEarly;    /* a surface since its first draw (flash/gpu.c canvas_early) */ \
 	bool stageCanvas; /* shown by a Bitmap of the display list (flash/gpu.c Gpu_stageBitmap) */ \
 	bool gpuWhole;    /* drawn smoothed once: its 3DS texture is not split into power-of-two pieces (seams) */ \
 	uint8_t gpuLostTimes; /* how often no surface could be made for it (flash/gpu.c lost) */ \

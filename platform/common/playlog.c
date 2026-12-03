@@ -93,7 +93,13 @@ void PlayLog_frame(uint32_t frame, uint32_t buttons, bool touching, int x, int y
 void PlayLog_check(uint32_t frame, uint32_t state)
 {
 	if (file != NULL)
+	{
+		/* once a second: whole lines go to the stream (a copy in memory, platform/3ds/asynclog.h), so that a console
+		   switched off loses about two seconds and no half a line */
+		steps_out();
 		fprintf(file, "%lu check %08lx\n", (unsigned long)frame, (unsigned long)state);
+		fflush(file);
+	}
 }
 
 void PlayLog_away(uint32_t frame, int64_t dateMs)

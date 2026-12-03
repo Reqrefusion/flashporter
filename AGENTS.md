@@ -49,8 +49,8 @@ python tools/as2c/tests/run_tests.py                  translator tests (all must
 
 (`--mode translated` is accepted everywhere and is the only mode.)
 
-A player's bug in a game: replay their recording (`play_record.txt`, guide mistake 18) instead of
-guessing. Back up their save folder first and put it back afterwards.
+A player's bug in a game: replay their recording (`python tools/plays.py --game ../<name>-3ds list`, guide section 5.1)
+instead of guessing, and keep it as a test (`keep`) when the user wants it. Back up their save folder first and put it back afterwards.
 
 ## No C Flixel here
 

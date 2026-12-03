@@ -174,6 +174,33 @@ changes); it costs about 1 ms a frame itself. `slider V` runs the same script wi
 | `sound: ... failed` grows, or a sound is `off` | no free voice / NDSP channel (a stereo sound takes two of 24), or a missing file | the `sound:` line names what plays |
 | `linear N KB free` is low (under ~1 MB) | GPU memory (textures, surfaces) is nearly full | the same line lists the largest textures (mistake 16) |
 
+### 5.1 What a person played: recordings, problems, tests
+
+A play leaves in `plays/<number>/`: `play.txt` (the recording), the `.sol` files it began with, the log files (moved
+there when the game starts the next time; until then they are in the data folder) and, when something went wrong,
+`problem.txt` with a line for each thing and its frame: `crash`, `error` (an AS3 error nobody caught), `memory`, `stuck`
+(no new frame for 6 s) or `marked`: the player pressed L + R + SELECT because something looked or sounded wrong. The
+last 5 plays are kept, and 10 older ones with a problem.
+
+```
+python tools/plays.py --game ../mygame-3ds list                    (--sd E:\ for a console's card)
+python tools/plays.py --game ../mygame-3ds replay 12               on the PC
+python tools/plays.py --game ../mygame-3ds replay 12 --until 4310  the picture the player marked
+python tools/plays.py --game ../mygame-3ds replay 12 --azahar      in the emulator
+python tools/plays.py --game ../mygame-3ds keep 12 death_loop      -> tests/plays/death_loop
+```
+
+`replay` says whether each problem happened again, and whether the game went the same way: once a second the recording
+has a number for the state (the random numbers taken, Flixel's state class), and the first frame where it differs is
+told. A build with other game code may go another way; the PC does not have the console's memory, sound or GPU, so a
+problem of those may need `--azahar` or the console. `check` plays everything in `tests/plays` again: no crash and no
+error nobody caught (`# expect-uncaught <text>` in its play.txt names one that Flash throws too).
+
+Recording and logging cost the game nothing it can notice: they are copied into memory, and a thread of their own
+writes them to the card (`platform/3ds/asynclog.c`). When a person plays, the speed lines come every 600 frames instead
+of 60 and every slow frame still has its own. To test the recording itself: `record 1` in a test script records that
+run, `PORT_CFLAGS="-DPORT_FAIL_AT=400 -DPORT_FAIL=2"` ends it with an abort (1: an undefined instruction, 3: a hang).
+
 Never close an Azahar window that you did not start.
 
 ```
@@ -326,12 +353,11 @@ errors name the override's own lines. `translated/` and the AS3 sources stay as 
     it with the CPU filter, the 3DS with one DOT3 pass per colour channel (platform/3ds/gpu.c
     `color_matrix`). The matrix's offset put into the alpha of `GPU_DOT3_RGBA` was lost (that function
     sums r, g, b only): the night was brighter than the day.
-18. **Do not try to reproduce a player's bug by playing again: replay their recording.** A translated
-    game run without a test script records every frame's clock, buttons, stylus and random seed into
-    `sdmc:/3ds/<game>/play_record.txt` and keeps the save files it started with as `*.sol.start`.
-    Renamed to `autotest.txt` (with the `.sol` files put back) it plays the very same game in Azahar; on
-    the PC with `--script`. Snailiad's death loop and its out-of-memory at frame ~1800 were both found
-    this way in minutes. Back up the player's own save before a replay and put it back afterwards.
+18. **Do not try to reproduce a player's bug by playing again: replay their recording.** A translated game run
+    without a test script keeps its last plays in `sdmc:/3ds/<game>/plays/<number>/`: the input and clock of
+    every frame, the random seed, the time of day, the save files it began with, and `problem.txt` when
+    something went wrong (section 5.1). `python tools/plays.py --game ../x-3ds list | replay N | keep N name`.
+    Snailiad's death loop and its out-of-memory at frame ~1800 were both found this way in minutes.
 19. **A save that is written is not yet a save that loads.** Snailiad's build wrote its save for days,
     but the save held a ByteArray that the runtime stored as an empty object: the title never offered
     LOAD GAME. Test the whole way: save, quit, start again, load. (`SharedObject.flush()` writes
@@ -404,3 +430,26 @@ errors name the override's own lines. `translated/` and the AS3 sources stay as 
 31. **An average of 60 fps can still stutter: read the `slow frame` lines.** Each one has its upload, and
     with `PORT_CFLAGS=-DPROF_EVERY=1` its drawing time by kind. KingdomGen's were the tile map buffer drawn
     anew and uploaded (240 KB), and the ripple map with its strips ten times a second.
+32. **A canvas is a GPU surface only once the engine knows it is one.** Until then it is drawn on the CPU and
+    uploaded whole, and Flixel makes a new camera buffer at every state (KingdomGen's start: 1.5 s, 0.8 now).
+    `flash/gpu.c canvas_early`: a new bitmap that a `Bitmap` shows, of a size that was a canvas before, is one
+    at its first draw. `shown`: a big buffer repainted every few frames (a tile map's) is one after two repaints
+    (Snailiad: twenty 50 ms frames after each new room). Generated code must be made again for it
+    (`port.py gen` or `check`; `build` alone keeps the old `Bitmap.c`).
+33. **A minor collection's time is the old blocks and noted places, not the young bytes.** Pathfinding's lists:
+    38 ms every 80 frames. `as3gc.c MINOR_WORK_MAX` does it before the work is long; a global table without
+    pointers to blocks is taken out of the scan (`as3_gc_skip_root`).
+34. **Cull before the work.** Canabalt copies ~1000 tiles a frame that are off the screen; `Gpu_copyOutside`
+    drops them with six comparisons (the game part of a frame: 10.4 -> 6.5 ms in Azahar).
+35. **`tools/azahar_profile.py` samples can stand on one function for a long time.** Azahar stops only between
+    blocks of code and does not model the cache: use its shares to find candidates, then measure the frame itself.
+36. **Azahar's pictures depend on the desktop.** With its resolution on "auto" the window's size decides how large it
+    draws: after a change of the Windows scale the same build gave other pictures in 19 of 22 games (other smoothing,
+    the same content). Compare only pictures made in the same desktop, or run the old engine again (2026-12-03).
+37. **What a picture costs the 3DS player is mostly its change of texture.** Small bitmaps lie together in shared
+    textures, a wide low tile sheet is folded into one, and a quad like the last one is written straight into
+    citro2d's buffer (`platform/3ds/gpu.c` SHARED, `folded`, `quad_again`): Mode with 3D 15 -> 5 ms a frame (Azahar,
+    2026-12-03). `gpu_prof 1` in a test script tells the player's time by kind.
+38. **A canvas the game writes pixel by pixel goes to the CPU for a while, not for good.** Its picture is read back from
+    the GPU, and it is a surface again after 60 frames without such a write, twice as many each time
+    (`flash/gpu.c quiet_again`): Anodyne's play after a change of map 24 -> 5 ms a frame (Azahar, 2026-12-03).

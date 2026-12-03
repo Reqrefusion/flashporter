@@ -2850,6 +2850,41 @@ static const char *xml_unescape(const char *s, size_t n)
 	return out;
 }
 
+/* THE NAMES OF ONE TEXT: a map file has a few dozen element and attribute names, thousands of times each. One string
+   for each (a string never changes). On the stack while a text is read: the collector sees them there. */
+#define XML_NAMES 128
+typedef struct {
+	const char *names[XML_NAMES];
+} XmlNames;
+
+static const char *xml_name(XmlNames *t, const char *s, size_t n)
+{
+	uint32_t h = 2166136261u;
+	for (size_t i = 0; i < n; i++)
+		h = (h ^ (uint8_t)s[i]) * 16777619u;
+	const char **at = &t->names[(h ^ h >> 11) & (XML_NAMES - 1)];
+	if (*at == NULL || strncmp(*at, s, n) != 0 || (*at)[n] != 0)
+		*at = bytes_dup(s, n);
+	return *at;
+}
+
+/* a value: a whole number 0..4095 as it is written ("17", not "007") is the shared string of that number, which also
+   gives the number back without being read (small_num_of) */
+static const char *xml_value(const char *s, size_t n)
+{
+	if (n > 0 && n <= 4 && (s[0] != '0' || n == 1)) {
+		int v = 0;
+		size_t i = 0;
+		while (i < n && s[i] >= '0' && s[i] <= '9')
+			v = v * 10 + (s[i++] - '0');
+		if (i == n && v < SMALL_NUMS)
+			return small_num_str(v);
+	}
+	if (n == 0)
+		return "";
+	return memchr(s, '&', n) != NULL ? xml_unescape(s, n) : bytes_dup(s, n);
+}
+
 static void xml_skip_ws(const char **p)
 {
 	while (**p == ' ' || **p == '\t' || **p == '\n' || **p == '\r')
@@ -2870,7 +2905,20 @@ static void xml_add_attr(As3Xml *x, const char *name, const char *value)
 	x->attrCount++;
 }
 
-static As3Xml *xml_element(const char **pp)
+/* the first attributes of x: one block, the names and then the values (xml_add_attr makes two of it when one is added) */
+static void xml_attrs(As3Xml *x, const char *const *names, const char *const *values, uint32_t n)
+{
+	const char **t = as3_alloc(2 * n * sizeof *t);
+	for (uint32_t i = 0; i < n; i++) {
+		t[i] = AS3_WB(const char *, names[i]); /* made before this block: the barrier */
+		t[n + i] = AS3_WB(const char *, values[i]);
+	}
+	x->attrNames = t, x->attrValues = t + n;
+	x->attrCount = n;
+}
+
+#define XML_ATTRS 24 /* this many are read before their tables are made, once; the rest one by one */
+static As3Xml *xml_element(const char **pp, XmlNames *known)
 {
 	const char *p = *pp;
 	/* skip prolog, comments, doctype */
@@ -2896,7 +2944,9 @@ static As3Xml *xml_element(const char **pp)
 	const char *n0 = p;
 	while (*p && *p != ' ' && *p != '\t' && *p != '\n' && *p != '\r' && *p != '>' && *p != '/')
 		p++;
-	As3Xml *x = xml_new(bytes_dup(n0, (size_t)(p - n0)));
+	As3Xml *x = xml_new(xml_name(known, n0, (size_t)(p - n0)));
+	const char *names[XML_ATTRS], *values[XML_ATTRS];
+	uint32_t attrs = 0;
 	for (;;) {
 		xml_skip_ws(&p);
 		if (*p == 0 || *p == '>' || *p == '/')
@@ -2904,7 +2954,7 @@ static As3Xml *xml_element(const char **pp)
 		const char *a0 = p;
 		while (*p && *p != '=' && *p != ' ' && *p != '>' && *p != '/')
 			p++;
-		const char *aname = bytes_dup(a0, (size_t)(p - a0));
+		const char *aname = xml_name(known, a0, (size_t)(p - a0));
 		xml_skip_ws(&p);
 		const char *value = "";
 		if (*p == '=') {
@@ -2915,13 +2965,21 @@ static As3Xml *xml_element(const char **pp)
 				const char *v0 = ++p;
 				while (*p && *p != quote)
 					p++;
-				value = xml_unescape(v0, (size_t)(p - v0));
+				value = xml_value(v0, (size_t)(p - v0));
 				if (*p)
 					p++;
 			}
 		}
+		if (attrs < XML_ATTRS) {
+			names[attrs] = aname, values[attrs++] = value;
+			continue;
+		}
+		if (x->attrCount == 0)
+			xml_attrs(x, names, values, attrs);
 		xml_add_attr(x, aname, value);
 	}
+	if (x->attrCount == 0 && attrs > 0)
+		xml_attrs(x, names, values, attrs);
 	if (*p == '/') { /* <a ... /> */
 		p++;
 		if (*p == '>')
@@ -2935,7 +2993,9 @@ static As3Xml *xml_element(const char **pp)
 		const char *t0 = p;
 		while (*p && *p != '<')
 			p++;
-		if (p > t0) {
+		const char *ink = t0; /* the spaces between two elements are no text: not copied */
+		xml_skip_ws(&ink);
+		if (p > ink) {
 			const char *t = xml_unescape(t0, (size_t)(p - t0));
 			const char *q = t;
 			xml_skip_ws(&q);
@@ -2956,7 +3016,7 @@ static As3Xml *xml_element(const char **pp)
 			p = e ? e + 3 : p + strlen(p);
 			continue;
 		}
-		As3Xml *child = xml_element(&p);
+		As3Xml *child = xml_element(&p, known);
 		if (child == NULL)
 			break;
 		child->parentNode = x;
@@ -2971,7 +3031,8 @@ As3Xml *Xml_parse(const char *text)
 	if (text == NULL)
 		return xml_new("");
 	const char *p = text;
-	As3Xml *x = xml_element(&p);
+	XmlNames known = {{NULL}};
+	As3Xml *x = xml_element(&p, &known);
 	return x ? x : xml_new("");
 }
 
@@ -2980,7 +3041,7 @@ const char *Xml_attr(const As3Xml *x, const char *name)
 	if (name == NULL)
 		name = "null"; /* attribute(null): the attribute named "null", as String(null) (code scan KS-41) */
 	for (uint32_t i = 0; x != NULL && i < x->attrCount; i++)
-		if (strcmp(x->attrNames[i], name) == 0)
+		if (x->attrNames[i][0] == name[0] && strcmp(x->attrNames[i], name) == 0)
 			return x->attrValues[i];
 	return "";
 }
@@ -3034,9 +3095,10 @@ As3List *Xml_child(const As3Xml *x, const char *name)
 	As3List *out = List_new();
 	if (name == NULL) /* child(null): the name "null" */
 		name = "null";
+	bool all = strcmp(name, "*") == 0; /* xml.* and child("*"): every element */
 	for (uint32_t i = 0; x != NULL && i < x->childList->length; i++) {
 		As3Xml *c = LIST_AT(x->childList, i).u.p;
-		if (strcmp(name, "*") == 0 || strcmp(c->name, name) == 0) /* xml.* and child("*"): every element */
+		if (all || (c->name[0] == name[0] && strcmp(c->name, name) == 0))
 			List_push(out, any_obj(c));
 	}
 	return out;
@@ -3260,10 +3322,23 @@ static void xml_write(StrBuf *s, const As3Xml *x, int depth)
 	sb_add(s, "<");
 	sb_add(s, x->name);
 	for (uint32_t i = 0; i < x->attrCount; i++) {
+		const char *name = x->attrNames[i], *value = x->attrValues[i];
+		size_t n = strlen(name), v = strcspn(value, "<>&\"");
+		char piece[96];
+		if (value[v] == 0 && n + v + 4 <= sizeof piece && (unsigned char)name[0] < 0x80 && (unsigned char)value[0] < 0x80) {
+			/* most of them: one piece instead of six */
+			piece[0] = ' ';
+			memcpy(piece + 1, name, n);
+			piece[n + 1] = '=', piece[n + 2] = '"';
+			memcpy(piece + n + 3, value, v);
+			piece[n + 3 + v] = '"';
+			sb_addn(s, piece, n + v + 4);
+			continue;
+		}
 		sb_add(s, " ");
-		sb_add(s, x->attrNames[i]);
+		sb_add(s, name);
 		sb_add(s, "=\"");
-		xml_escape_into(s, x->attrValues[i], true);
+		xml_escape_into(s, value, true);
 		sb_add(s, "\"");
 	}
 	if (x->childList->length == 0 && x->text[0] == 0) {

@@ -76,7 +76,7 @@ void Flash_profSite(int kind, const BitmapData *target, const BitmapData *source
 	if (target == NULL)
 		return;
 	/* where the target is after the call: 0 the stage picture, 1 a camera view, 2 a GPU surface, 3 a CPU bitmap,
-	   4 a CPU bitmap that went back to the CPU for good */
+	   4 a CPU bitmap that went back to the CPU */
 	int where = target == Gpu_screen ? 0 : target->gpuView ? 1 : target->gpuSurface ? 2 : target->gpuNoAuto ? 4 : 3;
 	int w = (int)target->width, h = (int)target->height, sw = source ? (int)source->width : 0, sh = source ? (int)source->height : 0;
 	ProfSite *s = NULL;

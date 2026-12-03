@@ -36,11 +36,11 @@ def use(module):
 
 
 def last_frame(text):
-    """the last frame a recording has a line for (-1: none)"""
+    """the last frame a recording has the clock of (-1: none): a console that was switched off left no more of it"""
     last = -1
     for line in text.splitlines():
         m = re.match(r"(\d+) (\S+)(.*)", line)
-        if m:
+        if m and m.group(2) in ("steps", "clock"):
             last = max(last, int(m.group(1)) + (len(m.group(3).split()) - 1 if m.group(2) == "steps" else 0))
     return last
 
@@ -92,9 +92,10 @@ def errors_of(stderr):
 def run_pc(folder, frame_limit=None, name="play"):
     """plays it again on the PC. -> dict(crashed, errors, same: "the same" / "DIFFERENT from frame N" / "", picture, err)"""
     text = (folder / "play.txt").read_text(errors="replace")
-    if frame_limit is not None:
-        text = until(text, frame_limit)
     frames = last_frame(text) + 1
+    if frame_limit is not None:
+        frames = min(frames, frame_limit + 1)
+    text = until(text, frames - 1)
     if frames <= 0:
         port.fail("%s has no frame" % (folder / "play.txt"))
     out = port.BUILD / "plays" / name
@@ -202,8 +203,7 @@ def cmd_keep(a, sd):
         port.fail("%s is there already" % to)
     to.mkdir(parents=True)
     text = (folder / "play.txt").read_text(errors="replace")
-    if a.until is not None:
-        text = until(text, a.until)
+    text = until(text, last_frame(text) if a.until is None else a.until)
     had = ["# then: frame %d: %s: %s" % p for p in problems(folder)]
     (to / "play.txt").write_text("\n".join(had + [text]) if had else text)
     for f in folder.glob("*.sol"):

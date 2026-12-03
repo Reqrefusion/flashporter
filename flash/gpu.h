@@ -116,6 +116,9 @@ extern GpuList Gpu_list;
 void Gpu_beginFrame(BitmapData *screen);
 /* platform: frees the texture of a bitmap being disposed */
 extern void (*Gpu_releaseTexture)(BitmapData *self);
+/* the platform writes a GPU surface's picture (as the last played frame left it) into its CPU pixels; false: it cannot.
+   NULL on the PC: its player keeps the CPU pixels of the surfaces up to date */
+extern bool (*Gpu_readSurface)(BitmapData *self);
 /* platform: is there room for one more automatic GPU surface of w x h pixels (a slot and the video
    memory for it)? NULL = always (the PC) */
 extern bool (*Gpu_surfaceRoom)(int w, int h);

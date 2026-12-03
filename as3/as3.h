@@ -64,6 +64,17 @@ static inline Number Math_abs(Number a) { return fabs(a); }
    generator is not documented). Declared here so the Flixel layer can call it. */
 Number Math_random(void);
 uint32_t Math_random_where(void); /* flash.c: the generator's state, to compare two runs (flash_port.h Flash_stateHash) */
+/* floor without the C library's call (the ARM11 has no instruction for it: 6 % of Level Up!'s time, Azahar,
+   2026-12-03). The same value, the same -0 and NaN. (floor) is the library's. */
+static inline double as3_floor(double x)
+{
+	if (!(x > -2147483648.0 && x < 2147483647.0))
+		return (floor)(x);
+	double t = (double)(int32_t)x; /* toward zero */
+	return t == x ? x : t > x ? t - 1.0 : t;
+}
+#define floor(x) as3_floor(x)
+
 /* AS3 Math.round: halves round up. Not floor(a + 0.5): that sum is rounded first, and
    0.49999999999999994 became 1, 4503599627370497 (2^52 + 1) 4503599627370498. -0.5 <= a < 0 gives -0. */
 static inline Number Math_round(Number a)

@@ -71,6 +71,7 @@ static FILE *rlog;
    of memory in Mare Carelina, reached only by playing, 2026-11-22). */
 static FILE *recFile;
 static uint32_t gameFrame; /* the frame that runs (problem) */
+static uint32_t slowFrames, slowLongest; /* of the whole play (the log's last line) */
 
 /* something went wrong: in runtime.log, and with the recorded play */
 static void problem(const char *kind, const char *text)
@@ -440,6 +441,18 @@ static void read_dump_settings(void)
    picture on the screen. So a frame waits only while the last swap is still pending (gspIsPresentPending):
    at most 60 pictures a second, no tearing, and a slow frame is shown as soon as it is ready. At most
    two pictures are waited for (an emulator that never clears the flag must not stop the game). */
+/* the Flixel state's class: where in the game it is. "new": not the one of the last line */
+static const char *state_text(void)
+{
+	static char text[96];
+	static const char *last;
+	Any s = Flash_flixelState();
+	const char *name = s.tag == ANY_T_OBJ ? any_className(s) : NULL;
+	snprintf(text, sizeof text, "%s%s", name == last ? "" : "new ", name != NULL ? name : "no state");
+	last = name;
+	return text;
+}
+
 static u64 end_frame(u32 begunAt)
 {
 	(void)begunAt;
@@ -543,6 +556,7 @@ int main(void)
 		recFile = Plays_begin(PORT_DATA_ROOT, seed, As3_dateStart, osGet3DSliderState());
 	}
 
+	PlayLog_line("# game built " __DATE__ " " __TIME__); /* (a replay on another build may go another way) */
 	rlog = AsyncLog_open(PORT_DATA_ROOT "/runtime.log", 64 * 1024);
 	AsyncLog_onStuck(6, stuck);
 	signal(SIGABRT, on_abort);
@@ -742,7 +756,7 @@ int main(void)
 #ifdef PORT_FAIL_AT /* PORT_CFLAGS="-DPORT_FAIL_AT=400 -DPORT_FAIL=1": a crash, 2 abort, 3 a game that stands still (tests of plays.h) */
 			if (frames == PORT_FAIL_AT) {
 				if (PORT_FAIL == 1)
-					*(volatile int *)4 = 1;
+					__asm__ volatile(".word 0xe7f000f0"); /* an undefined instruction (Azahar goes on after a bad address) */
 				else if (PORT_FAIL == 2)
 					abort();
 				for (;;)
@@ -842,17 +856,23 @@ int main(void)
 				/* (the line is written at the next frame, when the whole time of this one is known: its safe
 				   point and game parts are kept, its GPU play is lastPlayMs then) */
 				static u64 lastStart, lastSafe, lastGame;
-				static unsigned long lastFrame, lastCommands;
+				static unsigned long lastFrame, lastCommands, lastMade;
+				static uint64_t madeSum;
 				static int slowLines;
 				static char lastDraw[160];
 				if (frames % STAT_FRAMES == 0)
 					slowLines = 0;
 				u64 took = lastStart != 0 ? tSafe - lastStart : 0;
-				if (took >= 34 && slowLines < 6 && rlog != NULL && lastFrame > 2) {
+				if (took >= 34 && lastFrame > 2) {
+					slowFrames++;
+					if (took > slowLongest)
+						slowLongest = (uint32_t)took;
+				}
+				if (took >= 34 && slowLines < 20 && rlog != NULL && lastFrame > 2) {
 					slowLines++;
-					fprintf(rlog, "   slow frame %lu: %llu ms; safe point %llu, game %llu, gpu play %llu ms; %lu commands; upload %lu KB%s\n",
+					fprintf(rlog, "   slow frame %lu: %llu ms; safe point %llu, game %llu, gpu play %llu ms; %lu commands; upload %lu KB; made %lu KB; %s%s\n",
 						lastFrame, (unsigned long long)took, (unsigned long long)lastSafe, (unsigned long long)lastGame,
-						(unsigned long long)lastPlayMs, lastCommands, (unsigned long)(Gpu3ds_uploadedBytes / 1024), lastDraw);
+						(unsigned long long)lastPlayMs, lastCommands, (unsigned long)(Gpu3ds_uploadedBytes / 1024), lastMade, state_text(), lastDraw);
 				}
 				/* this frame's drawing calls, when they were timed (PROF_EVERY) */
 				static uint64_t drawn[FLASH_PROF_KINDS];
@@ -865,6 +885,11 @@ int main(void)
 				memcpy(drawn, Flash_prof, sizeof drawn);
 				if ((frames + 1) % STAT_FRAMES == 0) /* the window's line clears Flash_prof below */
 					memset(drawn, 0, sizeof drawn);
+				uint64_t sum = 0;
+				for (int i = 0; i < 6; i++)
+					sum += as3_gc_madeBytes[i];
+				lastMade = (unsigned long)((sum >= madeSum ? sum - madeSum : sum) / 1024); /* (the statistics begin it again) */
+				madeSum = sum;
 				lastStart = tSafe, lastSafe = t0 - tSafe, lastGame = t1 - t0;
 				lastFrame = (unsigned long)frames, lastCommands = (unsigned long)Gpu_list.count;
 			}
@@ -877,6 +902,7 @@ int main(void)
 				/* the GPU play is summed every loop (screen frame), so it is divided by the loops: by the game
 				   frames it was twice as large at 30 fps, the screen's wait counted as GPU (audit PF-03) */
 				u64 t = osGetTime();
+				fprintf(rlog, "in %s\n", state_text());
 				fprintf(rlog, "frames %lu  flash fps %.1f (of %.0f)  screen fps %.1f  game avg %.1f ms max %llu  render+upload avg %.1f ms  gpu play avg %.1f ms  commands %d  free %lu KB (linear %lu KB, lowest %lu KB)  gc runs %lu last %lu ms  minor %lu last %lu ms (kept %lu KB, freed %lu KB)\n",
 					(unsigned long)frames, STAT_FRAMES * 1000.0 / (double)(t - statStart), (double)Flash_frameRate(),
 					loops * 1000.0 / (double)(t - statStart), gameSum / (double)STAT_FRAMES, (unsigned long long)gameMax, renderSum / (double)STAT_FRAMES,
@@ -1035,6 +1061,9 @@ int main(void)
 		}
 	}
 
+	if (rlog != NULL)
+		fprintf(rlog, "the game was left at frame %lu: %lu frames of 34 ms or more, the longest %lu ms\n", (unsigned long)frames,
+			(unsigned long)slowFrames, (unsigned long)slowLongest);
 	PlayLog_end(frames);
 	if (autotest && Script_checks > 0 && rlog != NULL)
 		fprintf(rlog, "replay: %lu of %lu checks different\n", (unsigned long)Script_differs, (unsigned long)Script_checks);
