@@ -680,6 +680,14 @@ uint32_t Flash_divSmall(uint32_t x, uint32_t d)
 	return div_small(x, d);
 }
 
+/* x / 255 for x <= 65534, exactly (a product of two channels, or a mix of two by an alpha): shifts and adds; the compiler
+   made a long multiplication of each "/ 255". Anodyne's fade draws a dozen layers of its title on the CPU, 70 ms a frame
+   (3DS, 2026-12-03). Checked against the divide by the tests (@blend_same) */
+static inline uint32_t div255(uint32_t x)
+{
+	return (x + 1 + (x >> 8)) >> 8;
+}
+
 static inline uint32_t over(uint32_t src, uint32_t dst, bool dstTransparent)
 {
 	uint32_t sa = src >> 24;
@@ -697,8 +705,8 @@ static inline uint32_t over(uint32_t src, uint32_t dst, bool dstTransparent)
 		uint32_t inv = 255 - sa;
 		uint32_t rb = (src & 0x00FF00FFu) * sa + (dst & 0x00FF00FFu) * inv;
 		uint32_t g = ((src >> 8) & 255) * sa + ((dst >> 8) & 255) * inv;
-		uint32_t r = (rb >> 16) / 255, b = (rb & 0xFFFFu) / 255;
-		return argb(dstTransparent ? 255 : 255, r, g / 255, b);
+		rb = ((rb + 0x00010001u + ((rb >> 8) & 0x00FF00FFu)) >> 8) & 0x00FF00FFu; /* div255 of both lanes */
+		return 0xFF000000u | rb | div255(g) << 8;
 	}
 	uint32_t oa = sa + da * (255 - sa) / 255;
 	if (oa == 0)
@@ -877,11 +885,11 @@ NativeBlendMode BlendMode_fromString(const char *blend)
 static inline uint32_t blend_channel(NativeBlendMode mode, uint32_t s, uint32_t d)
 {
 	switch (mode) {
-	case BLEND_MULTIPLY: return s * d / 255;
-	case BLEND_SCREEN: return 255 - (255 - s) * (255 - d) / 255;
+	case BLEND_MULTIPLY: return div255(s * d);
+	case BLEND_SCREEN: return 255 - div255((255 - s) * (255 - d));
 	case BLEND_ADD: return s + d > 255 ? 255 : s + d;
-	case BLEND_OVERLAY: return d < 128 ? 2 * s * d / 255 : 255 - 2 * (255 - s) * (255 - d) / 255;
-	case BLEND_HARDLIGHT: return s < 128 ? 2 * s * d / 255 : 255 - 2 * (255 - s) * (255 - d) / 255;
+	case BLEND_OVERLAY: return d < 128 ? div255(2 * s * d) : 255 - div255(2 * (255 - s) * (255 - d));
+	case BLEND_HARDLIGHT: return s < 128 ? div255(2 * s * d) : 255 - div255(2 * (255 - s) * (255 - d));
 	case BLEND_LIGHTEN: return s > d ? s : d;
 	case BLEND_DARKEN: return s < d ? s : d;
 	case BLEND_DIFFERENCE: return s > d ? s - d : d - s;
@@ -913,27 +921,35 @@ static inline uint32_t blend(NativeBlendMode mode, uint32_t src, uint32_t dst, b
 		/* opaque destination: c = (s*0 + b*255)/255 = b exactly */
 		uint32_t sr = (src >> 16) & 255, sg = (src >> 8) & 255, sb = src & 255;
 		uint32_t dr = (dst >> 16) & 255, dg = (dst >> 8) & 255, db = dst & 255;
-		switch (mode) {
-		case BLEND_MULTIPLY:
-			mixed = (sr * dr / 255) << 16 | (sg * dg / 255) << 8 | (sb * db / 255);
-			break;
-		case BLEND_SCREEN:
-			mixed = (255 - (255 - sr) * (255 - dr) / 255) << 16 | (255 - (255 - sg) * (255 - dg) / 255) << 8 |
-				(255 - (255 - sb) * (255 - db) / 255);
-			break;
-		default:
-			mixed = blend_channel(mode, sr, dr) << 16 | blend_channel(mode, sg, dg) << 8 | blend_channel(mode, sb, db);
-		}
+		mixed = blend_channel(mode, sr, dr) << 16 | blend_channel(mode, sg, dg) << 8 | blend_channel(mode, sb, db);
 		return over((sa << 24) | mixed, dst, dstTransparent);
 	}
 	for (int i = 0; i < 3; i++) {
 		int shift = 16 - 8 * i;
 		uint32_t s = (src >> shift) & 255, d = (dst >> shift) & 255;
 		uint32_t b = blend_channel(mode, s, d);
-		uint32_t c = (s * (255 - da) + b * da) / 255;
+		uint32_t c = div255(s * (255 - da) + b * da);
 		mixed |= c << shift;
 	}
 	return over((sa << 24) | mixed, dst, dstTransparent);
+}
+
+/* one row in one mode without a colour transform: a loop for each common mode, so that the mode is not looked up for
+   each channel of each pixel */
+static void blend_row(NativeBlendMode mode, uint32_t *d, const uint32_t *s, int32_t n, uint32_t force, bool dstTransparent)
+{
+#define ROW(MODE) \
+	for (int32_t i = 0; i < n; i++) \
+		d[i] = blend(MODE, s[i] | force, d[i], dstTransparent); \
+	break
+	switch (mode) {
+	case BLEND_MULTIPLY: ROW(BLEND_MULTIPLY);
+	case BLEND_SCREEN: ROW(BLEND_SCREEN);
+	case BLEND_ADD: ROW(BLEND_ADD);
+	case BLEND_OVERLAY: ROW(BLEND_OVERLAY);
+	default: ROW(mode);
+	}
+#undef ROW
 }
 
 static void BitmapData_draw_impl(BitmapData *self, const BitmapData *source, const Matrix *matrix,
@@ -1018,6 +1034,12 @@ static void BitmapData_draw_impl(BitmapData *self, const BitmapData *source, con
 				uint32_t force = source->transparent ? 0 : 0xFF000000u;
 				for (int32_t sx = s0; sx < s1; sx++)
 					draw_over(&drow[sx + ox], srow[sx] | force, self->transparent);
+				continue;
+			}
+			if (colorTransform == NULL) {
+				int32_t s0 = ox < 0 ? -ox : 0, s1 = self->width - ox < source->width ? self->width - ox : source->width;
+				if (s1 > s0)
+					blend_row(fmode, drow + s0 + ox, srow + s0, s1 - s0, source->transparent ? 0 : 0xFF000000u, self->transparent);
 				continue;
 			}
 			for (int32_t sx = 0; sx < source->width; sx++) {

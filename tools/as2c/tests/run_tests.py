@@ -1289,6 +1289,34 @@ def write_main(tests):
               "\t\t\tif (a != b) { printf(\"pixel %08x: one pixel %08x, table %08x\\n\", (unsigned)p, (unsigned)a, (unsigned)b); bad++; }",
               "\t\t}",
               "\t\tif (bad) return 1;", "\t\tprintf(\"ok\\n\");", "\t\treturn 0;", "\t}"]
+    # flash.c div255, blend_row (2026-12-03): the CPU's blending against the plain formulas with divides, for every
+    # source and target channel value, some alphas, an opaque and a transparent target
+    lines += ["\tif (strcmp(argv[1], \"@blend_same\") == 0) {",
+              "\t\tstatic const char *const names[] = {\"normal\", \"multiply\", \"screen\", \"add\", \"overlay\", \"hardlight\", \"lighten\", \"darken\", \"difference\"};",
+              "\t\tstatic const uint32_t alphas[] = {0, 1, 2, 77, 127, 128, 200, 254, 255}; long bad = 0;",
+              "\t\tMatrix at = {1, 0, 0, 1, -3, 2}; /* (cut at the left, one row of the target left out) */",
+              "\t\tfor (int m = 0; m < 9; m++) for (int a = 0; a < 9; a++) for (int t = 0; t < 2; t++) for (int da = t ? 0 : 8; da < 9; da += 4) {",
+              "\t\t\tBitmapData *s = BitmapData_new(256, 256, true, 0), *d = BitmapData_new(256, 258, t != 0, 0); BitmapData_pixelsNow(s); BitmapData_pixelsNow(d);",
+              "\t\t\tfor (uint32_t y = 0; y < 256; y++) for (uint32_t x = 0; x < 256; x++) BitmapData_setPixel32(s, (int)x, (int)y, alphas[a] << 24 | x << 16 | (255 - x) << 8 | (x * 7 & 255));",
+              "\t\t\tfor (uint32_t y = 0; y < 258; y++) for (uint32_t x = 0; x < 256; x++) BitmapData_setPixel32(d, (int)x, (int)y, alphas[da] << 24 | y % 256 << 16 | (y * 3 & 255) << 8 | (255 - y % 256));",
+              "\t\t\tBitmapData *was = BitmapData_clone(d); BitmapData_pixelsNow(was);",
+              "\t\t\tBitmapData_drawPixels(d, s, &at, NULL, names[m], NULL, false);",
+              "\t\t\tfor (int y = 0; y < 258; y++) for (int x = 0; x < 256; x++) {",
+              "\t\t\t\tuint32_t o = was->pixels[y * 256 + x], want = o;",
+              "\t\t\t\tif (x + 3 < 256 && y >= 2 && alphas[a] != 0) {",
+              "\t\t\t\t\tuint32_t p = s->pixels[(y - 2) * 256 + x + 3], sa = p >> 24, oa0 = o >> 24, oa = sa + oa0 * (255 - sa) / 255; want = oa << 24;",
+              "\t\t\t\t\tfor (int k = 0; k < 24; k += 8) {",
+              "\t\t\t\t\t\tuint32_t c = (p >> k) & 255, b = (o >> k) & 255, f = c;",
+              "\t\t\t\t\t\tif (m == 1) f = c * b / 255; if (m == 2) f = 255 - (255 - c) * (255 - b) / 255; if (m == 3) f = c + b > 255 ? 255 : c + b;",
+              "\t\t\t\t\t\tif (m == 4) f = b < 128 ? 2 * c * b / 255 : 255 - 2 * (255 - c) * (255 - b) / 255;",
+              "\t\t\t\t\t\tif (m == 5) f = c < 128 ? 2 * c * b / 255 : 255 - 2 * (255 - c) * (255 - b) / 255;",
+              "\t\t\t\t\t\tif (m == 6) f = c > b ? c : b; if (m == 7) f = c < b ? c : b; if (m == 8) f = c > b ? c - b : b - c;",
+              "\t\t\t\t\t\tif (m != 0) f = (c * (255 - oa0) + f * oa0) / 255;",
+              "\t\t\t\t\t\twant |= (f * sa + b * oa0 * (255 - sa) / 255) / oa << k;",
+              "\t\t\t\t\t}", "\t\t\t\t}",
+              "\t\t\t\tif (d->pixels[y * 256 + x] != want && bad++ < 5) printf(\"%s alpha %u on %08x: %08x, not %08x\\n\", names[m], (unsigned)alphas[a], (unsigned)o, (unsigned)d->pixels[y * 256 + x], (unsigned)want);",
+              "\t\t\t}", "\t\t}",
+              "\t\tif (bad) { printf(\"%ld different\\n\", bad); return 1; }", "\t\tprintf(\"ok\\n\");", "\t\treturn 0;", "\t}"]
     # flash.c over() (2026-11-27): its divisions by oa are multiplications by a table; exact for every value
     lines += ["\tif (strcmp(argv[1], \"@blend_div\") == 0) { /* flash.c Flash_divSmall against the divide */",
               "\t\tlong bad = 0;",
@@ -1399,7 +1427,7 @@ def run_pool_checks():
     env = dict(os.environ, FLASH_PACK_CHECK="1")
     cases = inflate_cases()
     runs = [(exe, ["@pack_dead"]), (exe, ["@pack_view"]), (exe, ["@pack_age"]), (exe, ["@gfx02"]), (exe, ["@gc_paced"]), (exe, ["@save_old"]), (exe, ["@inflate", str(cases)]), (exe, ["@list_tail"]),
-            (exe, ["@gc_young_marking"]), (exe, ["@gc_young_final"]), (exe, ["@gfx_gradient"]), (exe, ["@draw_same"]), (exe, ["@gc_minor_pace"]), (exe, ["@gfx_canvas_again"]), (exe, ["@gfx_canvas_back"]), (exe, ["@floor_same"]), (exe, ["@xml_same"]), (exe, ["@play_log"]), (exe, ["@gfx_copy_outside"]), (exe, ["@gfx_canvas_early"]), (exe, ["@noise_same"]), (exe, ["@rows_uniform"]), (exe, ["@gfx_strip_shared"]), (exe, ["@gfx_ripple"]), (exe, ["@blend_div"]), (exe, ["@pack_same"]),
+            (exe, ["@gc_young_marking"]), (exe, ["@gc_young_final"]), (exe, ["@gfx_gradient"]), (exe, ["@draw_same"]), (exe, ["@gc_minor_pace"]), (exe, ["@gfx_canvas_again"]), (exe, ["@gfx_canvas_back"]), (exe, ["@floor_same"]), (exe, ["@blend_same"]), (exe, ["@xml_same"]), (exe, ["@play_log"]), (exe, ["@gfx_copy_outside"]), (exe, ["@gfx_canvas_early"]), (exe, ["@noise_same"]), (exe, ["@rows_uniform"]), (exe, ["@gfx_strip_shared"]), (exe, ["@gfx_ripple"]), (exe, ["@blend_div"]), (exe, ["@pack_same"]),
             (exe, ["@ct_small"]), (exe, ["@find_nopage"]), (exe, ["@dstack"]), (exe, ["@bytes_self"]), (exe, ["@list_source"]), (exe, ["@weak_full"]), (exe, ["@final_full"]), (exe, ["@gc_table_reserve"]), (exe, ["@heap_region"]), (exe, ["@gc_grow_twice"]), (exe, ["@gfx_tint_settle"]), (exe, ["@embed_damaged"]), (exe, ["@view_tint"]), (exe, ["@bake_idle"]), (exe, ["@ripple_five"]), (exe, ["@ripple_bands"]), (exe, ["@gfx_copymask"]), (exe, ["@gfx_frame_view"]), (exe, ["@gfx_surface_alias"])]
     if ASAN:  # the decoder under the address sanitizer too; and the read of a freed big block (only it sees that)
         runs.append((WORK / "as2c_tests.exe", ["@inflate", str(cases)]))
