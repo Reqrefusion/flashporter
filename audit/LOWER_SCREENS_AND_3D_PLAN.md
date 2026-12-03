@@ -58,3 +58,15 @@ kayıtlar artık arka planda yazılıyor, 1,5 s kaldı [ölçüldü].
 * **Mode:** bölümün kendi taşlarından harita, 0,3 / 0,5 / 1 kat; en yakında düşmanlar ve üreticiler kendi resimleriyle.
 * **Split Screen:** harita 1, 2, 3 kat. **FlxInvaders:** uzaylıların kendi resimleri. **Tilemap Demo:** tahtada oyunun kendi taşları.
 * Pathfinding ve Tilemap Demo'da yakınlaştırma yok: orada dokunmak taş koyar, bütün bölüm zaten sığıyor.
+
+### Haritaların hızı ve Snailiad'ın çökmesi (3 Aralık gecesi)
+
+* **Snailiad:** boş kayıttan yeni oyun, öykü başlarken çöküyordu: alt ekran `IntroSpiral` resmini oyundan önce Flixel'in önbelleğine koyuyordu,
+  oyunun `addBitmap(x, true)` çağrısı o zaman boş değer veriyor. Aynalı istenen resimler kendi adlarıyla yükleniyor ("port ..."). `tests/plays/lower_screen`
+  bunu yakaladı.
+* **Motor, kırpılmış çizim** (`flash/gpu.c` draw_record, test `@gfx_clip`): `clipRect` ile çizilen her resim her karede işlemciyle ara resme çizilip GPU'ya
+  yükleniyordu. Yalnız büyüten ve kaydıran çizim artık kaynağın bir parçası olarak kaydedilir; bütün oyunlara yarar.
+* Azahar, 3D sonuna kadar açık, oyun içinde [ölçüldü]: Robot Wants Kitty 44-49 -> 55-60 fps, Split Screen 45-53 -> 53-60, Mode 60 (kare başına 2,6 ms daha az),
+  Snailiad 60 (3 ms daha az), LevelUp 45-50 (değişmedi: 3D'nin kendi yükü ve alt ekranı 1,9 ms).
+* runtime.log'daki "lower screen" süresi yanlış bölünüyordu (10-20 kat küçük yazıyordu); bundan önceki günlüklerdeki sayıları kullanma.
+* Hız işi motorda yapılır, oyunların `port/` klasöründe hız kodu yoktur (kullanıcının kararı).

@@ -1118,6 +1118,37 @@ def write_main(tests):
               "\t\t}",
               "\t\tif (bad) return 1;",
               "\t\tprintf(\"ok\\n\");", "\t\treturn 0;", "\t}"]
+    # flash/gpu.c draw_record (2026-12-03): a draw with a clip rectangle that only scales and moves is recorded as that part of
+    # its source. It was drawn on the CPU and sent to the GPU in every frame: a map on the lower screen cost 2.7 ms. The same
+    # picture as drawn at once; a turned one is still right (it goes the old way)
+    lines += ["\tif (strcmp(argv[1], \"@gfx_clip\") == 0) {",
+              "\t\tBitmapData *src = BitmapData_new(24, 20, true, 0), *a = BitmapData_new(64, 48, true, 0xFF000000u), *b = BitmapData_new(64, 48, true, 0xFF000000u);",
+              "\t\tfor (int y = 0; y < 20; y++) for (int x = 0; x < 24; x++) BitmapData_setPixel32(src, x, y, (x + y) % 5 == 0 ? 0 : 0xFF000000u | (uint32_t)(x * 10) << 16 | (uint32_t)(y * 12) << 8 | 0x40);",
+              "\t\tBitmapData_pixelsNow(a); BitmapData_pixelsNow(b);",
+              "\t\tstatic const double scales[] = {1, 2, 3, 1.5, 0.5, 0.375}; /* (exact as float: 0.3 is not, a pixel between two texels may take the other one) */",
+              "\t\tstatic const int clips[][4] = {{8, 6, 30, 20}, {0, 0, 64, 48}, {-5, -5, 20, 20}, {50, 40, 40, 40}, {20, 10, 1, 1}, {9, 7, 13, 11}};",
+              "\t\tint bad = 0;",
+              "\t\tfor (int k = 0; k < 6; k++) for (int c = 0; c < 6; c++) for (int at = -30; at <= 12; at += 7) for (int turned = 0; turned < 2; turned++) {",
+              "\t\t\tMatrix m = {scales[k], turned ? 0.4 : 0, turned ? -0.4 : 0, scales[k], at, at / 2};",
+              "\t\t\tRectangle clip = Rectangle_new(clips[c][0], clips[c][1], clips[c][2], clips[c][3]);",
+              "\t\t\tColorTransform ct = ColorTransform_new(1, 0.5, 1, 1, 0, 0, 0, 0);",
+              "\t\t\tBitmapData_fillRect(a, Rectangle_new(0, 0, 64, 48), 0xFF102030u);",
+              "\t\t\tBitmapData_draw(a, src, &m, c & 1 ? &ct : NULL, NULL, &clip, false);",
+              "\t\t\tGpu_beginFrame(b); Gpu_recording = true;",
+              "\t\t\tBitmapData_fillRect(b, Rectangle_new(0, 0, 64, 48), 0xFF102030u);",
+              "\t\t\tint before = Gpu_list.count;",
+              "\t\t\tBitmapData_draw(b, src, &m, c & 1 ? &ct : NULL, NULL, &clip, false);",
+              "\t\t\tGpu_recording = false;",
+              "\t\t\tif (!turned && Gpu_list.count > before && Gpu_list.cmds[before].src != src) { if (bad++ < 4) printf(\"scale %g clip %d at %d: not drawn from its source\\n\", scales[k], c, at); }",
+              "\t\t\tGpu_playSoftwareView(&Gpu_list, b, NULL, false, true);",
+              "\t\t\tint outside = 0, inside = 0;",
+              "\t\t\tfor (int y = 0; y < 48; y++) for (int x = 0; x < 64; x++) if (BitmapData_getPixel32(a, x, y) != BitmapData_getPixel32(b, x, y)) {",
+              "\t\t\t\tif (x >= clip.x && y >= clip.y && x < clip.x + clip.width && y < clip.y + clip.height) inside++; else outside++;",
+              "\t\t\t}",
+              "\t\t\tif (outside || inside) { if (bad++ < 12) printf(\"scale %g clip %d at %d turned %d: %d pixels differ in the clip, %d outside\\n\", scales[k], c, at, turned, inside, outside); }",
+              "\t\t}",
+              "\t\tif (bad) { printf(\"%d bad\\n\", bad); return 1; }",
+              "\t\tprintf(\"ok\\n\");", "\t\treturn 0;", "\t}"]
     # platform/common/pen.c (2026-12-03): the stylus as a mouse, frame by frame: . = button up and the mouse elsewhere or
     # resting, o = over (a touch, the button up), D = down; the digit is where the mouse is
     lines += ["\tif (strcmp(argv[1], \"@pen\") == 0) {",
@@ -1640,7 +1671,7 @@ def run_pool_checks():
     env = dict(os.environ, FLASH_PACK_CHECK="1")
     cases = inflate_cases()
     runs = [(exe, ["@pack_dead"]), (exe, ["@pack_view"]), (exe, ["@pack_age"]), (exe, ["@gfx02"]), (exe, ["@gc_paced"]), (exe, ["@save_old"]), (exe, ["@save_queue"]), (exe, ["@inflate", str(cases)]), (exe, ["@list_tail"]),
-            (exe, ["@gc_young_marking"]), (exe, ["@gc_young_final"]), (exe, ["@gfx_gradient"]), (exe, ["@draw_same"]), (exe, ["@gc_minor_pace"]), (exe, ["@gfx_canvas_again"]), (exe, ["@gfx_canvas_back"]), (exe, ["@gfx_canvas_pixels"]), (exe, ["@stereo_canvas"]), (exe, ["@stereo_cleared"]), (exe, ["@stereo_ripple"]), (exe, ["@floor_same"]), (exe, ["@blend_same"]), (exe, ["@xml_same"]), (exe, ["@play_log"]), (exe, ["@pen"]), (exe, ["@map_view"]), (exe, ["@gfx_turned"]), (exe, ["@gfx_copy_outside"]), (exe, ["@gfx_canvas_early"]), (exe, ["@noise_same"]), (exe, ["@rows_uniform"]), (exe, ["@gfx_strip_shared"]), (exe, ["@gfx_ripple"]), (exe, ["@blend_div"]), (exe, ["@pack_same"]),
+            (exe, ["@gc_young_marking"]), (exe, ["@gc_young_final"]), (exe, ["@gfx_gradient"]), (exe, ["@draw_same"]), (exe, ["@gc_minor_pace"]), (exe, ["@gfx_canvas_again"]), (exe, ["@gfx_canvas_back"]), (exe, ["@gfx_canvas_pixels"]), (exe, ["@stereo_canvas"]), (exe, ["@stereo_cleared"]), (exe, ["@stereo_ripple"]), (exe, ["@floor_same"]), (exe, ["@blend_same"]), (exe, ["@xml_same"]), (exe, ["@play_log"]), (exe, ["@pen"]), (exe, ["@map_view"]), (exe, ["@gfx_turned"]), (exe, ["@gfx_clip"]), (exe, ["@gfx_copy_outside"]), (exe, ["@gfx_canvas_early"]), (exe, ["@noise_same"]), (exe, ["@rows_uniform"]), (exe, ["@gfx_strip_shared"]), (exe, ["@gfx_ripple"]), (exe, ["@blend_div"]), (exe, ["@pack_same"]),
             (exe, ["@ct_small"]), (exe, ["@find_nopage"]), (exe, ["@dstack"]), (exe, ["@bytes_self"]), (exe, ["@list_source"]), (exe, ["@weak_full"]), (exe, ["@final_full"]), (exe, ["@gc_table_reserve"]), (exe, ["@heap_region"]), (exe, ["@gc_grow_twice"]), (exe, ["@gfx_tint_settle"]), (exe, ["@embed_damaged"]), (exe, ["@view_tint"]), (exe, ["@bake_idle"]), (exe, ["@ripple_five"]), (exe, ["@ripple_bands"]), (exe, ["@gfx_copymask"]), (exe, ["@gfx_frame_view"]), (exe, ["@gfx_surface_alias"])]
     if ASAN:  # the decoder under the address sanitizer too; and the read of a freed big block (only it sees that)
         runs.append((WORK / "as2c_tests.exe", ["@inflate", str(cases)]))

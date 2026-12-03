@@ -1025,7 +1025,7 @@ int main(void)
 					(unsigned long)as3_gc_minors, (unsigned long)as3_gc_lastMinorMs, (unsigned long)as3_gc_lastMinorKeptKB,
 					(unsigned long)as3_gc_lastMinorFreedKB);
 				if (Flash_bottomView() != NULL) { /* the game's own lower screen (port_hooks.h), inside "game" */
-					fprintf(rlog, "   lower screen: %.1f ms/frame\n", Flash_bottomUs / 1000.0 / (double)STAT_FRAMES);
+					fprintf(rlog, "   lower screen: %.1f ms/frame\n", Flash_bottomUs / 1000.0 / PROF_FRAMES); /* (timed in those frames only) */
 				}
 				Flash_bottomUs = 0;
 				if (Stereo_wanted) { /* the game has depth (its port/ overrides): the right eye's largest shift now */

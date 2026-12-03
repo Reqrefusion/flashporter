@@ -1569,12 +1569,16 @@ static bool draw_record(BitmapData *self, const BitmapData *source, const Matrix
 	set_target(self);
 	Matrix m = matrix ? *matrix : Matrix_new();
 	bool offsets = ct != NULL && (ct->redOffset != 0 || ct->greenOffset != 0 || ct->blueOffset != 0 || ct->alphaOffset != 0);
-	if ((clipRect != NULL || offsets) && !source->gpuSurface && !source->gpuView) {
+	/* a clip of whole pixels around a picture that only scales and moves is a part of the source: recorded as that. (All of it
+	   went through the CPU and to the GPU again in every frame: the maps of the lower screens, 1.5 .. 2.7 ms each, 2026-12-03) */
+	bool part = clipRect != NULL && !offsets && m.b == 0 && m.c == 0 && m.a > 0 && m.d > 0 && clipRect->x == floor(clipRect->x) &&
+		clipRect->y == floor(clipRect->y) && clipRect->width == floor(clipRect->width) && clipRect->height == floor(clipRect->height);
+	if ((clipRect != NULL || offsets) && !part && !source->gpuSurface && !source->gpuView) {
 		BITMAP_SETTLE(source);
 	} /* a packed or not yet made source has pixels from here on: it is baked as well.
 		                          It was drawn without its clip and with the offsets dropped (code scan KS-53) */
 	Rectangle srcPart = Rectangle_new(0, 0, source->width, source->height);
-	if (clipRect != NULL && (source->gpuSurface || source->gpuView || source->pixels == NULL)) {
+	if (clipRect != NULL && (part || source->gpuSurface || source->gpuView || source->pixels == NULL)) {
 		/* no CPU pixels to bake: the clip is the part of the source that lands in it, while the matrix only
 		   scales and moves (KS-53). A turned matrix keeps the whole source. */
 		if (m.b == 0 && m.c == 0 && m.a > 0 && m.d > 0) {
@@ -1601,7 +1605,7 @@ static bool draw_record(BitmapData *self, const BitmapData *source, const Matrix
 		}
 		told = true;
 	}
-	if ((clipRect != NULL || offsets) && !source->gpuSurface && !source->gpuView && source->pixels != NULL) {
+	if ((clipRect != NULL || offsets) && !part && !source->gpuSurface && !source->gpuView && source->pixels != NULL) {
 		/* the GPU has no clip rectangle and no colour offsets per draw: the source goes through matrix,
 		   colour transform and clip into a layer bitmap on the CPU, and that is drawn with the blend mode */
 		Number xs[4] = {0, (Number)source->width, 0, (Number)source->width};

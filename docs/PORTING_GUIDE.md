@@ -314,6 +314,10 @@ errors name the override's own lines. `translated/` and the AS3 sources stay as 
   Use the game's OWN look: its pictures, frames, fonts, colours and cursors (`FlxG_addBitmap` gives an embedded picture; look at the
   original menu first: the plain `<name>-tr_host.exe` shows it). `PortHooks_button` is for demos that have no look of their own.
   A map is readable: it follows the player and can be pulled and made larger (`PortHooks_map`, `MapView_zoom`).
+  A picture the game itself asks for MIRRORED (`loadGraphic(x, true, true ..)`) gets a key of your own: `FlxG_addBitmap(x, false, false,
+  "port x")`. Some Flixel versions give null for the mirrored picture when only the plain one is in the cache: Snailiad fell at the start
+  of its story, from empty saves only. So play the lower screen from empty saves too (`tests/plays/lower_screen`).
+  No speed code here: what makes a game faster goes into the engine, for every game.
   Also: `PortHooks_picture`, `PortHooks_textBox` (lines split between words), `PortHooks_start` (a title that waits for a click). An
   action that changes the menu is done after all of it is drawn, else one half picture is seen. At most 64 areas for one picture.
 * `PortHooks_layer(object, &depth)` (Flixel 2.5) is asked before each sprite, text, button and tile map is drawn: -1 out of the
