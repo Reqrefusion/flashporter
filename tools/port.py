@@ -1211,7 +1211,7 @@ def cmd_build(_a):
     # a 500-object command line exceeds the Windows limit (WinError 206); use a response file
     rsp = work / "objects.rsp"
     rsp.write_text("\n".join('"%s"' % o for o in objects) + "\n")
-    run([cc, *arch, "-specs=3dsx.specs", "-Wl,--gc-sections", f"@{rsp}", f"-L{s / 'portlibs/3ds/lib'}", f"-L{s / 'libctru/lib'}",
+    run([cc, *arch, "-specs=3dsx.specs", "-Wl,--gc-sections", "-Wl,--wrap=__system_allocateHeaps", f"@{rsp}", f"-L{s / 'portlibs/3ds/lib'}", f"-L{s / 'libctru/lib'}",
          "-lcitro2d", "-lcitro3d", "-lctru", "-lm", "-o", elf])
     from PIL import Image
     # the icon in the Homebrew Launcher: the game's own icon.png (made from a picture of the game by

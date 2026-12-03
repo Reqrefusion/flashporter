@@ -1,6 +1,7 @@
 #include "plays.h"
 #include "asynclog.h"
 #include "../common/playlog.h"
+#include <3ds.h>
 #include <dirent.h>
 #include <stdlib.h>
 #include <string.h>
@@ -147,12 +148,45 @@ static bool log_of_play(void)
 	return strstr(text, "autotest=0") != NULL;
 }
 
+#ifndef SLOW_MS /* PORT_CFLAGS=-DSLOW_MS=0: as on a slow card */
+#define SLOW_MS 1500
+#endif
+
+bool Plays_slowCard(uint32_t ms)
+{
+	char path[200];
+	snprintf(path, sizeof path, "%s/slow_card", root);
+	bool slow = ms >= (uint32_t)SLOW_MS, was = root[0] != 0 && is_there(root, "slow_card", false);
+	if (slow && !was && root[0] != 0) {
+		FILE *f = fopen(path, "w"); /* (empty: it needs no room of its own) */
+		if (f != NULL) {
+			fclose(f);
+		}
+	} else if (!slow && was) {
+		remove(path);
+	}
+	return slow;
+}
+
+/* a new folder; false: not there, or only after so long that the card is a slow one */
+static bool new_folder(const char *path)
+{
+	u64 t = osGetTime();
+	bool made = mkdir(path, 0777) == 0;
+	return !Plays_slowCard((uint32_t)(osGetTime() - t)) && made;
+}
+
 FILE *Plays_begin(const char *dataRoot, uint32_t seed, int64_t dateMs, float slider)
 {
 	char plays[180], path[600], to[600];
 	snprintf(root, sizeof root, "%s", dataRoot);
 	snprintf(plays, sizeof plays, "%s/plays", root);
-	mkdir(plays, 0777);
+	if (is_there(root, "slow_card", false)) {
+		return NULL;
+	}
+	if (!is_there(root, "plays", false) && !new_folder(plays)) {
+		return NULL;
+	}
 	int numbers[256], count = 0;
 	char **names;
 	int n = names_in(plays, "", &names);
@@ -194,7 +228,8 @@ FILE *Plays_begin(const char *dataRoot, uint32_t seed, int64_t dateMs, float sli
 		remove_play(path);
 	}
 	snprintf(folder, sizeof folder, "%s/%04d", plays, count > 0 ? numbers[0] + 1 : 1);
-	if (mkdir(folder, 0777) != 0) {
+	if (!new_folder(folder)) {
+		rmdir(folder);
 		folder[0] = 0;
 		return NULL;
 	}

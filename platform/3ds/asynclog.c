@@ -18,6 +18,7 @@ static LightLock ioLock, putLock; /* the files; the streams' memory */
 static LightEvent wake;
 static Thread writer;
 static bool tried;
+static volatile bool lazy;
 
 static volatile u32 aliveFrame, aliveLoops;
 static volatile bool isAway;
@@ -52,6 +53,23 @@ static void drain_all(void)
 	LightLock_Unlock(&ioLock);
 }
 
+static bool half_full(void)
+{
+	bool yes = false;
+	LightLock_Lock(&ioLock);
+	for (int i = 0; i < STREAMS; i++)
+		if (streams[i] != NULL && streams[i]->head - streams[i]->tail >= streams[i]->size / 2) {
+			yes = true;
+		}
+	LightLock_Unlock(&ioLock);
+	return yes;
+}
+
+void AsyncLog_lazy(void)
+{
+	lazy = true;
+}
+
 static void writer_main(void *arg)
 {
 	(void)arg;
@@ -69,7 +87,9 @@ static void writer_main(void *arg)
 			told = true;
 			stuckHook(aliveFrame, (int)((now - since) / 1000));
 		}
-		drain_all();
+		if (!lazy || told || half_full()) {
+			drain_all();
+		}
 	}
 }
 
@@ -170,6 +190,7 @@ void AsyncLog_crash(void)
 	if (writer == NULL) {
 		return;
 	}
+	lazy = false;
 	/* the log's thread first: the file functions of this one may be what broke */
 	bool left = true;
 	for (int i = 0; i < 20 && left; i++) {

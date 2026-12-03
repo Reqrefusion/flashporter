@@ -29,6 +29,7 @@
 #include <signal.h>
 #include <string.h>
 #include "flash_port.h"
+#include "../../flash/media.h"
 #include "../common/script.h"
 #include "../3ds/screen3ds.h"
 #include "../3ds/gpu3ds.h"
@@ -62,6 +63,32 @@ u32 __stacksize__ = 1024 * 1024;
 #define PORT_LINEAR_HEAP_KB (24 * 1024)
 #endif
 u32 __ctru_linear_heap_size = PORT_LINEAR_HEAP_KB * 1024;
+
+/* THE HEAP'S PLACE is 96 MB of addresses (OS_HEAP_AREA), and libctru gives the heap all the memory the linear heap
+   leaves. With 24 MB of linear heap a game of less than ~4 MB of code got 98 MB: the console refuses that, and the
+   program ended before main (svcBreak; Canabalt, Collisions Demo and EZPlatformer on a New 3DS, 2026-12-04). Azahar
+   allows more, so no emulator run shows it. What does not fit goes to the linear heap.
+   (port.py links with --wrap=__system_allocateHeaps) */
+extern u32 __ctru_heap_size;
+void __real___system_allocateHeaps(void);
+void __wrap___system_allocateHeaps(void)
+{
+	Handle limits = 0;
+	s64 most = 0, used = 0;
+	ResourceLimitType type = RESLIMIT_COMMIT;
+	if (__ctru_heap_size == 0 && R_SUCCEEDED(svcGetResourceLimit(&limits, CUR_PROCESS_HANDLE))) {
+		if (R_SUCCEEDED(svcGetResourceLimitLimitValues(&most, limits, &type, 1)) &&
+			R_SUCCEEDED(svcGetResourceLimitCurrentValues(&used, limits, &type, 1))) {
+			const u32 place = 94u << 20; /* a little under it: 94.1 MB were given on the console (Anodyne) */
+			u32 left = (u32)(most - used) & ~0xfffu;
+			if (left > place && left - place > __ctru_linear_heap_size) {
+				__ctru_linear_heap_size = left - place;
+			}
+		}
+		svcCloseHandle(limits);
+	}
+	__real___system_allocateHeaps();
+}
 
 extern const char *TextField_fontRoot;
 extern const char *Embed_root;
@@ -152,6 +179,7 @@ static void saves_crash(void)
 static void on_abort(int sig)
 {
 	(void)sig;
+	fflush(stderr);
 	problem("crash", "the program ended itself (abort): the last lines of runtime.log and stderr.txt say why");
 	AsyncLog_crash();
 	saves_crash();
@@ -168,6 +196,7 @@ static void apt_hook(APT_HookType type, void *param)
 	if (type == APTHOOK_ONSUSPEND || type == APTHOOK_ONSLEEP) {
 		appWasAway = true;
 		AsyncLog_away(true);
+		fflush(stderr);
 		PlayLog_flush(); /* the HOME menu may close the program: the recording so far is on the card */
 		if (rlog != NULL) {
 			fflush(rlog);
@@ -651,6 +680,21 @@ int main(void)
 	if (freopen(PORT_DATA_ROOT "/stderr.txt", "w", stderr) != NULL) {
 		setvbuf(stderr, NULL, _IONBF, 0);
 	}
+	if (rlog != NULL) { /* the log's first piece now, not while the game runs (plays.h: a slow card) */
+		fprintf(rlog, "%s\n", Flash_game.title);
+		fflush(rlog);
+		if (recFile != NULL) {
+			fflush(recFile);
+		}
+		u64 t = osGetTime();
+		AsyncLog_sync();
+		uint32_t ms = (uint32_t)(osGetTime() - t);
+		if (Plays_slowCard(ms)) {
+			fprintf(rlog, "SLOW CARD: a new file took %lu ms (nearly full?): the play is not recorded\n", (unsigned long)ms);
+			AsyncLog_lazy();
+			setvbuf(stderr, NULL, _IOFBF, 4096);
+		}
+	}
 	crash_file_open();
 	threadOnException(on_crash, crashStack + sizeof crashStack, WRITE_DATA_TO_HANDLER_STACK);
 	as3_gc_report = note;
@@ -852,8 +896,11 @@ int main(void)
 				marking = (buttons & mark) == mark;
 			}
 			gameFrame = frames;
-#ifdef PORT_FAIL_AT /* PORT_CFLAGS="-DPORT_FAIL_AT=400 -DPORT_FAIL=1": a crash, 2 abort, 3 a game that stands still (tests of plays.h) */
+#ifdef PORT_FAIL_AT /* PORT_CFLAGS="-DPORT_FAIL_AT=400 -DPORT_FAIL=1": a crash, 2 abort, 3 a game that stands still, 4 left (tests of plays.h) */
 			if (frames == PORT_FAIL_AT) {
+				if (PORT_FAIL == 4) { /* left as with START + SELECT */
+					break;
+				}
 				if (PORT_FAIL == 1) {
 					__asm__ volatile(".word 0xe7f000f0"); /* an undefined instruction (Azahar goes on after a bad address) */
 				} else if (PORT_FAIL == 2) {
@@ -1195,12 +1242,16 @@ int main(void)
 	if (rlog != NULL) {
 		fclose(rlog);
 	}
+	for (int v = 0; v < 64; v++) { /* (a number that is no voice does nothing) */
+		FlashMediaBackend_stop(v);
+	}
 	if (R_SUCCEEDED(ndspRes)) {
 		ndspExit();
 	}
 	C2D_Fini();
 	C3D_Fini();
-	romfsExit();
+	/* no romfsExit: exit() closes the files still open after this, and one of them without its device is a read of
+	   address 0xC (Anodyne left while its music played, 2026-12-04) */
 	gfxExit();
 	return 0;
 }

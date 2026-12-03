@@ -186,6 +186,8 @@ changes); it costs about 1 ms a frame itself. `slider V` runs the same script wi
 | no `fps` lines at all | the program hangs or crashed | compare with `port.py debug` on the PC |
 | `startup (ms):` has a large step | that start-up step is slow (mistake 6) | e.g. `game`: the game loads too much in `create` |
 | `OUT OF MEMORY` | the heap (~100 MB) is full or too broken up | read the `memory:` lines before it and `census.txt` (section 7) |
+| the console closes the game at once, no `runtime.log` at all, a Luma dump with `ifsr` 2 and the pc in `svcBreak` | the heaps did not fit: the console gives at most 96 MB to the heap, Azahar more (2026-12-04) | `__wrap___system_allocateHeaps` in `platform/flash/main_3ds.c`: what does not fit goes to the linear heap |
+| `SLOW CARD` | the card needs seconds for every new file (12.6 s on a person's console; probably nearly full): no play is recorded, the log is written rarely | free room on the card, or format it again |
 | `sound: ... failed` grows, or a sound is `off` | no free voice / NDSP channel (a stereo sound takes two of 24), or a missing file | the `sound:` line names what plays |
 | `linear N KB free` is low (under ~1 MB) | GPU memory (textures, surfaces) is nearly full | the same line lists the largest textures (mistake 16) |
 
@@ -214,7 +216,7 @@ error nobody caught (`# expect-uncaught <text>` in its play.txt names one that F
 Recording and logging cost the game nothing it can notice: they are copied into memory, and a thread of their own
 writes them to the card (`platform/3ds/asynclog.c`). When a person plays, the speed lines come every 600 frames instead
 of 60 and every slow frame still has its own. To test the recording itself: `record 1` in a test script records that
-run, `PORT_CFLAGS="-DPORT_FAIL_AT=400 -DPORT_FAIL=2"` ends it with an abort (1: an undefined instruction, 3: a hang).
+run, `PORT_CFLAGS="-DPORT_FAIL_AT=400 -DPORT_FAIL=2"` ends it with an abort (1: an undefined instruction, 3: a hang, 4: left as with START + SELECT).
 
 Never close an Azahar window that you did not start.
 

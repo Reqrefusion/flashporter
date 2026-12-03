@@ -17,6 +17,11 @@
 /* before the game, its log files and its crash file are opened: the last play's log files go to its folder,
    old plays go, and a new folder with the save files is made. NULL: no card */
 FILE *Plays_begin(const char *dataRoot, uint32_t seed, int64_t dateMs, float slider);
+/* A SLOW CARD: a nearly full one, on which the console looks for free room for ten seconds and more at every new file
+   (a person's console, 2026-12-04: 12.6 s each; 37 s until a game began, 39 s and 13 s of it standing still while the
+   recording and the log were begun). No play is recorded on it. ms: how long something new took to write;
+   -> it is slow (remembered on the card, until it is fast again) */
+bool Plays_slowCard(uint32_t ms);
 /* something went wrong: a line in this play's problem.txt. kind: "crash", "error", "memory", "stuck", "marked" */
 void Plays_problem(uint32_t frame, const char *kind, const char *text);
 

@@ -15,6 +15,9 @@ FILE *AsyncLog_open(const char *path, uint32_t bytes);
 void AsyncLog_sync(void);
 /* the same from a crash: never waits for long, and writes itself when the thread does not */
 void AsyncLog_crash(void);
+/* a card that needs seconds to find room for a new piece of a file: the thread writes only when a buffer is half full,
+   the game stands still, or the program ends */
+void AsyncLog_lazy(void);
 /* the game's loop runs (called every loop, with its frame number). stuck(frame, seconds): called by the log's thread
    once when it has not for `seconds`; away: the program is in the HOME menu, the time does not count */
 void AsyncLog_alive(uint32_t frame);
