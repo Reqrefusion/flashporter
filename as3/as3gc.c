@@ -222,7 +222,8 @@ uint32_t as3_gc_stress;
 static struct { const char *start, *end; } roots[16];
 static int rootCount;
 /* HOLES in the roots: global tables that hold no pointer to a block (as3_gc_skip_root), by address */
-static struct { const char *start, *end; } holes[16];
+#define HOLES_MAX 32
+static struct { const char *start, *end; } holes[HOLES_MAX];
 static int holeCount;
 static const char *stackBase;
 
@@ -1719,7 +1720,7 @@ void as3_gc_add_root(const void *start, size_t bytes)
    a cache of class lookups, 2026-11-27). A pointer to a block stored there would not keep it alive. */
 void as3_gc_skip_root(const void *start, size_t bytes)
 {
-	if (holeCount == 16 || bytes == 0)
+	if (holeCount == HOLES_MAX || bytes == 0)
 		return; /* scanned: more work, never a lost block */
 	int i = holeCount++;
 	for (; i > 0 && holes[i - 1].start > (const char *)start; i--)
@@ -1795,6 +1796,11 @@ static void sort_by_address(GcHeader **a, uint32_t n)
 		low++;
 	uintptr_t range = (hi - lo) >> low;
 	static uint32_t count[4096];
+	static bool skipped;
+	if (!skipped) { /* numbers: never scanned (as3_gc_skip_root) */
+		skipped = true;
+		as3_gc_skip_root(count, sizeof count);
+	}
 	GcHeader **src = a, **dst = tmp;
 	for (unsigned shift = low; shift == low || (range >> (shift - low)) != 0; shift += 12) {
 		memset(count, 0, sizeof count);
@@ -2755,8 +2761,15 @@ static uint32_t youngCount, youngCap, freshOldCount, freshOldCap, rememberedCoun
 static uint32_t youngSmall; /* young blocks in nursery chunks (runtime.log) */
 static size_t youngSmallBytes;
 static size_t youngBytes;
-#define STORES_MAX (256u * 1024u) /* places noted: a minor collection at the next safe point past this */
-#define FRESH_MAX (64u * 1024u)    /* runtime blocks made: the same */
+/* THE WORK OF A MINOR COLLECTION is the old blocks made and the places noted since the last one, whatever the young
+   bytes: on the 3DS ~1 us a block and ~0.3 us a place, and ~4 ms for the globals and the rest. Pathfinding's path
+   search left 20 000 blocks and 45 000 places per 1 MB of young ones: 38 ms, a lost picture or two every 1.4 s
+   (2026-12-03). At this many units (a block is 3, a place 1; ~7 ms) the next safe point does it already. */
+#define MINOR_WORK_MAX 22000u
+static size_t minor_work(void)
+{
+	return (size_t)freshOldCount * 3u + (size_t)(as3_gc_storeTop - storeBase);
+}
 
 static GcHeader **bigSince;
 static uint32_t bigSinceCount, bigSinceCap;
@@ -3133,8 +3146,10 @@ static void minor_collect(bool safePoint)
 			continue;
 		if (!(h->flags & GC_SMALL) && h->size >= CARD_MIN) {
 			remember_card(h, place, &cardLo, &cardHi);
-		} else
-			remember_scan(h);
+		} else {
+			remember_scan(h); /* whole: the other places in it need no search (an object's fields, a short list) */
+			cardLo = (uintptr_t)payload(h), cardHi = cardLo + h->size;
+		}
 	}
 	MINOR_PART(4);
 	as3_gc_lastMinorCounts[2] = rememberedCount;
@@ -3805,8 +3820,7 @@ void as3_gc_safe_point(void)
 	return;
 #endif
 	as3_gc_remembering = as3_gc_nursery && as3_gc_enabled; /* minor collections go on during a major marking too */
-	if (as3_gc_remembering && (youngBytes >= as3_gc_nurseryBytes || freshOldCount >= FRESH_MAX ||
-		(size_t)(as3_gc_storeTop - storeBase) >= STORES_MAX))
+	if (as3_gc_remembering && (youngBytes >= as3_gc_nurseryBytes || minor_work() >= MINOR_WORK_MAX))
 		minor_collect(true); /* the young blocks first: what they free is not counted for the major collection below */
 	/* collect after as3_gc_threshold new bytes, or after as many new bytes as the last collection
 	   kept alive, whichever is more: a collection costs about as much as the live memory, so this

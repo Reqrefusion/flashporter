@@ -1,0 +1,196 @@
+#include "plays.h"
+#include "asynclog.h"
+#include "../common/playlog.h"
+#include <dirent.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#define PLAYS_KEPT 5
+#define PROBLEMS_KEPT 10
+
+static char root[160], folder[200]; /* the data folder; this play's folder, "" = none */
+
+static bool copy_file(const char *from, const char *to)
+{
+	FILE *a = fopen(from, "rb");
+	if (a == NULL)
+		return false;
+	FILE *b = fopen(to, "wb");
+	bool ok = b != NULL;
+	if (b != NULL) {
+		static char buf[8192];
+		size_t n;
+		while ((n = fread(buf, 1, sizeof buf, a)) > 0)
+			ok = fwrite(buf, 1, n, b) == n && ok;
+		ok = !ferror(a) && ok;
+		ok = fclose(b) == 0 && ok;
+	}
+	fclose(a);
+	return ok;
+}
+
+static bool is_there(const char *dir, const char *name, bool notEmpty)
+{
+	char path[900];
+	struct stat st;
+	snprintf(path, sizeof path, "%s/%s", dir, name);
+	return stat(path, &st) == 0 && (!notEmpty || st.st_size > 0);
+}
+
+/* the names in dir that end in suffix, malloc'ed */
+static int names_in(const char *dir, const char *suffix, char ***out)
+{
+	int count = 0, cap = 0;
+	char **names = NULL;
+	size_t s = strlen(suffix);
+	DIR *d = opendir(dir);
+	struct dirent *e;
+	while (d != NULL && (e = readdir(d)) != NULL) {
+		size_t n = strlen(e->d_name);
+		if (n < s || strcmp(e->d_name + n - s, suffix) != 0 || strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0)
+			continue;
+		if (count == cap) {
+			char **grown = realloc(names, (size_t)(cap = cap ? cap * 2 : 16) * sizeof *names);
+			if (grown == NULL)
+				break;
+			names = grown;
+		}
+		if ((names[count] = strdup(e->d_name)) == NULL)
+			break;
+		count++;
+	}
+	if (d != NULL)
+		closedir(d);
+	*out = names;
+	return count;
+}
+
+static void names_free(char **names, int count)
+{
+	for (int i = 0; i < count; i++)
+		free(names[i]);
+	free(names);
+}
+
+/* a play's folder: it has files only */
+static void remove_play(const char *dir)
+{
+	char **names, path[900];
+	int n = names_in(dir, "", &names);
+	for (int i = 0; i < n; i++) {
+		snprintf(path, sizeof path, "%s/%s", dir, names[i]);
+		remove(path);
+	}
+	names_free(names, n);
+	rmdir(dir);
+}
+
+static int newest_first(const void *a, const void *b)
+{
+	int x = *(const int *)a, y = *(const int *)b;
+	return x < y ? 1 : x > y ? -1 : 0;
+}
+
+/* the save files into this play's folder; how many could not be copied */
+static int copy_saves(void)
+{
+	char **names, from[600], to[600];
+	int failed = 0;
+	int n = names_in(root, ".sol", &names);
+	for (int i = 0; i < n; i++) {
+		snprintf(from, sizeof from, "%s/%s", root, names[i]);
+		snprintf(to, sizeof to, "%s/%s", folder, names[i]);
+		if (!copy_file(from, to)) {
+			remove(to);
+			failed++;
+		}
+	}
+	names_free(names, n);
+	/* a <name>.sol.old without its <name>.sol is the save the game reads (as3rt.c NativeFile_readData: a write stopped
+	   between its renames): it is the start copy then (audit DS-03, 2026-11-26) */
+	n = names_in(root, ".sol.old", &names);
+	for (int i = 0; i < n; i++) {
+		snprintf(from, sizeof from, "%s/%s", root, names[i]);
+		names[i][strlen(names[i]) - 4] = 0; /* without ".old" */
+		if (is_there(root, names[i], false))
+			continue;
+		snprintf(to, sizeof to, "%s/%s", folder, names[i]);
+		if (!copy_file(from, to)) {
+			remove(to);
+			failed++;
+		}
+	}
+	names_free(names, n);
+	return failed;
+}
+
+FILE *Plays_begin(const char *dataRoot, uint32_t seed, int64_t dateMs, float slider)
+{
+	char plays[180], path[600], to[600];
+	snprintf(root, sizeof root, "%s", dataRoot);
+	snprintf(plays, sizeof plays, "%s/plays", root);
+	mkdir(plays, 0777);
+	int numbers[256], count = 0;
+	char **names;
+	int n = names_in(plays, "", &names);
+	for (int i = 0; i < n; i++)
+		if (count < 256 && atoi(names[i]) > 0)
+			numbers[count++] = atoi(names[i]);
+	names_free(names, n);
+	qsort(numbers, (size_t)count, sizeof *numbers, newest_first);
+	if (count > 0) {
+		/* the log files in the data folder are the last play's. It had a problem if it said so, or crashed (the crash
+		   handler writes crash.txt only: the program may be broken) */
+		snprintf(folder, sizeof folder, "%s/%04d", plays, numbers[0]);
+		if (is_there(folder, "problem.txt", false) || is_there(root, "crash.txt", true)) {
+			static const char *const logs[] = {"runtime.log", "stderr.txt", "crash.txt"};
+			for (size_t i = 0; i < sizeof logs / sizeof logs[0]; i++) {
+				snprintf(path, sizeof path, "%s/%s", root, logs[i]);
+				snprintf(to, sizeof to, "%s/%s", folder, logs[i]);
+				if (is_there(root, logs[i], true) && !is_there(folder, logs[i], false))
+					rename(path, to);
+			}
+			if (!is_there(folder, "problem.txt", false))
+				Plays_problem(0, "crash", "see crash.txt");
+		}
+	}
+	int problems = 0;
+	for (int i = 0; i < count; i++) {
+		snprintf(path, sizeof path, "%s/%04d", plays, numbers[i]);
+		if (i < PLAYS_KEPT - 1) /* (the new one is the last of them) */
+			continue;
+		if (is_there(path, "problem.txt", false) && problems++ < PROBLEMS_KEPT)
+			continue;
+		remove_play(path);
+	}
+	snprintf(folder, sizeof folder, "%s/%04d", plays, count > 0 ? numbers[0] + 1 : 1);
+	if (mkdir(folder, 0777) != 0) {
+		folder[0] = 0;
+		return NULL;
+	}
+	int failed = copy_saves();
+	snprintf(path, sizeof path, "%s/play.txt", folder);
+	FILE *f = AsyncLog_open(path, 32 * 1024);
+	if (f != NULL)
+		PlayLog_begin(f, seed, dateMs, slider);
+	if (f != NULL && failed)
+		fprintf(f, "# WARNING: %d save files could not be copied: this play does not replay as it was\n", failed);
+	return f;
+}
+
+void Plays_problem(uint32_t frame, const char *kind, const char *text)
+{
+	static int count;
+	if (folder[0] == 0 || count >= 200)
+		return;
+	count++;
+	char path[240];
+	snprintf(path, sizeof path, "%s/problem.txt", folder);
+	FILE *f = fopen(path, "a");
+	if (f == NULL)
+		return;
+	fprintf(f, "frame %lu: %s: %s\n", (unsigned long)frame, kind, text);
+	fclose(f);
+}

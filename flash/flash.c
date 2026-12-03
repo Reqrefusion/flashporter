@@ -1814,6 +1814,8 @@ static bool view_copy_gpu(BitmapData *self, const BitmapData *source, Rectangle 
 
 void BitmapData_copyPixels(BitmapData *self, const BitmapData *source, Rectangle sourceRect, Point destPoint, bool mergeAlpha)
 {
+	if (Gpu_copyOutside(self, &sourceRect, &destPoint))
+		return;
 	FLASH_PROF(FLASH_PROF_COPY, self, source);
 	if (source == self && destPoint.x == sourceRect.x && destPoint.y == sourceRect.y)
 		return; /* a bitmap copied onto itself in place: nothing changes */
@@ -2202,6 +2204,12 @@ static uint64_t math_random_state = 0x853c49e6748fea9bULL;
 void Math_random_seed(uint32_t seed)
 {
 	math_random_state = 0x853c49e6748fea9bULL ^ seed;
+}
+
+/* as3.h: where the sequence is: two runs that took another number of random numbers differ here */
+uint32_t Math_random_where(void)
+{
+	return (uint32_t)(math_random_state ^ math_random_state >> 32);
 }
 
 Number Math_random(void)

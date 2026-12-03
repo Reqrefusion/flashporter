@@ -6,11 +6,13 @@
 
 typedef struct Event {
 	uint32_t frame;
-	int kind; /* 0 btn, 1 touch, 2 circle, 3 do, 4 clock */
+	int kind; /* 0 btn, 1 touch, 2 circle, 3 do, 4 clock, 5 check, 6 away */
+	uint32_t order; /* the line's place: events of one frame stay in their order */
 	uint32_t button;
 	bool down;
 	int x, y;
 	float cx, cy;
+	int64_t date; /* away */
 	char *text; /* do: the command */
 } Event;
 
@@ -27,16 +29,46 @@ static bool add_event(const Event *e)
 			return false;
 		events = grown, eventCap = cap;
 	}
-	events[eventCount++] = *e;
+	events[eventCount] = *e;
+	events[eventCount].order = (uint32_t)eventCount;
+	eventCount++;
 	return true;
+}
+
+static int by_frame(const void *a, const void *b)
+{
+	const Event *x = a, *y = b;
+	if (x->frame != y->frame)
+		return x->frame < y->frame ? -1 : 1;
+	return x->order < y->order ? -1 : x->order > y->order;
+}
+
+/* "<frame> steps 17 16 ...": the rest of the line was read by the caller, in pieces if it is long */
+static bool add_steps(uint32_t *frame, int32_t *clock, const char *at)
+{
+	for (;;) {
+		char *end;
+		long step = strtol(at, &end, 10);
+		if (end == at)
+			return true;
+		Event e = {0};
+		e.frame = (*frame)++;
+		e.kind = 4;
+		e.x = *clock += (int32_t)step;
+		if (!add_event(&e))
+			return false;
+		at = end;
+	}
 }
 
 double Script_seed = -1;
 float Script_slider = -1;
 uint32_t Script_freeze;
-int64_t Script_random = -1;
+int64_t Script_random = -1, Script_date = -1;
+uint32_t (*Script_stateFn)(void);
+uint32_t Script_checks, Script_differs, Script_differsAt;
 bool Script_realtime;
-bool Script_gpuProf;
+bool Script_gpuProf, Script_record;
 void (*Script_doHook)(const char *command);
 
 static uint32_t button_bit(const char *name)
@@ -61,10 +93,13 @@ int Script_load(const char *path)
 	FILE *f = fopen(path, "r");
 	if (!f)
 		return -1;
-	char line[400];
+	char line[1000]; /* (a steps line of 60 frames is at most 440) */
+	int32_t clock = 0; /* of the frame before: steps go on from it */
 	for (int i = 0; i < eventCount; i++)
 		free(events[i].text);
 	eventCount = eventNext = 0;
+	Script_checks = Script_differs = Script_differsAt = 0;
+	bool sorted = true;
 	while (fgets(line, sizeof line, f)) {
 		Event e = {0};
 		char kind[16] = "", a[24] = "", b[24] = "";
@@ -92,11 +127,27 @@ int Script_load(const char *path)
 			Script_realtime = u != 0;
 			continue;
 		}
+		if (sscanf(line, "record %u", &u) == 1) {
+			Script_record = u != 0;
+			continue;
+		}
 		if (sscanf(line, "gpu_prof %u", &u) == 1) {
 			Script_gpuProf = u != 0;
 			continue;
 		}
+		long long when;
+		if (sscanf(line, "date %lld", &when) == 1) {
+			Script_date = when;
+			continue;
+		}
 		int at = 0;
+		if (sscanf(line, "%u steps %n", &u, &at) == 1 && at > 0) {
+			uint32_t frame = u;
+			sorted = false; /* written when the line was full: after the buttons of its frames */
+			add_steps(&frame, &clock, line + at);
+			continue;
+		}
+		at = 0;
 		if (sscanf(line, "%u do %n", &u, &at) == 1 && at > 0) {
 			size_t n = strlen(line + at);
 			while (n > 0 && (line[at + n - 1] == '\n' || line[at + n - 1] == '\r'))
@@ -131,12 +182,20 @@ int Script_load(const char *path)
 			e.cy = (float)atof(b);
 		} else if (strcmp(kind, "clock") == 0) {
 			e.kind = 4;
-			e.x = atoi(a);
+			e.x = clock = atoi(a);
+		} else if (strcmp(kind, "check") == 0) {
+			e.kind = 5;
+			e.button = (uint32_t)strtoul(a, NULL, 16);
+		} else if (strcmp(kind, "away") == 0) {
+			e.kind = 6;
+			e.date = strtoll(a, NULL, 10);
 		} else
 			continue;
 		add_event(&e);
 	}
 	fclose(f);
+	if (!sorted && eventCount > 1)
+		qsort(events, (size_t)eventCount, sizeof *events, by_frame);
 	return eventCount;
 }
 
@@ -158,6 +217,15 @@ void Script_apply(uint32_t frame, ScriptState *state)
 		} else if (e->kind == 4) {
 			state->clockSet = true;
 			state->clockMs = e->x;
+		} else if (e->kind == 5) {
+			if (Script_stateFn == NULL)
+				continue;
+			Script_checks++;
+			if (Script_stateFn() != e->button && Script_differs++ == 0)
+				Script_differsAt = e->frame;
+		} else if (e->kind == 6) {
+			state->away = true;
+			Script_date = e->date;
 		} else if (Script_doHook != NULL)
 			Script_doHook(e->text);
 	}

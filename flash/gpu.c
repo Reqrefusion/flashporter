@@ -1098,6 +1098,31 @@ bool Gpu_copyPixels(BitmapData *self, const BitmapData *source, Rectangle r, Poi
 	return done;
 }
 
+/* Seen at once, with six comparisons: Canabalt copies ~1000 tiles of its long buildings a frame that are off the
+   screen (2026-12-03). Only what copy_record would cull as well: it cuts the point toward zero (at most 1 px nearer)
+   and floors the rectangle's edges (at most 1 px more), so 2 px are kept; a rectangle that begins before its source
+   moves the point and goes the long way. NaN compares false: the long way too. */
+bool Gpu_copyOutside(const BitmapData *self, const Rectangle *r, const Point *p)
+{
+	if (!active(self) || !(r->x >= 0 && r->y >= 0))
+		return false;
+	return p->y >= self->height || p->y + r->height + 2 <= 0 || p->x >= self->width + OFF_TARGET_MARGIN ||
+		p->x + r->width + 2 <= -OFF_TARGET_MARGIN;
+}
+
+/* floor and trunc through an int: the library's are calls of ~50 instructions each, seven of them a copy */
+static inline double quick_trunc(double x)
+{
+	return x > -1e9 && x < 1e9 ? (double)(int32_t)x : trunc(x);
+}
+static inline double quick_floor(double x)
+{
+	if (!(x > -1e9 && x < 1e9))
+		return floor(x);
+	int32_t i = (int32_t)x;
+	return (double)(i - ((double)i > x));
+}
+
 static bool copy_record(BitmapData *self, const BitmapData *source, Rectangle r, Point p, bool mergeAlpha)
 {
 	lost(self), lost(source);
@@ -1115,13 +1140,13 @@ static bool copy_record(BitmapData *self, const BitmapData *source, Rectangle r,
 	   rectangle floored, the destination point cut toward zero. Recording the fractional values made the
 	   GPU round to nearest instead (a 1 px shift of the tilemap and every copyPixels sprite
 	   whenever the camera scroll's fraction was >= 0.5). */
-	double sx0 = floor(r.x), sy0 = floor(r.y);
-	double w = floor(r.x + r.width) - sx0, h = floor(r.y + r.height) - sy0;
+	double sx0 = quick_floor(r.x), sy0 = quick_floor(r.y);
+	double w = quick_floor(r.x + r.width) - sx0, h = quick_floor(r.y + r.height) - sy0;
 	/* the destination point is cut toward ZERO, as Flash does (int()): Flixel adds +-0.0000001 AWAY from
 	   zero to every point it draws at (getScreenXY, FlxTilemap.draw) exactly so that this cut never
 	   loses a pixel. floor() turned the -0.0000001 of a map at x = 0 into -1: tilemapdemo's whole map
 	   was drawn 1 px up and left (the edge pixels of its corner tiles missing), on the PC and the 3DS. */
-	double dx0 = trunc(p.x), dy0 = trunc(p.y);
+	double dx0 = quick_trunc(p.x), dy0 = quick_trunc(p.y);
 	/* copyPixels also clips the source rectangle to the source bitmap (copyPixels_impl).
 	   Without this a rectangle outside the bitmap sampled the neighbouring bitmap of the
 	   texture page: Reed.update can pick frame 3 of the 3-frame reed.png (calcFrame then

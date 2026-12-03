@@ -71,6 +71,7 @@ const As3Class *as3_class_named(const char *name)
 	static bool built;
 	if (!built) {
 		built = true;
+		as3_gc_skip_root(table, sizeof table); /* class tables: no block (as3gc.c) */
 		for (int i = 0; As3_classTable[i] != NULL; i++) {
 			uint32_t h = 2166136261u;
 			for (const unsigned char *p = (const unsigned char *)As3_classTable[i]->name; *p; p++)
@@ -132,6 +133,8 @@ void as3_throw(Any error)
 	}
 	fflush(stdout); /* what the program printed before the error */
 	fprintf(stderr, "as3: uncaught error: %s\n", any_String(error));
+	if (as3_problemHook != NULL)
+		as3_problemHook("error", any_String(error));
 	abort();
 }
 
@@ -240,8 +243,14 @@ static char smallNum[SMALL_NUMS][SMALL_NUM_SIZE];
 static const char *small_num_str(int v)
 {
 	char *s = smallNum[v];
-	if (s[0] == 0)
+	if (s[0] == 0) {
+		static bool skipped;
+		if (!skipped) { /* digits: no block (as3gc.c) */
+			skipped = true;
+			as3_gc_skip_root(smallNum, sizeof smallNum);
+		}
 		snprintf(s, SMALL_NUM_SIZE, "%d", v);
+	}
 	return s;
 }
 
@@ -2455,16 +2464,23 @@ void NativeError_uncaught(Any error)
 	times[seenCount++] = 1;
 	fprintf(stderr, "as3: uncaught error in an event listener (Flash Player goes on; first at t=%ld ms): %s\n",
 		(long)as3_getTimer(), text);
+	if (as3_problemHook != NULL)
+		as3_problemHook("error", text);
 }
 
 void NativeGc_frameEnd(void)
 {
 	as3_gc_minor_at_safe_point();
 }
+/* as3rt.h: the wall clock of a recorded play */
+int64_t As3_dateStart = -1;
+void (*as3_problemHook)(const char *kind, const char *text);
 
 Number NativeClock_now(void)
 {
 	/* seconds from the C library; the milliseconds within the second from the frame clock */
+	if (As3_dateStart >= 0)
+		return (Number)(As3_dateStart + as3_getTimer());
 	return (Number)time(NULL) * 1000.0 + (Number)(as3_getTimer() % 1000);
 }
 

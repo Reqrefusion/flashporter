@@ -74,6 +74,9 @@ void Flash_fit(Number *scale, Number *ox, Number *oy);
 void Flash_fitBottom(Number *scale, Number *ox, Number *oy);
 /* a Flixel game's current state (FlxG.state, any version), else ANY_NULL */
 Any Flash_flixelState(void);
+/* the game's state as a number, the same on the PC and the 3DS: the random numbers taken so far and the class of
+   Flixel's state. A replay compares it once a second (platform/common/script.h `check`) */
+uint32_t Flash_stateHash(void);
 void Flash_frame(void);
 /* the console's HOME menu or sleep (false) and the return (true): Event.DEACTIVATE / ACTIVATE */
 void Flash_active(bool on);

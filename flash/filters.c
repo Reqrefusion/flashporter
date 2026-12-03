@@ -316,6 +316,8 @@ static void BitmapData_applyColorMatrixFilter_impl(BitmapData *self, const Bitma
 	   direct formula (fm[r*5+k] * in[k]). */
 	static float lastM[20];
 	static bool prodValid;
+	if (!prodValid)
+		as3_gc_skip_root(prod, sizeof prod); /* numbers: no block (as3/as3gc.c) */
 	if (!prodValid || memcmp(lastM, fm, sizeof fm) != 0) {
 		for (int r = 0; r < 4; r++)
 			for (int k = 0; k < 4; k++)

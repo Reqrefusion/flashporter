@@ -141,6 +141,16 @@ static Number lastX, lastY;
 static bool pointerSet;      /* pointX / pointY are where the stylus was; before that the middle of the stage */
 static Number pointX, pointY; /* the pointer (for a mouse-button key line without a label) */
 
+uint32_t Flash_stateHash(void)
+{
+	uint32_t h = 2166136261u ^ Math_random_where();
+	Any s = Flash_flixelState();
+	const char *name = s.tag == ANY_T_OBJ ? any_className(s) : NULL;
+	for (; name != NULL && *name; name++)
+		h = (h ^ (uint8_t)*name) * 16777619u;
+	return h;
+}
+
 Any Flash_flixelState(void)
 {
 	static const As3Class *flxg;

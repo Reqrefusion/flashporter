@@ -115,7 +115,8 @@ def translate():
 
 def write_main(tests):
     lines = ['#include "game/game.h"', '#include "flash/gpu.h"', '#include "flash/filters.h"', "#include <stdio.h>", "#include <string.h>",
-             "#include <math.h>", "#include <stdlib.h>", "void Game_static_init(void);",
+             "#include <math.h>", "#include <stdlib.h>", "#include \"platform/common/script.h\"", "#include \"platform/common/playlog.h\"",
+             "static uint32_t playLogState;", "static uint32_t play_log_state(void) { return playLogState; }", "void Game_static_init(void);",
              "void host_gc_roots(void); /* platform/host/gcroots.c */", "",
              "/* @pack_dead: bitmaps with pixels (in flash.c's pack list), then dropped. After a collection they are",
              "   dead, but the pool is swept lazily: their finalizers have not run, their pixels (large blocks) are",
@@ -1006,6 +1007,82 @@ def write_main(tests):
               "\t\tprintf(\"sum of the pixels %08x\\n\", (unsigned)sum);",
               "\t\tif (sum != 0x436c8feau) return 1;",
               "\t\tprintf(\"ok\\n\");", "\t\treturn 0;", "\t}"]
+    # as3gc.c MINOR_WORK_MAX (2026-12-03): many old blocks made, few young bytes: the next safe point does a minor
+    # collection before its work is long (Pathfinding: 20 000 blocks, 38 ms); a few blocks do not start one
+    lines += ["\tif (strcmp(argv[1], \"@gc_minor_pace\") == 0) {",
+              "\t\tas3_gc_set_stack_base((const char *)&stackBase + 256);", "\t\thost_gc_roots();",
+              "\t\tas3_gc_enabled = true;", "\t\tas3_gc_nursery = as3_gc_remembering = true;",
+              "\t\tas3_gc_minor_at_safe_point();",
+              "\t\tuint32_t before = as3_gc_minors;",
+              "\t\tfor (int i = 0; i < 500; i++) as3_alloc(24);",
+              "\t\tas3_gc_safe_point();",
+              "\t\tuint32_t few = as3_gc_minors - before;",
+              "\t\tfor (int i = 0; i < 9000; i++) as3_alloc(24);",
+              "\t\tas3_gc_safe_point();",
+              "\t\tprintf(\"minor collections: after 500 old blocks %u, after 9000 more %u\\n\", (unsigned)few, (unsigned)(as3_gc_minors - before));",
+              "\t\tif (few != 0 || as3_gc_minors - before != 1) return 1;",
+              "\t\tprintf(\"ok\\n\");", "\t\treturn 0;", "\t}"]
+    # flash/gpu.c Gpu_copyOutside (2026-12-03): what it drops at once is what copy_record drops after its whole way
+    lines += ["\tif (strcmp(argv[1], \"@gfx_copy_outside\") == 0) {",
+              "\t\tBitmapData *screen = BitmapData_new(200, 100, false, 0xFF000000u), *tile = BitmapData_new(48, 16, true, 0);",
+              "\t\tBitmapData_pixelsNow(screen); BitmapData_setPixel32(tile, 1, 1, 0xFF0000FFu);",
+              "\t\tGpu_beginFrame(screen);", "\t\tGpu_recording = true;",
+              "\t\tuint32_t seed = 7; int dropped = 0, wrong = 0, recorded = 0;",
+              "\t\tfor (int k = 0; k < 40000; k++) {",
+              "\t\t\tdouble v[6];",
+              "\t\t\tfor (int i = 0; i < 6; i++) seed = seed * 1103515245u + 12345u, v[i] = (seed >> 8) % 10000 / 10000.0;",
+              "\t\t\tRectangle r = Rectangle_new(v[0] * 60 - 10, v[1] * 24 - 6, v[2] * 50, v[3] * 20);",
+              "\t\t\tPoint p = Point_new(v[4] * 500 - 200, v[5] * 200 - 60);",
+              "\t\t\tif (k % 3 == 0) r.x = floor(r.x), r.y = floor(r.y), r.width = floor(r.width), r.height = floor(r.height), p.x = floor(p.x) - 0.0000001, p.y = floor(p.y) - 0.0000001;",
+              "\t\t\tbool out = Gpu_copyOutside(screen, &r, &p);",
+              "\t\t\tint before = Gpu_list.count;",
+              "\t\t\tGpu_copyPixels(screen, tile, r, p, true); /* the long way */",
+              "\t\t\tdropped += out; recorded += Gpu_list.count > before;",
+              "\t\t\twrong += out && Gpu_list.count > before;",
+              "\t\t}",
+              "\t\tRectangle r = Rectangle_new(0, 0, 48, 16); Point p = Point_new(NAN, NAN);",
+              "\t\twrong += Gpu_copyOutside(screen, &r, &p) || Gpu_copyOutside(tile, &r, &(Point){900, 900});",
+              "\t\tprintf(\"of 40000 copies %d dropped at once, %d recorded, %d dropped that would be recorded\\n\", dropped, recorded, wrong);",
+              "\t\tif (wrong || dropped < 10000 || recorded < 5000) return 1;",
+              "\t\tprintf(\"ok\\n\");", "\t\treturn 0;", "\t}"]
+    # platform/common/playlog.c -> script.c (2026-12-03): a recorded play comes back as it was: 5000 frames of clock,
+    # buttons, stylus, focus and state, the clock once backwards and once far ahead, the file cut off in between
+    lines += ["\tif (strcmp(argv[1], \"@play_log\") == 0) {",
+              "\t\tenum { N = 5000 };",
+              "\t\tstatic struct { uint32_t b; bool t, away; int x, y; int32_t clock; } in[N];",
+              "\t\tuint32_t seed = 5; int32_t clock = 0; uint32_t b = 0; bool t = false; int x = 0, y = 0;",
+              "\t\tFILE *f = fopen(\"play_log_test.txt\", \"w\");",
+              "\t\tPlayLog_begin(f, 12345, 1796270000123LL, 0.5f);",
+              "\t\tfor (int k = 0; k < N; k++) {",
+              "\t\t\tseed = seed * 1103515245u + 12345u;",
+              "\t\t\tuint32_t r = seed >> 8;",
+              "\t\t\tif (r % 7 == 0) b ^= 1u << (r >> 4) % 4;",
+              "\t\t\tif (r % 31 == 0) t = !t;",
+              "\t\t\tif (t && r % 3 == 0) x = (int)(r >> 5) % 320, y = (int)(r >> 14) % 240;",
+              "\t\t\tclock += k == 2000 ? -500 : k == 3000 ? 250000 : r % 2 ? 16 : 17;",
+              "\t\t\tin[k].b = b, in[k].t = t, in[k].x = x, in[k].y = y, in[k].clock = clock, in[k].away = k == 1234;",
+              "\t\t\tif (k == 1234) PlayLog_away((uint32_t)k, 1796270999000LL);",
+              "\t\t\tif (k % 60 == 0) PlayLog_check((uint32_t)k, (uint32_t)k * 2654435761u);",
+              "\t\t\tPlayLog_frame((uint32_t)k, b, t, x, y, clock);",
+              "\t\t\tif (k == 2500) PlayLog_flush();",
+              "\t\t}",
+              "\t\tPlayLog_end(N);",
+              "\t\tint events = Script_load(\"play_log_test.txt\"), wrong = 0;",
+              "\t\tScriptState s = {0};",
+              "\t\tScript_stateFn = play_log_state;",
+              "\t\tfor (int k = 0; k < N; k++) {",
+              "\t\t\tplayLogState = (uint32_t)k * 2654435761u;",
+              "\t\t\tif (k == 4500) playLogState++; /* another state there: told */",
+              "\t\t\tScript_apply((uint32_t)k, &s);",
+              "\t\t\twrong += s.buttons != in[k].b || s.touching != in[k].t || (s.touching && (s.touchX != in[k].x || s.touchY != in[k].y)) ||",
+              "\t\t\t\ts.clockMs != in[k].clock || !s.clockSet || s.away != in[k].away;",
+              "\t\t\ts.away = false;",
+              "\t\t}",
+              "\t\tf = fopen(\"play_log_test.txt\", \"rb\"); fseek(f, 0, SEEK_END); long size = ftell(f); fclose(f); remove(\"play_log_test.txt\");",
+              "\t\tprintf(\"%d events, %d frames not as they were, seed %d, date %d, checks %u, different %u at %u, %ld bytes\\n\", events, wrong,",
+              "\t\t\tScript_random == 12345, Script_date == 1796270999000LL, (unsigned)Script_checks, (unsigned)Script_differs, (unsigned)Script_differsAt, size);",
+              "\t\tif (wrong || Script_random != 12345 || Script_checks != 84 || Script_differs != 1 || Script_differsAt != 4500) return 1;",
+              "\t\tprintf(\"ok\\n\");", "\t\treturn 0;", "\t}"]
     # flash/gpu.c ripple_strips (2026-11-27): a DisplacementMapFilter applied to a GPU surface is drawn when the
     # surface is drawn, as strips of 8 pixels: ONE command (GpuCmd segN). Each strip reads the horizontal move at both
     # of its ends and stretches its piece of the source between them. A map whose move is the same along each row:
@@ -1143,6 +1220,7 @@ def build(asan=None, name="as2c_tests"):
     for d in ("as3", "flash", "game/gen"):
         files += sorted((WORK / d).glob("*.c"))
     files.append(WORK / "platform" / "host" / "media.c")  # the PC sound back end (flash/media.h)
+    files += [WORK / "platform" / "common" / "script.c", WORK / "platform" / "common" / "playlog.c"]  # @play_log
     files.append(WORK / "platform" / "host" / "gcroots.c")  # the collector's roots (collector stress)
     files.append(WORK / "test_main.c")
     exe = WORK / (name + ".exe")
@@ -1211,7 +1289,7 @@ def run_pool_checks():
     env = dict(os.environ, FLASH_PACK_CHECK="1")
     cases = inflate_cases()
     runs = [(exe, ["@pack_dead"]), (exe, ["@pack_view"]), (exe, ["@pack_age"]), (exe, ["@gfx02"]), (exe, ["@gc_paced"]), (exe, ["@save_old"]), (exe, ["@inflate", str(cases)]), (exe, ["@list_tail"]),
-            (exe, ["@gc_young_marking"]), (exe, ["@gc_young_final"]), (exe, ["@gfx_gradient"]), (exe, ["@draw_same"]), (exe, ["@gfx_canvas_early"]), (exe, ["@noise_same"]), (exe, ["@rows_uniform"]), (exe, ["@gfx_strip_shared"]), (exe, ["@gfx_ripple"]), (exe, ["@blend_div"]), (exe, ["@pack_same"]),
+            (exe, ["@gc_young_marking"]), (exe, ["@gc_young_final"]), (exe, ["@gfx_gradient"]), (exe, ["@draw_same"]), (exe, ["@gc_minor_pace"]), (exe, ["@play_log"]), (exe, ["@gfx_copy_outside"]), (exe, ["@gfx_canvas_early"]), (exe, ["@noise_same"]), (exe, ["@rows_uniform"]), (exe, ["@gfx_strip_shared"]), (exe, ["@gfx_ripple"]), (exe, ["@blend_div"]), (exe, ["@pack_same"]),
             (exe, ["@ct_small"]), (exe, ["@find_nopage"]), (exe, ["@dstack"]), (exe, ["@bytes_self"]), (exe, ["@list_source"]), (exe, ["@weak_full"]), (exe, ["@final_full"]), (exe, ["@gc_table_reserve"]), (exe, ["@heap_region"]), (exe, ["@gc_grow_twice"]), (exe, ["@gfx_tint_settle"]), (exe, ["@embed_damaged"]), (exe, ["@view_tint"]), (exe, ["@bake_idle"]), (exe, ["@ripple_five"]), (exe, ["@ripple_bands"]), (exe, ["@gfx_copymask"]), (exe, ["@gfx_frame_view"]), (exe, ["@gfx_surface_alias"])]
     if ASAN:  # the decoder under the address sanitizer too; and the read of a freed big block (only it sees that)
         runs.append((WORK / "as2c_tests.exe", ["@inflate", str(cases)]))

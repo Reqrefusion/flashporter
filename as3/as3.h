@@ -63,6 +63,7 @@ static inline Number Math_abs(Number a) { return fabs(a); }
 /* AS3 Math.random(): seeded xorshift, defined in game/Utils.c (ADAPTATION: Flash's
    generator is not documented). Declared here so the Flixel layer can call it. */
 Number Math_random(void);
+uint32_t Math_random_where(void); /* flash.c: the generator's state, to compare two runs (flash_port.h Flash_stateHash) */
 /* AS3 Math.round: halves round up. Not floor(a + 0.5): that sum is rounded first, and
    0.49999999999999994 became 1, 4503599627370497 (2^52 + 1) 4503599627370498. -0.5 <= a < 0 gives -0. */
 static inline Number Math_round(Number a)

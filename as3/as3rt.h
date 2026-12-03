@@ -276,6 +276,12 @@ static inline const char *as3_str_toString(const char *s) { return s; }
 int32_t as3_str_search(const char *s, Any pattern);
 #define As3String_match_any(s, re) As3String_match(s, any_to_str(re))
 /* ---- Array ----------------------------------------------------------------------------- */
+/* new Date(): the wall clock is As3_dateStart (ms since 1970) + getTimer() when it is >= 0. A recorded play and its
+   replay see the same time of day (platform/common/script.h `date`) */
+extern int64_t As3_dateStart;
+/* something went wrong that the program itself goes on after, or that ends it (an AS3 error nobody caught): the
+   platform keeps it with the recorded play */
+extern void (*as3_problemHook)(const char *kind, const char *text);
 extern const As3Class As3List_class;
 struct As3Array;
 typedef struct As3List {

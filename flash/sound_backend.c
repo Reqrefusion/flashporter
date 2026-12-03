@@ -16,6 +16,11 @@ static Number backendLength[BACKEND_SOUNDS];
 
 int32_t SoundBackend_load(const char *embedName)
 {
+	static bool skipped;
+	if (!skipped) { /* numbers: no block (as3/as3gc.c) */
+		skipped = true;
+		as3_gc_skip_root(backendLength, sizeof backendLength);
+	}
 	Number length = 0;
 	int id = FlashMediaBackend_load(embedName, &length);
 	if (id >= 0 && id < BACKEND_SOUNDS)

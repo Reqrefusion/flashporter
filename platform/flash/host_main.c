@@ -180,6 +180,8 @@ int main(int argc, char **argv)
 	/* the same random numbers as the 3DS program under a test script (main_3ds.c): PC and Azahar
 	   pictures of one script can be compared (tools/compare_pictures.py azahar) */
 	Math_random_seed(Script_random >= 0 ? (uint32_t)Script_random : 1u); /* a recorded play: its own seed (script.h) */
+	As3_dateStart = Script_date;
+	Script_stateFn = Flash_stateHash;
 	if (!Flash_init(doc, w, h, color, fps)) {
 		fprintf(stderr, "could not start %s\n", doc);
 		return 1;
@@ -203,6 +205,12 @@ int main(int argc, char **argv)
 		Script_apply(frame, &input);
 		if (input.clockSet)
 			As3_fixedClockMs = input.clockMs; /* a recorded play: the clock the person had (script.h) */
+		if (input.away) {
+			input.away = false;
+			As3_dateStart = Script_date - As3_fixedClockMs;
+			Flash_active(false);
+			Flash_active(true);
+		}
 		Flash_input(input.buttons, input.touching, input.touchX, input.touchY);
 		Flash_frame();
 		cmdSum += (uint64_t)Gpu_list.count;
@@ -337,6 +345,12 @@ int main(int argc, char **argv)
 		as3_gc_lastMinorFreedKB);
 	/* the GPU commands a frame (what the 3DS records and plays; 0 with --cpu 1) */
 	printf("gpu commands a frame: avg %.0f, max %d\n", frames ? (double)cmdSum / frames : 0.0, cmdMax);
+	if (Script_checks > 0) { /* tools/plays.py reads this */
+		if (Script_differs > 0)
+			printf("replay: DIFFERENT from frame %u on (%u of %u checks)\n", Script_differsAt, Script_differs, Script_checks);
+		else
+			printf("replay: the same (%u checks)\n", Script_checks);
+	}
 	{
 		/* platform/host/media.c: how many sounds were started (none: are its sounds packed?) */
 		extern int HostMedia_plays(const char *part);

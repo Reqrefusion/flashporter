@@ -18,12 +18,17 @@
  *                              Flash_command: set / call / ifis / ifnot / log on AS3 names). Tests
  *                              that drive a game from inside (tests/crawl_translated.py)
  *
- * A RECORDED PLAY (platform/flash/main_3ds.c): when a translated game runs without autotest.txt, every
- * change of the buttons and the stylus, the clock of every frame and Math.random's seed go to
- * sdmc:/3ds/<game>/play_record.txt, in this format, and the save files (*.sol) as they were at the
- * start to *.sol.start. Renamed to autotest.txt (with the .sol.start files copied back) it plays the
- * same game again on the 3DS, and with --script on the PC: what a person found once is tried again
- * as often as needed without playing it again.
+ *   <frame> steps 17 16 17     the clock of that frame and the next ones, each as ms since the frame before
+ *   date 1796270000000         the wall clock (new Date()) at the start, ms since 1970: it goes on with getTimer()
+ *   <frame> away 1796270900000 the game lost the focus and got it back before that frame; the wall clock then
+ *   record 1                   3DS only: this run is recorded as a person's play (to test the recording)
+ *   <frame> check 0badcafe     the game's state before that frame (Script_stateFn): the first difference is told
+ *
+ * A RECORDED PLAY (platform/common/playlog.c): when a translated game runs on the 3DS without autotest.txt, every
+ * change of the buttons and the stylus, the clock of every frame, the wall clock and Math.random's seed go to
+ * sdmc:/3ds/<game>/plays/<number>/play.txt, in this format, next to the save files as they were at the start.
+ * tools/plays.py plays it again on the PC or in Azahar, says whether the same thing happened, and makes a test of
+ * it: what a person found once is tried again as often as needed without playing it again.
  */
 #ifndef FLASHPORTER_SCRIPT_H
 #define FLASHPORTER_SCRIPT_H
@@ -37,6 +42,7 @@ typedef struct ScriptState {
 	float circleX, circleY;
 	bool clockSet;      /* a `clock` line came: getTimer() is clockMs from this frame on */
 	int32_t clockMs;
+	bool away;          /* an `away` line came for this frame: the caller tells the game and clears it */
 } ScriptState;
 
 extern double Script_seed;    /* < 0 = not set */
@@ -47,9 +53,17 @@ extern int64_t Script_random;  /* "random N": Math.random's seed; < 0 = not set 
    dropped when it is slow, the game sees the real time step); the script's frame numbers count the
    game's frames. Default: one game frame per screen frame on a fixed clock (the PC runner's frames). */
 extern bool Script_realtime;
+/* "record 1": the console records this run as a person's play (platform/3ds/plays.h), to test the recording itself */
+extern bool Script_record;
 /* "gpu_prof 1": the 3DS GPU player measures its CPU time by eye and kind of work (runtime.log line
    "gpu play CPU"). Off by default: the measuring itself costs about 1 ms a frame (KingdomGen, Azahar) */
 extern bool Script_gpuProf;
+
+extern int64_t Script_date;    /* "date N": As3_dateStart; < 0 = not set */
+/* the game's state as a number (flash_port.h Flash_stateHash), compared at `check` lines; NULL: not compared */
+extern uint32_t (*Script_stateFn)(void);
+extern uint32_t Script_checks, Script_differs; /* `check` lines compared; those that differed */
+extern uint32_t Script_differsAt;              /* the frame of the first that differed */
 
 /* returns the number of events, or -1 when the file cannot be opened */
 int Script_load(const char *path);

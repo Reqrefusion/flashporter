@@ -135,7 +135,8 @@ def sources(platform, overrides=False):
         files += [ENG / "platform/flash/host_main.c", ENG / "platform/host/media.c", ENG / "platform/host/gcroots.c",
                   ENG / "platform/host/sampler.c"]
     else:
-        files += [ENG / "platform/flash/main_3ds.c", ENG / "platform/3ds/media.c", ENG / "platform/3ds/gpu.c"]
+        files += [ENG / "platform/flash/main_3ds.c", ENG / "platform/3ds/media.c", ENG / "platform/3ds/gpu.c",
+                  ENG / "platform/3ds/asynclog.c", ENG / "platform/3ds/plays.c", ENG / "platform/common/playlog.c"]
     return files
 
 
@@ -992,6 +993,9 @@ def cmd_check(a):
              "\n  ".join(lines[:5]) + "\n  find where: AS3_TRACE_THROWS=2 with port.py debug (--opt for the optimized code)")
     gc_stress_check(a)
     scenario_check(a)
+    import plays
+    plays.use(sys.modules[__name__])
+    plays.check_tests()
     print("CHECK OK. Now LOOK at the pictures in out/ : a run that does not crash can still draw nothing.")
 
 

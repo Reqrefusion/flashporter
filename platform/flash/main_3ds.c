@@ -26,17 +26,25 @@
 #include <unistd.h>
 #include <sys/stat.h>
 #include <dirent.h>
+#include <signal.h>
 #include <string.h>
 #include "flash_port.h"
 #include "../common/script.h"
 #include "../3ds/screen3ds.h"
 #include "../3ds/gpu3ds.h"
+#include "../3ds/asynclog.h"
+#include "../3ds/plays.h"
+#include "../common/playlog.h"
 
-#define STAT_FRAMES 60 /* a speed line in runtime.log every this many Flash frames */
+/* a speed line in runtime.log every this many Flash frames: 60 under a test script; every 600 when a person plays (its
+   ~10 lines of numbers are ~1 ms of one frame), with the drawing profile in every 150th frame instead of every 30th.
+   The slow frames have their line either way */
+static uint32_t statFrames = 60, profEvery;
+#define STAT_FRAMES statFrames
 #ifndef PROF_EVERY /* PORT_CFLAGS=-DPROF_EVERY=1: every slow frame line has its drawing times too */
 #define PROF_EVERY 30 /* the drawing profile is taken in every PROF_EVERY-th frame (6 was a clock read per drawing call in a sixth of all frames: audit PF-16) */
 #endif
-#define PROF_FRAMES ((double)STAT_FRAMES / PROF_EVERY)
+#define PROF_FRAMES ((double)STAT_FRAMES / profEvery)
 
 #ifndef PORT_DATA_ROOT
 #define PORT_DATA_ROOT "sdmc:/3ds/flash-game"
@@ -58,100 +66,41 @@ extern const char *Embed_root;
 
 static FILE *rlog;
 
-/* A RECORDED PLAY (platform/common/script.h): without autotest.txt, the buttons, the stylus and the clock
-   of every frame go to play_record.txt, and the save files as they were to *.sol.start. A problem a
-   person met once is then played again on the 3DS or the PC as often as needed (Snailiad: out of memory
-   in Mare Carelina, reached only by playing, 2026-11-22). */
+/* A RECORDED PLAY (platform/3ds/plays.h): without autotest.txt the input and the clock of every frame are kept, with the
+   save files the play began with. A problem a person met once is then played again as often as needed (Snailiad: out
+   of memory in Mare Carelina, reached only by playing, 2026-11-22). */
 static FILE *recFile;
-static uint32_t recButtons;
-static bool recTouching;
-static int recX, recY;
+static uint32_t gameFrame; /* the frame that runs (problem) */
 
-static bool copy_file(const char *from, const char *to)
+/* something went wrong: in runtime.log, and with the recorded play */
+static void problem(const char *kind, const char *text)
 {
-	FILE *a = fopen(from, "rb");
-	if (a == NULL)
-		return false;
-	FILE *b = fopen(to, "wb");
-	bool ok = b != NULL;
-	if (b != NULL) {
-		char buf[4096];
-		size_t n;
-		while ((n = fread(buf, 1, sizeof buf, a)) > 0)
-			ok = fwrite(buf, 1, n, b) == n && ok;
-		ok = !ferror(a) && ok;
-		ok = fclose(b) == 0 && ok;
+	if (rlog != NULL) {
+		fprintf(rlog, "PROBLEM at frame %lu: %s: %s\n", (unsigned long)gameFrame, kind, text);
+		fflush(rlog);
 	}
-	fclose(a);
-	return ok;
+	if (recFile == NULL)
+		return;
+	PlayLog_flush();
+	Plays_problem(gameFrame, kind, text);
 }
 
-/* the names in the data folder that end in `suffix` (at most `max`) */
-static int data_files(const char *suffix, char names[][256], int max)
+/* called by the log's thread: the game's loop stands still. Its thread is not writing the recording then (a game that
+   goes on in this very moment could break one line of it) */
+static void stuck(uint32_t frame, int seconds)
 {
-	int count = 0;
-	size_t s = strlen(suffix);
-	DIR *d = opendir(PORT_DATA_ROOT);
-	if (d == NULL)
-		return 0;
-	struct dirent *e;
-	while ((e = readdir(d)) != NULL && count < max) {
-		size_t n = strlen(e->d_name);
-		if (n > s && n < 256 && strcmp(e->d_name + n - s, suffix) == 0)
-			strcpy(names[count++], e->d_name);
-	}
-	closedir(d);
-	return count;
+	char text[80];
+	snprintf(text, sizeof text, "no new frame for %d s after frame %lu", seconds, (unsigned long)frame);
+	problem("stuck", text);
 }
 
-static void record_begin(uint32_t seed)
+/* abort() (an AS3 error nobody caught, no memory, the collector's checks) ends the program at once: what the log's thread
+   has not written yet would be lost */
+static void on_abort(int sig)
 {
-	static char names[64][256];
-	char from[300], to[310];
-	/* the last session's start copies go first: a save that is gone now left its old .sol.start next to
-	   the new play_record.txt, and the replay started with old progress (audit EKT-03, 2026-11-25) */
-	int n = data_files(".sol.start", names, 64);
-	for (int i = 0; i < n; i++) {
-		snprintf(from, sizeof from, PORT_DATA_ROOT "/%s", names[i]);
-		remove(from);
-	}
-	int failed = 0;
-	n = data_files(".sol", names, 64);
-	for (int i = 0; i < n; i++) {
-		snprintf(from, sizeof from, PORT_DATA_ROOT "/%s", names[i]);
-		snprintf(to, sizeof to, "%s.start", from);
-		if (!copy_file(from, to)) {
-			remove(to);
-			failed++;
-		}
-	}
-	/* a <name>.sol.old without its <name>.sol is the save the game reads (as3rt.c NativeFile_readData:
-	   a write stopped between its renames): it is the start copy then (audit DS-03, 2026-11-26) */
-	n = data_files(".sol.old", names, 64);
-	for (int i = 0; i < n; i++) {
-		char base[300];
-		snprintf(from, sizeof from, PORT_DATA_ROOT "/%s", names[i]);
-		snprintf(base, sizeof base, "%.*s", (int)(strlen(from) - 4), from); /* without ".old" */
-		FILE *f = fopen(base, "rb");
-		if (f != NULL) {
-			fclose(f);
-			continue;
-		}
-		snprintf(to, sizeof to, "%s.start", base);
-		if (!copy_file(from, to)) {
-			remove(to);
-			failed++;
-		}
-	}
-	recFile = fopen(PORT_DATA_ROOT "/play_record.txt", "w");
-	if (recFile != NULL)
-		setvbuf(recFile, NULL, _IOFBF, 32 * 1024); /* (record_frame: written to the card every ~5 s) */
-	if (recFile != NULL) {
-		fprintf(recFile, "# a recorded play (platform/common/script.h): rename to autotest.txt to play it again\nrandom %lu\n",
-			(unsigned long)seed);
-		if (failed)
-			fprintf(recFile, "# WARNING: %d save files could not be copied to .sol.start: this play does not replay as it was\n", failed);
-	}
+	(void)sig;
+	problem("crash", "the program ended itself (abort): the last lines of runtime.log and stderr.txt say why");
+	AsyncLog_crash();
 }
 
 /* the HOME menu and sleep: aptMainLoop returns only after them; the game gets Event.DEACTIVATE and
@@ -164,35 +113,15 @@ static void apt_hook(APT_HookType type, void *param)
 	(void)param;
 	if (type == APTHOOK_ONSUSPEND || type == APTHOOK_ONSLEEP) {
 		appWasAway = true;
-		if (recFile != NULL)
-			fflush(recFile); /* the HOME menu may close the program: the recording so far is on the card */
-	}
+		AsyncLog_away(true);
+		PlayLog_flush(); /* the HOME menu may close the program: the recording so far is on the card */
+		if (rlog != NULL)
+			fflush(rlog);
+		AsyncLog_sync();
+	} else if (type == APTHOOK_ONRESTORE || type == APTHOOK_ONWAKEUP)
+		AsyncLog_away(false);
 }
 
-static void record_frame(uint32_t frame, uint32_t buttons, bool touching, int x, int y, int32_t clockMs)
-{
-	static const struct { const char *name; uint32_t bit; } names[] = {
-		{"A", PORT_BTN_A}, {"B", PORT_BTN_B}, {"X", PORT_BTN_X}, {"Y", PORT_BTN_Y}, {"L", PORT_BTN_L}, {"R", PORT_BTN_R},
-		{"ZL", PORT_BTN_ZL}, {"ZR", PORT_BTN_ZR}, {"UP", PORT_BTN_UP}, {"DOWN", PORT_BTN_DOWN}, {"LEFT", PORT_BTN_LEFT},
-		{"RIGHT", PORT_BTN_RIGHT}, {"SELECT", PORT_BTN_SELECT}, {"START", PORT_BTN_START},
-	};
-	if (recFile == NULL)
-		return;
-	fprintf(recFile, "%lu clock %ld\n", (unsigned long)frame, (long)clockMs);
-	for (size_t i = 0; i < sizeof names / sizeof names[0]; i++)
-		if ((buttons ^ recButtons) & names[i].bit)
-			fprintf(recFile, "%lu btn %s %s\n", (unsigned long)frame, names[i].name, (buttons & names[i].bit) ? "down" : "up");
-	recButtons = buttons;
-	if (touching && (!recTouching || x != recX || y != recY))
-		fprintf(recFile, "%lu touch %d %d\n", (unsigned long)frame, x, y);
-	else if (!touching && recTouching)
-		fprintf(recFile, "%lu touch up\n", (unsigned long)frame);
-	recTouching = touching, recX = x, recY = y;
-	/* a write to the SD card every ~5 s, not every second (and not every ~40 frames, as the stdio buffer of
-	   1 KB filled: record_begin gives it 32 KB): a crash loses at most that much of it (audit PF-13) */
-	if (frame % 300 == 0)
-		fflush(recFile);
-}
 static size_t linearLowest = (size_t)-1; /* the least free linear memory seen after a frame */
 
 static void note(const char *line)
@@ -319,8 +248,9 @@ static void heap_map(void)
 
 static void heap_report(void)
 {
-	if (recFile != NULL)
-		fflush(recFile); /* the recorded play up to here: it can be played again */
+	static int told;
+	if (told++ < 3)
+		problem("memory", "out of memory, or it had to be cleared at once (runtime.log)");
 	struct mallinfo mi = mallinfo();
 	char line[300];
 	char *top = sbrk(0);
@@ -456,14 +386,13 @@ static void crash_file_write(ERRF_ExceptionInfo *e, CpuRegisters *r)
 static void on_crash(ERRF_ExceptionInfo *e, CpuRegisters *r)
 {
 	crash_file_write(e, r);
-	if (recFile != NULL)
-		fflush(recFile); /* the recorded play up to the crash */
+	PlayLog_flush(); /* the recorded play up to the crash */
 	if (rlog) {
 		fprintf(rlog, "CRASH type %d at pc %08lx lr %08lx sp %08lx, address %08lx (fsr %08lx)\n", (int)e->type,
 			(unsigned long)r->pc, (unsigned long)r->lr, (unsigned long)r->sp, (unsigned long)e->far, (unsigned long)e->fsr);
-		fclose(rlog);
-		rlog = NULL;
+		fflush(rlog);
 	}
+	AsyncLog_crash();
 	svcExitProcess();
 }
 
@@ -555,6 +484,7 @@ int main(void)
 	{
 		uintptr_t data = ((uintptr_t)__exidx_end + 0xfffu) & ~(uintptr_t)0xfffu;
 		as3_gc_add_root((const void *)data, (size_t)((uintptr_t)__bss_end__ - data));
+		as3_gc_skip_root(crashStack, sizeof crashStack); /* the exception handler's: no block */
 	}
 	as3_gc_now_ms = gc_clock_ms;
 	as3_gc_now_us = clock_us;
@@ -602,10 +532,21 @@ int main(void)
 		read_dump_settings();
 	uint32_t seed = autotest ? (Script_random >= 0 ? (uint32_t)Script_random : 1u) : (uint32_t)osGetTime();
 	Math_random_seed(seed);
-	if (!autotest)
-		record_begin(seed); /* before Flash_init: the save files as the game will read them */
+	statFrames = autotest ? 60 : 600;
+	profEvery = autotest ? PROF_EVERY : 150;
+	if (autotest) {
+		As3_dateStart = Script_date;
+		Script_stateFn = Flash_stateHash;
+	}
+	if (!autotest || Script_record) { /* before Flash_init: the save files as the game will read them */
+		As3_dateStart = (int64_t)(osGetTime() - 2208988800000ULL); /* (osGetTime counts from 1900) */
+		recFile = Plays_begin(PORT_DATA_ROOT, seed, As3_dateStart, osGet3DSliderState());
+	}
 
-	rlog = fopen(PORT_DATA_ROOT "/runtime.log", "w");
+	rlog = AsyncLog_open(PORT_DATA_ROOT "/runtime.log", 64 * 1024);
+	AsyncLog_onStuck(6, stuck);
+	signal(SIGABRT, on_abort);
+	as3_problemHook = problem;
 	/* what the runtime writes on stderr (an uncaught AS3 error, a missing file) to stderr.txt */
 	if (freopen(PORT_DATA_ROOT "/stderr.txt", "w", stderr) != NULL)
 		setvbuf(stderr, NULL, _IONBF, 0);
@@ -662,7 +603,10 @@ int main(void)
 			Flash_active(false);
 			Flash_active(true);
 			last = osGetTime(); /* the time away is not a game step */
+			As3_dateStart = (int64_t)(last - 2208988800000ULL) - As3_fixedClockMs; /* but the time of day went on */
+			PlayLog_away(frames, As3_dateStart + As3_fixedClockMs);
 		}
+		AsyncLog_alive(frames);
 		if (dumpPending != 0) {
 			gspWaitForVBlank();
 			char path[96];
@@ -768,10 +712,43 @@ int main(void)
 					As3_fixedClockMs = (int32_t)clockMs; /* the frames so far, each 1000 / frameRate ms */
 					clockMs += period;
 				}
-			} else {
+				if (scripted.away) { /* a recorded play: the HOME menu was open here */
+					scripted.away = false;
+					As3_dateStart = Script_date - As3_fixedClockMs;
+					Flash_active(false);
+					Flash_active(true);
+				}
+				static bool differs;
+				if (Script_differs > 0 && !differs) {
+					differs = true;
+					char text[80];
+					snprintf(text, sizeof text, "replay: DIFFERENT from frame %lu on", (unsigned long)Script_differsAt);
+					note(text);
+				}
+			} else
 				As3_fixedClockMs = (int32_t)clockMs;
-				record_frame(frames, buttons & ~(uint32_t)PORT_BTN_TOUCH, touching, tx, ty, As3_fixedClockMs);
+			if (recFile != NULL) {
+				if (frames % 60 == 0)
+					PlayLog_check(frames, Flash_stateHash());
+				PlayLog_frame(frames, buttons & ~(uint32_t)PORT_BTN_TOUCH, touching, tx, ty, As3_fixedClockMs);
+				/* L + R + SELECT: the person saw something wrong (a picture, a sound) and marks the place */
+				const uint32_t mark = PORT_BTN_L | PORT_BTN_R | PORT_BTN_SELECT;
+				static bool marking;
+				if ((buttons & mark) == mark && !marking)
+					problem("marked", "by the player (L + R + SELECT)");
+				marking = (buttons & mark) == mark;
 			}
+			gameFrame = frames;
+#ifdef PORT_FAIL_AT /* PORT_CFLAGS="-DPORT_FAIL_AT=400 -DPORT_FAIL=1": a crash, 2 abort, 3 a game that stands still (tests of plays.h) */
+			if (frames == PORT_FAIL_AT) {
+				if (PORT_FAIL == 1)
+					*(volatile int *)4 = 1;
+				else if (PORT_FAIL == 2)
+					abort();
+				for (;;)
+					;
+			}
+#endif
 			/* GPU path: the last list was played, nothing refers to its bitmaps any more: collect here */
 			uint32_t runsBefore = as3_gc_runs;
 			u64 tSafe = osGetTime(); /* the safe point (collection steps, packing) until t0: slow frame lines */
@@ -796,7 +773,7 @@ int main(void)
 			}
 			/* the drawing profile (flash.h FLASH_PROF) reads the system tick twice per drawing call, an SVC:
 			   Kingdom makes ~1600 calls a frame. Every PROF_EVERY-th frame only, scaled up in the log. */
-			Flash_profClock = frames % PROF_EVERY == 0 ? clock_us : NULL;
+			Flash_profClock = frames % profEvery == 0 ? clock_us : NULL;
 			u64 t0 = osGetTime();
 			bool early = frames < 2; /* the first frames step by step in runtime.log: where a start-up crash stops */
 			if (early && rlog) {
@@ -952,13 +929,13 @@ int main(void)
 					Flash_prof[0] / 1000.0 / PROF_FRAMES, Flash_prof[1] / 1000.0 / PROF_FRAMES, Flash_prof[2] / 1000.0 / PROF_FRAMES,
 					Flash_prof[3] / 1000.0 / PROF_FRAMES, Flash_prof[4] / 1000.0 / PROF_FRAMES, Flash_prof[5] / 1000.0 / PROF_FRAMES,
 					Flash_prof[6] / 1000.0 / PROF_FRAMES);
-				if (frames % (STAT_FRAMES * 10) == 0) { /* where the memory is (as3.h as3_gc_memory_text), every ~10 s */
+				if (frames % 600 == 0) { /* where the memory is (as3.h as3_gc_memory_text), every ~10 s */
 					char mem[400];
 					as3_gc_memory_text(mem, sizeof mem);
 					fprintf(rlog, "   %s\n", mem);
 					{ /* the drawing time of the last ~10 s by site: which bitmaps cost the CPU time (flash.c) */
 						char sites[1400];
-						Flash_profSitesText(sites, sizeof sites, PROF_FRAMES * 10);
+						Flash_profSitesText(sites, sizeof sites, 600.0 / profEvery);
 						fprintf(rlog, "   drawing by site (kind source -> target, where the target is):\n%s", sites);
 					}
 					if (Flash_gpu) { /* linear memory: the live textures by size (platform/3ds/gpu.c) */
@@ -1050,14 +1027,17 @@ int main(void)
 				}
 			}
 			if (rlog) {
+				if (Script_checks > 0) /* (before the line the PC tools wait for) */
+					fprintf(rlog, "replay: %lu of %lu checks different\n", (unsigned long)Script_differs, (unsigned long)Script_checks);
 				fprintf(rlog, "FROZEN at frame %lu (screens written)\n", (unsigned long)frames);
 				fflush(rlog);
 			}
 		}
 	}
 
-	if (recFile != NULL)
-		fclose(recFile);
+	PlayLog_end(frames);
+	if (autotest && Script_checks > 0 && rlog != NULL)
+		fprintf(rlog, "replay: %lu of %lu checks different\n", (unsigned long)Script_differs, (unsigned long)Script_checks);
 	if (rlog != NULL)
 		fclose(rlog);
 	if (R_SUCCEEDED(ndspRes))
