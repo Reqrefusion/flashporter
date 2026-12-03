@@ -950,6 +950,62 @@ def write_main(tests):
               "\t\tprintf(\"sum of the pixels %08x\\n\", (unsigned)sum);",
               "\t\tif (sum != 0x62e555fdu) return 1;",
               "\t\tprintf(\"ok\\n\");", "\t\treturn 0;", "\t}"]
+    # flash/gpu.c canvas_early (2026-12-03): a new camera buffer of the size of an earlier one that was painted every frame
+    # is a GPU surface from its first draw; not a bitmap no Bitmap shows, nor one that already has pixels of its own,
+    # nor a size whose canvas was written pixel by pixel
+    lines += ["\tif (strcmp(argv[1], \"@gfx_canvas_early\") == 0) { /* flash/gpu.c canvas_early */",
+              "\t\tas3_gc_set_stack_base((const char *)&stackBase + 256);", "\t\thost_gc_roots();",
+              "\t\tas3_gc_enabled = true;",
+              "\t\tconst int W = 160, H = 120;",
+              "\t\tBitmapData *screen = BitmapData_new(W, H, false, 0xFF000000u), *man = BitmapData_new(8, 8, true, 0xFF00FF00u), *c[5];",
+              "\t\tBitmapData_pixelsNow(screen); BitmapData_setPixel32(man, 1, 1, 0xFF0000FFu);",
+              "\t\tGpu_autoSurfaces = true;",
+              "\t\tint first[5] = {0, 0, 0, 0, 0}, wrong = 0;",
+              "\t\tfor (int k = 0; k < 5; k++) {",
+              "\t\t\tc[k] = BitmapData_new(W, H, true, 0xFF000000u);",
+              "\t\t\tif (k != 2) Gpu_stageBitmap(c[k]);",
+              "\t\t\tif (k == 3) BitmapData_setPixel32(c[k], 5, 5, 0xFFFFFFFFu);",
+              "\t\t\tfor (int f = 1; f <= 4; f++) {",
+              "\t\t\t\tGpu_beginFrame(screen);", "\t\t\t\tGpu_recording = true;",
+              "\t\t\t\tif (k != 3 || f > 1) BitmapData_fillRect(c[k], Rectangle_new(0, 0, W, H), 0xFF800000u + (uint32_t)f);",
+              "\t\t\t\tBitmapData_copyPixels(c[k], man, Rectangle_new(0, 0, 8, 8), Point_new(10 * f, 20), true);",
+              "\t\t\t\tif (c[k]->gpuSurface && first[k] == 0) first[k] = f;",
+              "\t\t\t\tMatrix one = {1, 0, 0, 1, 0, 0};",
+              "\t\t\t\tBitmapData_draw(screen, c[k], &one, NULL, NULL, NULL, false);",
+              "\t\t\t\tGpu_recording = false;",
+              "\t\t\t\tGpu_playSoftwareView(&Gpu_list, screen, NULL, false, true);",
+              "\t\t\t\tuint32_t a = BitmapData_getPixel32(screen, 10 * f, 20), b = BitmapData_getPixel32(screen, 10 * f + 1, 21), d = BitmapData_getPixel32(screen, 100, 100);",
+              "\t\t\t\twrong += a != 0xFF00FF00u || b != 0xFF0000FFu || (d != 0xFF800000u + (uint32_t)f && !(k == 3 && f == 1));",
+              "\t\t\t}",
+              "\t\t\tif (k == 3) { /* the canvas written pixel by pixel while recording: back to the CPU, its size not early any more */",
+              "\t\t\t\tGpu_beginFrame(screen); Gpu_recording = true;",
+              "\t\t\t\tBitmapData_setPixel32(c[k], 3, 3, 0xFFFFFFFFu);",
+              "\t\t\t\tGpu_recording = false;", "\t\t\t}", "\t\t}",
+              "\t\tprintf(\"a surface from frame: the first canvas %d, the next one %d, not shown by a Bitmap %d, with a pixel of its own %d, after a canvas written by pixel %d; wrong pictures %d\\n\",",
+              "\t\t\tfirst[0], first[1], first[2], first[3], first[4], wrong);",
+              "\t\tif (first[0] < 2 || first[1] != 1 || first[2] == 1 || first[3] == 1 || first[4] == 1 || wrong) return 1;",
+              "\t\tprintf(\"ok\\n\");", "\t\treturn 0;", "\t}"]
+    # flash/flash.c draw_over (2026-12-03): BitmapData.draw in normal mode without a colour transform has loops of its own.
+    # The sum is that of the pixels the code before gave, for 64 mixes of scale, mirror, place, clip and transparency
+    lines += ["\tif (strcmp(argv[1], \"@draw_same\") == 0) { /* flash/flash.c BitmapData_draw on the CPU */",
+              "\t\tuint32_t sum = 2166136261u, seed = 99;",
+              "\t\tfor (int k = 0; k < 64; k++) {",
+              "\t\t\tBitmapData *s = BitmapData_new(23 + k % 9, 11 + k % 5, k % 4 != 1, 0), *d = BitmapData_new(31, 17, (k & 2) != 0, 0x60203040u);",
+              "\t\t\tfor (int i = 0; i < s->width * s->height; i++) {",
+              "\t\t\t\tseed = seed * 1103515245u + 12345u;",
+              "\t\t\t\tBitmapData_setPixel32(s, i % s->width, i / s->width, (seed & 0x30000) == 0 ? seed : (seed & 0x10000) ? seed | 0xFF000000u : 0);",
+              "\t\t\t}",
+              "\t\t\tMatrix m = {k & 1 ? -1 : 1, 0, 0, k % 8 == 5 ? -1 : 1, k & 1 ? s->width : 0, k % 8 == 5 ? s->height : 0};",
+              "\t\t\tif (k >= 24) m.a *= 1 + (k % 5) * 0.37, m.d *= 1 + (k % 3) * 0.5, m.tx += k % 13 - 6.3, m.ty += k % 7 - 3;",
+              "\t\t\tif (k >= 48) m.a = m.d = 1, m.tx = k - 57, m.ty = 51 - k;",
+              "\t\t\tRectangle clipTo = Rectangle_new(2, 1, 20, 12);",
+              "\t\t\tBitmapData_draw(d, s, k == 0 ? NULL : &m, NULL, NULL, k % 6 == 4 ? &clipTo : NULL, false);",
+              "\t\t\tconst uint32_t *p = BitmapData_pixelsNow(d);",
+              "\t\t\tfor (int i = 0; i < d->width * d->height; i++) sum = (sum ^ p[i]) * 16777619u;",
+              "\t\t}",
+              "\t\tprintf(\"sum of the pixels %08x\\n\", (unsigned)sum);",
+              "\t\tif (sum != 0x436c8feau) return 1;",
+              "\t\tprintf(\"ok\\n\");", "\t\treturn 0;", "\t}"]
     # flash/gpu.c ripple_strips (2026-11-27): a DisplacementMapFilter applied to a GPU surface is drawn when the
     # surface is drawn, as strips of 8 pixels: ONE command (GpuCmd segN). Each strip reads the horizontal move at both
     # of its ends and stretches its piece of the source between them. A map whose move is the same along each row:
@@ -1155,7 +1211,7 @@ def run_pool_checks():
     env = dict(os.environ, FLASH_PACK_CHECK="1")
     cases = inflate_cases()
     runs = [(exe, ["@pack_dead"]), (exe, ["@pack_view"]), (exe, ["@pack_age"]), (exe, ["@gfx02"]), (exe, ["@gc_paced"]), (exe, ["@save_old"]), (exe, ["@inflate", str(cases)]), (exe, ["@list_tail"]),
-            (exe, ["@gc_young_marking"]), (exe, ["@gc_young_final"]), (exe, ["@gfx_gradient"]), (exe, ["@noise_same"]), (exe, ["@rows_uniform"]), (exe, ["@gfx_strip_shared"]), (exe, ["@gfx_ripple"]), (exe, ["@blend_div"]), (exe, ["@pack_same"]),
+            (exe, ["@gc_young_marking"]), (exe, ["@gc_young_final"]), (exe, ["@gfx_gradient"]), (exe, ["@draw_same"]), (exe, ["@gfx_canvas_early"]), (exe, ["@noise_same"]), (exe, ["@rows_uniform"]), (exe, ["@gfx_strip_shared"]), (exe, ["@gfx_ripple"]), (exe, ["@blend_div"]), (exe, ["@pack_same"]),
             (exe, ["@ct_small"]), (exe, ["@find_nopage"]), (exe, ["@dstack"]), (exe, ["@bytes_self"]), (exe, ["@list_source"]), (exe, ["@weak_full"]), (exe, ["@final_full"]), (exe, ["@gc_table_reserve"]), (exe, ["@heap_region"]), (exe, ["@gc_grow_twice"]), (exe, ["@gfx_tint_settle"]), (exe, ["@embed_damaged"]), (exe, ["@view_tint"]), (exe, ["@bake_idle"]), (exe, ["@ripple_five"]), (exe, ["@ripple_bands"]), (exe, ["@gfx_copymask"]), (exe, ["@gfx_frame_view"]), (exe, ["@gfx_surface_alias"])]
     if ASAN:  # the decoder under the address sanitizer too; and the read of a freed big block (only it sees that)
         runs.append((WORK / "as2c_tests.exe", ["@inflate", str(cases)]))

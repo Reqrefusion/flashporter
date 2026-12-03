@@ -5,6 +5,8 @@ package flash.display
 	public class GraphicsRaster
 	{
 		public static function fillPolygon(target:BitmapData, pts:Array, fill:Array, m:Array, ct:Array):void {}
+		// flash/raster.c: a Bitmap shows bd (flash/gpu.c Gpu_stageBitmap: it may be the game's canvas)
+		public static function stageBitmap(bd:BitmapData):void {}
 		// flash/raster.c GraphicsRaster_recordable: target is recorded for the GPU and the GPU draws this fill by
 		// itself (an opaque colour or a gradient along one axis over one axis-aligned rectangle)
 		public static function recordable(target:BitmapData, pts:Array, fill:Array, m:Array, ct:Array):Boolean { return false; }

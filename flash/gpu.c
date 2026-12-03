@@ -234,6 +234,7 @@ void Gpu_beginFrame(BitmapData *screen)
 }
 
 static void lost(const BitmapData *bd); /* below: an automatic surface the platform could not make */
+static void canvas_early(BitmapData *self); /* below */
 
 static bool active(const BitmapData *self)
 {
@@ -270,6 +271,7 @@ static Rectangle stereo_fill(Rectangle rect)
 bool Gpu_fillRect(BitmapData *self, Rectangle rect, uint32_t color)
 {
 	lost(self);
+	canvas_early(self);
 	if (!active(self))
 		return false;
 	set_target(self);
@@ -604,6 +606,41 @@ static void promote(BitmapData *source)
 	becomes_surface(source);
 }
 
+/* THE GAME'S CANVAS FROM ITS FIRST DRAW. Flixel makes a new camera buffer at every state; seen to be painted every
+   frame only after two frames (shown), it was drawn on the CPU and uploaded until then: 1.4 s at KingdomGen's start
+   (the whole scene, its water and filters, twice), 60-450 ms at a state of the Flixel demos (3DS, 2026-12-03). The
+   sizes of the canvases that did become surfaces on the stage picture are kept: a new bitmap of such a size, shown by
+   a Bitmap (Gpu_stageBitmap), is one at its first draw, while it is still one colour (nothing is lost). A size whose
+   canvas was written pixel by pixel (back to the CPU for good) is not taken early any more. */
+#define CANVAS_SIZES 8
+static struct { int32_t w, h; bool never; } canvasSizes[CANVAS_SIZES];
+static int canvas_size(const BitmapData *bd, bool add)
+{
+	for (int i = 0; i < CANVAS_SIZES; i++) {
+		if (canvasSizes[i].w == 0 && add)
+			canvasSizes[i].w = bd->width, canvasSizes[i].h = bd->height;
+		if (canvasSizes[i].w == bd->width && canvasSizes[i].h == bd->height)
+			return i;
+	}
+	return -1;
+}
+
+void Gpu_stageBitmap(BitmapData *bd)
+{
+	if (bd != NULL)
+		bd->stageCanvas = true;
+}
+
+static void canvas_early(BitmapData *self)
+{
+	if (self == NULL || !self->stageCanvas || self->gpuSurface || !Gpu_autoSurfaces || !Gpu_recording || !self->solid || self->gpuView ||
+		self->gpuNoAuto || self->ctPending || self == Gpu_screen || self->width * self->height < AUTO_MIN_PIXELS)
+		return;
+	int k = canvas_size(self, false);
+	if (k >= 0 && !canvasSizes[k].never)
+		promote(self);
+}
+
 static void shown(BitmapData *source, int blend, bool toStage)
 {
 	if (source->gpuSurface || source->gpuView || source->gpuNoAuto || source == Gpu_screen)
@@ -628,8 +665,11 @@ static void shown(BitmapData *source, int blend, bool toStage)
 			return;
 		}
 		source->shownGen = source->gen;
-		if (++source->shownChanged >= 2)
+		if (++source->shownChanged >= 2) {
 			promote(source);
+			if (source->gpuSurface)
+				canvas_size(source, true);
+		}
 		return;
 	}
 	if (blend == GPUBLEND_OVERLAY || blend == GPUBLEND_HARDLIGHT || blend == GPUBLEND_DARKEN || blend == GPUBLEND_INVERT ||
@@ -676,6 +716,9 @@ void Gpu_cpuWrote(BitmapData *bd)
 	   reference player writes the CPU copies of the surfaces after the frame: that is not this) */
 	if (!Gpu_recording || bd == NULL || !bd->gpuAuto || !bd->gpuSurface)
 		return;
+	int k = canvas_size(bd, false);
+	if (k >= 0)
+		canvasSizes[k].never = true;
 	back_to_cpu(bd, "written pixel by pixel", true);
 }
 
@@ -950,6 +993,14 @@ static void replace_tint(BitmapData *part, const GpuCmd *c)
 	BitmapData_colorTransform(part, Rectangle_new(0, 0, part->width, part->height), &ct);
 }
 
+/* the alpha an opaque pixel gets from colorTransform, which cuts 255 * multiplier to a whole number (flash.c
+   clamp255). The multiplier itself, rounded by the GPU, drew KingdomGen's grain (alpha 0.015: 3.8, so 3) with 4 of 255,
+   a third too strong; only the first frames, drawn on the CPU, had hidden that (2026-12-03) */
+static float alpha_step(float mul)
+{
+	return floorf(mul * 255.0f + 0.0001f) / 255.0f;
+}
+
 /* the commands recorded from index `first` on that draw `source`: its pending colour transform as tint */
 static void defer_tint(const BitmapData *source, int first)
 {
@@ -959,7 +1010,7 @@ static void defer_tint(const BitmapData *source, int first)
 		GpuCmd *c = &Gpu_list.cmds[i];
 		if (c->op != GPUCMD_IMAGE || c->src != source || c->deferred)
 			continue;
-		c->tint[3] *= source->ctMul[0], c->tint[0] *= source->ctMul[1];
+		c->tint[3] *= alpha_step(source->ctMul[0]), c->tint[0] *= source->ctMul[1];
 		c->tint[1] *= source->ctMul[2], c->tint[2] *= source->ctMul[3];
 		c->deferred = 1;
 	}
@@ -983,7 +1034,7 @@ void Gpu_settleTint(BitmapData *bd)
 		if (c->src != bd || !c->deferred)
 			continue;
 		/* a factor 0 stays: the settled pixels are 0 there as well */
-		if (bd->ctMul[0] != 0) c->tint[3] /= bd->ctMul[0];
+		if (alpha_step(bd->ctMul[0]) != 0) c->tint[3] /= alpha_step(bd->ctMul[0]);
 		if (bd->ctMul[1] != 0) c->tint[0] /= bd->ctMul[1];
 		if (bd->ctMul[2] != 0) c->tint[1] /= bd->ctMul[2];
 		if (bd->ctMul[3] != 0) c->tint[2] /= bd->ctMul[3];
@@ -1050,6 +1101,7 @@ bool Gpu_copyPixels(BitmapData *self, const BitmapData *source, Rectangle r, Poi
 static bool copy_record(BitmapData *self, const BitmapData *source, Rectangle r, Point p, bool mergeAlpha)
 {
 	lost(self), lost(source);
+	canvas_early(self);
 	if (Gpu_autoSurfaces && Gpu_recording && source != NULL && source->gpuSurface && !active(self))
 		becomes_surface(self);
 	if (Gpu_recording && source != NULL && (source->gpuSurface || source->gpuView) && !active(self))
@@ -1140,6 +1192,7 @@ static bool draw_record(BitmapData *self, const BitmapData *source, const Matrix
 	const char *blend, const Rectangle *clipRect, bool smoothing)
 {
 	lost(self), lost(source);
+	canvas_early(self);
 	/* A camera picture drawn into an ordinary bitmap (FlxBloom: _fx.stamp(FlxG.camera.screen)):
 	   the pixels only exist on the GPU, so that bitmap becomes a GPU surface from now on. */
 	if (Gpu_recording && source != NULL && source->gpuView && self != NULL && !active(self))

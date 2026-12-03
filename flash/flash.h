@@ -174,6 +174,7 @@ void ColorTransform_set_color(ColorTransform *t, uint32_t c);
 	uint32_t ctFrame; /* ... the recorded frame it was last drawn in with that tint (gpu.c) */ \
 	uint32_t gpuReadFrame; /* the recorded frame a command took it as its source (gpu.c use_src), 0 none */ \
 	bool gpuNoAuto;   /* turned back once: stays a CPU bitmap */ \
+	bool stageCanvas; /* shown by a Bitmap of the display list (flash/gpu.c Gpu_stageBitmap) */ \
 	bool gpuWhole;    /* drawn smoothed once: its 3DS texture is not split into power-of-two pieces (seams) */ \
 	uint8_t gpuLostTimes; /* how often no surface could be made for it (flash/gpu.c lost) */ \
 	uint32_t recGen;  /* the part of gen that drawing calls the GPU can record made (fill, copy, draw) */ \

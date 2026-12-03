@@ -975,6 +975,18 @@ static uint32_t sample_bilinear(const BitmapData *src, Number x, Number y)
 	return a << 24 | r << 16 | g << 8 | b;
 }
 
+/* one source pixel over the target in normal mode without a colour transform: most pixels are opaque or empty.
+   blend() worked out the mode for each one: the mirrored half of a sprite sheet (Flixel's addBitmap with Reverse,
+   every game at every load) took 0.4 us a pixel, 200 ms at KingdomGen's start (3DS, 2026-12-03) */
+static inline void draw_over(uint32_t *d, uint32_t sp, bool dstTransparent)
+{
+	uint32_t a = sp >> 24;
+	if (a == 255)
+		*d = sp;
+	else if (a != 0)
+		*d = over(sp, *d, dstTransparent);
+}
+
 static void BitmapData_draw_impl(BitmapData *self, const BitmapData *source, const Matrix *matrix,
 	const ColorTransform *colorTransform, const char *blendMode, const Rectangle *clipRect, bool smoothing)
 {
@@ -1001,6 +1013,13 @@ static void BitmapData_draw_impl(BitmapData *self, const BitmapData *source, con
 				continue;
 			const uint32_t *srow = &source->pixels[sy * source->width];
 			uint32_t *drow = &self->pixels[y * self->width];
+			if (fmode == BLEND_NORMAL && colorTransform == NULL) {
+				int32_t s0 = ox < 0 ? -ox : 0, s1 = self->width - ox < source->width ? self->width - ox : source->width;
+				uint32_t force = source->transparent ? 0 : 0xFF000000u;
+				for (int32_t sx = s0; sx < s1; sx++)
+					draw_over(&drow[sx + ox], srow[sx] | force, self->transparent);
+				continue;
+			}
 			for (int32_t sx = 0; sx < source->width; sx++) {
 				int32_t x = sx + ox;
 				if (x < 0 || x >= self->width)
@@ -1112,6 +1131,15 @@ static void BitmapData_draw_impl(BitmapData *self, const BitmapData *source, con
 				continue;
 			const uint32_t *srow = &source->pixels[sy * source->width];
 			uint32_t *drow = &self->pixels[y * self->width];
+			if (amode == BLEND_NORMAL && colorTransform == NULL) {
+				uint32_t force = source->transparent ? 0 : 0xFF000000u;
+				for (int32_t x = c.x0; x < c.x1; x++) {
+					int32_t sx = cols[x - c.x0];
+					if ((uint32_t)sx < (uint32_t)source->width)
+						draw_over(&drow[x], srow[sx] | force, self->transparent);
+				}
+				continue;
+			}
 			for (int32_t x = c.x0; x < c.x1; x++) {
 				int32_t sx = cols[x - c.x0];
 				if (sx < 0 || sx >= source->width)

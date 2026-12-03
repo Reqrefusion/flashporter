@@ -18,6 +18,8 @@ package flash.display
 			this.bitmapData = bitmapData;
 			this.pixelSnapping = pixelSnapping;
 			this.smoothing = smoothing;
+			if (bitmapData != null)
+				GraphicsRaster.stageBitmap(bitmapData);
 		}
 
 		override public function contentRect():Array

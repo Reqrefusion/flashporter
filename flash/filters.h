@@ -8,6 +8,7 @@ void Matrix_createGradientBox(Matrix *m, Number width, Number height, Number rot
 struct As3List;
 void GraphicsRaster_fillPolygon(BitmapData *target, struct As3List *pts, struct As3List *fill, struct As3List *m, struct As3List *ct);
 /* the fill is drawn by the GPU itself when target is recorded (flash/raster.c) */
+void GraphicsRaster_stageBitmap(BitmapData *bd);
 bool GraphicsRaster_recordable(BitmapData *target, struct As3List *pts, struct As3List *fill, struct As3List *m, struct As3List *ct);
 
 void BitmapData_perlinNoise(BitmapData *self, Number baseX, Number baseY, uint32_t numOctaves, int32_t randomSeed,

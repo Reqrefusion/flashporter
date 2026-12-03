@@ -133,6 +133,8 @@ bool Gpu_fillBlend(BitmapData *self, Rectangle rect, uint32_t color);
 bool Gpu_gradientStrip(BitmapData *self, int32_t x, int32_t y, int32_t w, int32_t h, const uint32_t *colors, bool vertical);
 bool Gpu_gradientStripRoom(void); /* one more strip fits in this frame */
 /* drawing into bd is recorded now (the stage picture, a camera view, a GPU surface) */
+/* a Bitmap of the display list shows bd: see canvas_early in gpu.c */
+void Gpu_stageBitmap(BitmapData *bd);
 bool Gpu_records(const BitmapData *bd);
 /* not a Flash call: the "downsample" screen effect that games write with getPixel32/setPixel32
    loops over the camera buffer (too slow on the console, and the buffer is not in memory there).

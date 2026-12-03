@@ -577,6 +577,11 @@ static bool is_rect(const Number *pts, uint32_t count)
 	return true;
 }
 
+void GraphicsRaster_stageBitmap(BitmapData *bd)
+{
+	Gpu_stageBitmap(bd);
+}
+
 /* GraphicsRaster.recordable (tools/as2c/lib_native): is target recorded for the GPU and is this fill one the GPU
    draws by itself (an opaque colour or a gradient along one axis, over one axis-aligned rectangle)? Then the
    library fills it straight into target (DisplayObject.drawContent) instead of into a layer bitmap of its own
