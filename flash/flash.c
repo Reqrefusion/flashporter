@@ -635,15 +635,23 @@ static void BitmapData_fillRect_impl(BitmapData *self, Rectangle rect, uint32_t 
 	if (self->solid && rect.x <= 0 && rect.y <= 0 && rect.x + rect.width >= self->width && rect.y + rect.height >= self->height &&
 		self->solidColor == (self->transparent ? color : (color | 0xFF000000u)))
 		return;
+	bool rows = BitmapData_rowsUniform(self);
 	BITMAP_WRITTEN(self);
 	self->solid = rect.x <= 0 && rect.y <= 0 && rect.x + rect.width >= self->width && rect.y + rect.height >= self->height;
 	self->solidColor = self->transparent ? color : (color | 0xFF000000u);
 	IRect c = clip(rect, self->width, self->height);
 	if (!self->transparent)
 		color |= 0xFF000000u;
+	if (c.x0 >= c.x1 || c.y0 >= c.y1)
+		return;
+	if (c.x0 == 0 && c.x1 == self->width) {
+		BitmapData_fillSpan(self->pixels + c.y0 * self->width, color, (c.y1 - c.y0) * self->width);
+		if (rows)
+			self->rowsGen = self->gen + 1;
+		return;
+	}
 	for (int32_t y = c.y0; y < c.y1; y++)
-		for (int32_t x = c.x0; x < c.x1; x++)
-			self->pixels[y * self->width + x] = color;
+		BitmapData_fillSpan(self->pixels + y * self->width + c.x0, color, c.x1 - c.x0);
 }
 
 /* Source-over composite of unpremultiplied colours.
@@ -741,6 +749,8 @@ static void BitmapData_copyPixels_impl(BitmapData *self, const BitmapData *sourc
 	   row the pixels, go in the order that reads each source pixel before it is written over; down by
 	   one row gave the first row four times (audit GFX-01, 2026-11-25) */
 	bool same = self == source;
+	if (!same && !mergeAlpha && w == self->width && h == self->height && BitmapData_rowsUniform(source))
+		self->rowsGen = self->gen + 1; /* (the writing below raises gen no more) */
 	bool upward = same && dy0 > sy0, leftward = same && dy0 == sy0 && dx0 > sx0;
 	for (int32_t jj = 0; jj < h; jj++) {
 		int32_t j = upward ? h - 1 - jj : jj;
@@ -749,11 +759,19 @@ static void BitmapData_copyPixels_impl(BitmapData *self, const BitmapData *sourc
 		if (!mergeAlpha) {
 			if (self->transparent && !force)
 				memmove(drow, srow, (size_t)w * sizeof(uint32_t));
-			else
-				for (int32_t ii = 0; ii < w; ii++) {
-					int32_t i = leftward ? w - 1 - ii : ii;
-					drow[i] = srow[i] | force | (self->transparent ? 0 : 0xFF000000u);
+			else if (leftward)
+				for (int32_t i = w - 1; i >= 0; i--)
+					drow[i] = srow[i] | 0xFF000000u; /* (an opaque source or target) */
+			else {
+				int32_t i = 0;
+				for (; !same && i + 4 <= w; i += 4) { /* (within one bitmap the rows may overlap: one after the other) */
+					uint32_t p0 = srow[i], p1 = srow[i + 1], p2 = srow[i + 2], p3 = srow[i + 3];
+					drow[i] = p0 | 0xFF000000u, drow[i + 1] = p1 | 0xFF000000u;
+					drow[i + 2] = p2 | 0xFF000000u, drow[i + 3] = p3 | 0xFF000000u;
 				}
+				for (; i < w; i++)
+					drow[i] = srow[i] | 0xFF000000u;
+			}
 			continue;
 		}
 		for (int32_t ii = 0; ii < w; ii++) {
@@ -1839,7 +1857,7 @@ void BitmapData_copyPixels(BitmapData *self, const BitmapData *source, Rectangle
 				return;
 		}
 		BitmapData *part = BitmapData_new(w, h, source->transparent, 0);
-		uint32_t *out = BitmapData_pixelsNow(part);
+		uint32_t *out = pixels_to_replace(part); /* not one colour any more: a light beam was taken for a fill (2026-12-03) */
 		const uint32_t *pal = source->packed + 1;
 		const uint8_t *ix = (const uint8_t *)(pal + source->packed[0]);
 		for (int32_t y = 0; y < h; y++) {

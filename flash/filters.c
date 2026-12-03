@@ -1,3 +1,4 @@
+#include <stdlib.h>
 #include <string.h>
 /* flash.display.BitmapData.perlinNoise / applyFilter, flash.filters
  * (ColorMatrixFilter, DisplacementMapFilter), Matrix.createGradientBox. */
@@ -87,27 +88,39 @@ static void turb_init(Turbulence *t, int32_t seed)
 #define s_curve(t) ((t) * (t) * (3. - 2. * (t)))
 #define lerp(t, a, b) ((a) + (t) * ((b) - (a)))
 
-static double turb_noise2(const Turbulence *T, int channel, double vx, double vy)
+/* feTurbulence's noise2 in two parts: what depends on the column (or the row) alone is worked out once for it, the
+   same doubles in the same order. Done for every pixel it was 3.9 ms for KingdomGen's 296x44 ripple map (every
+   fourth column), ten times a second, on the 3DS (Azahar, 2026-12-03) */
+typedef struct TurbAxis {
+	int b0, b1; /* the column: its two lattice entries; the row: its two lattice rows */
+	double r0, r1, s;
+} TurbAxis;
+
+static TurbAxis turb_axis(const Turbulence *T, double v, bool column)
 {
-	double t = vx + PerlinN;
-	int bx0 = ((int)t) & BM, bx1 = (bx0 + 1) & BM;
-	double rx0 = t - (int)t, rx1 = rx0 - 1.0;
-	t = vy + PerlinN;
-	int by0 = ((int)t) & BM, by1 = (by0 + 1) & BM;
-	double ry0 = t - (int)t, ry1 = ry0 - 1.0;
-	int i = T->latticeSelector[bx0], j = T->latticeSelector[bx1];
-	int b00 = T->latticeSelector[i + by0], b10 = T->latticeSelector[j + by0];
-	int b01 = T->latticeSelector[i + by1], b11 = T->latticeSelector[j + by1];
-	double sx = s_curve(rx0), sy = s_curve(ry0);
+	TurbAxis a;
+	double t = v + PerlinN;
+	a.b0 = ((int)t) & BM, a.b1 = (a.b0 + 1) & BM;
+	a.r0 = t - (int)t, a.r1 = a.r0 - 1.0;
+	a.s = s_curve(a.r0);
+	if (column)
+		a.b0 = T->latticeSelector[a.b0], a.b1 = T->latticeSelector[a.b1];
+	return a;
+}
+
+static inline double turb_noise2(const Turbulence *T, int channel, const TurbAxis *cx, const TurbAxis *cy)
+{
+	int b00 = T->latticeSelector[cx->b0 + cy->b0], b10 = T->latticeSelector[cx->b1 + cy->b0];
+	int b01 = T->latticeSelector[cx->b0 + cy->b1], b11 = T->latticeSelector[cx->b1 + cy->b1];
 	const double *q;
 	double u, v, a, b;
-	q = T->gradient[channel][b00]; u = rx0 * q[0] + ry0 * q[1];
-	q = T->gradient[channel][b10]; v = rx1 * q[0] + ry0 * q[1];
-	a = lerp(sx, u, v);
-	q = T->gradient[channel][b01]; u = rx0 * q[0] + ry1 * q[1];
-	q = T->gradient[channel][b11]; v = rx1 * q[0] + ry1 * q[1];
-	b = lerp(sx, u, v);
-	return lerp(sy, a, b);
+	q = T->gradient[channel][b00]; u = cx->r0 * q[0] + cy->r0 * q[1];
+	q = T->gradient[channel][b10]; v = cx->r1 * q[0] + cy->r0 * q[1];
+	a = lerp(cx->s, u, v);
+	q = T->gradient[channel][b01]; u = cx->r0 * q[0] + cy->r1 * q[1];
+	q = T->gradient[channel][b11]; v = cx->r1 * q[0] + cy->r1 * q[1];
+	b = lerp(cx->s, u, v);
+	return lerp(cy->s, a, b);
 }
 
 void BitmapData_perlinNoise(BitmapData *self, Number baseX, Number baseY, uint32_t numOctaves, int32_t randomSeed,
@@ -130,8 +143,23 @@ void BitmapData_perlinNoise(BitmapData *self, Number baseX, Number baseY, uint32
 	int channels[4] = {(channelOptions & 1) != 0, (channelOptions & 2) != 0, (channelOptions & 4) != 0, (channelOptions & 8) != 0};
 	/* GPU adapter: a ripple map read by the GPU strips needs every (Gpu_waterSeg / 2)-th column */
 	int32_t step = Gpu_recording && self->gpuSparse >= 0 ? Gpu_waterSeg / 2 : 1, first = 0;
-	for (int32_t y = 0; y < self->height; y++)
-		for (int32_t x = first; x < self->width; x += step) {
+	if (numOctaves > 32) /* further ones add less than the last bit */
+		numOctaves = 32;
+	size_t columns = (size_t)((self->width - first + step - 1) / step);
+	TurbAxis *cols = malloc(sizeof(TurbAxis) * (columns * numOctaves + 1)), rows[32];
+	if (cols == NULL)
+		return;
+	for (uint32_t o = 0; o < numOctaves; o++) {
+		Number ox = o < offsetCount ? offsets[o].x : 0;
+		size_t k = 0;
+		for (int32_t x = first; x < self->width; x += step)
+			cols[k++ * numOctaves + o] = turb_axis(&T, (x + ox) * fx * (double)(1ull << o), true);
+	}
+	for (int32_t y = 0; y < self->height; y++) {
+		for (uint32_t o = 0; o < numOctaves; o++)
+			rows[o] = turb_axis(&T, (y + (o < offsetCount ? offsets[o].y : 0)) * fy * (double)(1ull << o), false);
+		const TurbAxis *col = cols;
+		for (int32_t x = first; x < self->width; x += step, col += numOctaves) {
 			uint32_t value[4] = {0, 0, 0, 255};
 			for (int c = 0; c < 4; c++) {
 				if (!channels[c] && !(grayScale && c < 3))
@@ -140,13 +168,11 @@ void BitmapData_perlinNoise(BitmapData *self, Number baseX, Number baseY, uint32
 					value[c] = value[0];
 					continue;
 				}
-				double sum = 0, ratio = 1;
+				double sum = 0, part = 1; /* 1 / 2^octave: exact */
 				for (uint32_t o = 0; o < numOctaves; o++) {
-					Number ox = o < offsetCount ? offsets[o].x : 0, oy = o < offsetCount ? offsets[o].y : 0;
-					double vx = (x + ox) * fx * ratio, vy = (y + oy) * fy * ratio;
-					double n = turb_noise2(&T, c, vx, vy);
-					sum += (fractalNoise ? n : fabs(n)) / ratio;
-					ratio *= 2;
+					double n = turb_noise2(&T, c, &col[o], &rows[o]);
+					sum += (fractalNoise ? n : fabs(n)) * part;
+					part *= 0.5;
 				}
 				double col = fractalNoise ? (sum * 255 + 255) / 2 : sum * 255;
 				if (col < 0) col = 0;
@@ -157,6 +183,8 @@ void BitmapData_perlinNoise(BitmapData *self, Number baseX, Number baseY, uint32
 				value[3] = 255;
 			self->pixels[y * self->width + x] = value[3] << 24 | value[0] << 16 | value[1] << 8 | value[2];
 		}
+	}
+	free(cols);
 }
 
 /* ---- DisplacementMapFilter ------------------------------------------------ */

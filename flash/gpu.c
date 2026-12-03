@@ -774,17 +774,24 @@ static Number ripple_move(const SurfaceRipple *rp, Number px, int32_t y, uint32_
    the start. The part whose
    source lies outside the surface is cut off: nothing is drawn there, as the CPU filter draws nothing (stretched
    from the edge, it was a smear). false: nothing of the strip is left. */
+static bool ripple_cut(const Matrix *m, int32_t x, int32_t y, Number sw0, int rows, int32_t W, int32_t H, Number dA, Number dB, Number ddy, GpuSeg *g);
 static bool ripple_piece(const SurfaceRipple *rp, const Matrix *m, int32_t x, int32_t y, Number sw0, int rows, int32_t W, int32_t H, GpuSeg *g)
 {
 	bool endIn = x + sw0 - rp->mapPoint.x < rp->map->width;
 	Number dA = ripple_move(rp, x, y, rp->cx, rp->scaleX), dB = endIn ? ripple_move(rp, x + sw0, y, rp->cx, rp->scaleX) : dA;
-	Number sxA = x + dA, sxB = x + sw0 + dB, ddy = floor(ripple_move(rp, x + floor(sw0 / 2), y, rp->cy, rp->scaleY));
+	return ripple_cut(m, x, y, sw0, rows, W, H, dA, dB, floor(ripple_move(rp, x + floor(sw0 / 2), y, rp->cy, rp->scaleY)), g);
+}
+
+/* the strip with its moves known: dA and dB at its ends, ddy down */
+static bool ripple_cut(const Matrix *m, int32_t x, int32_t y, Number sw0, int rows, int32_t W, int32_t H, Number dA, Number dB, Number ddy, GpuSeg *g)
+{
+	Number sxA = x + dA, sxB = x + sw0 + dB;
 	if (sxB - sxA < 0.5) /* folded over (a very steep map): half a pixel at least */
 		sxB = sxA + 0.5;
 	Number sy = y + ddy;
 	if (sy < 0 || sy > H - rows)
 		return false; /* moved in from above or below the surface */
-	Number k = sw0 / (sxB - sxA); /* target pixels per source pixel */
+	Number k = sxB - sxA == sw0 ? 1 : sw0 / (sxB - sxA); /* target pixels per source pixel */
 	Number t0 = x; /* the column of the surface's picture where source sxA lands */
 	if (sxA < 0)
 		t0 += -sxA * k, sxA = 0;
@@ -849,7 +856,18 @@ static bool ripple_strips(const BitmapData *sheet, Rectangle r, Matrix m, const 
 	c->seg0 = Gpu_list.segCount;
 	int16_t cmdDx = c->dx;
 	int32_t x0 = (int32_t)r.x, y0 = (int32_t)r.y, x1 = (int32_t)(r.x + r.width), y1 = (int32_t)(r.y + r.height);
+	/* the moves of all 256 channel values, and the map's row read directly (ripple_move rounds and converts for every
+	   one of the three reads of a strip: 5.5 ms for KingdomGen's water at each new map, 3DS, 2026-12-03) */
+	const uint32_t *mapPx = BitmapData_pixelsNow(rp->map);
+	int32_t mapX = (int32_t)rp->mapPoint.x, mapY = (int32_t)rp->mapPoint.y, mapW = rp->map->width;
+	bool direct = mapPx != NULL && rp->mapPoint.x == mapX && rp->mapPoint.y == mapY;
+	Number moveX[256], moveY[256];
+	for (int v = 0; direct && v < 256; v++) {
+		moveX[v] = ((Number)v - 128) * rp->scaleX / 256;
+		moveY[v] = floor(((Number)v - 128) * rp->scaleY / 256);
+	}
 	for (int32_t y = y0; y < y1; y += rowStep) {
+		const uint32_t *mapRow = direct && y >= mapY && y - mapY < rp->map->height ? mapPx + (size_t)(y - mapY) * (size_t)mapW : NULL;
 		Number rowY = m.b * x0 + m.d * y + m.ty;
 		if (tb != NULL && (rowY + fabs(m.d) * rowStep <= 0 || rowY >= tb->height))
 			continue;
@@ -872,7 +890,17 @@ static bool ripple_strips(const BitmapData *sheet, Rectangle r, Matrix m, const 
 				continue; /* no memory for the strip: left out */
 			GpuSeg *g = &Gpu_list.segs[k];
 			Gpu_list.segCount++;
-			if (!ripple_piece(rp, &m, x, y, fmin(seg, x1 - x), y1 - y < rowStep ? y1 - y : rowStep, W, H, g)) {
+			int32_t w0 = seg < x1 - x ? seg : x1 - x;
+			int rows = y1 - y < rowStep ? y1 - y : rowStep;
+			bool some;
+			if (mapRow != NULL) {
+				int32_t a = x - mapX, b = a + w0, mid = a + w0 / 2;
+				Number dA = a >= 0 && a < mapW ? moveX[channel(mapRow[a], rp->cx) & 255] : 0;
+				Number dB = b >= mapW ? dA : b >= 0 ? moveX[channel(mapRow[b], rp->cx) & 255] : 0;
+				some = ripple_cut(&m, x, y, w0, rows, W, H, dA, dB, mid >= 0 && mid < mapW ? moveY[channel(mapRow[mid], rp->cy) & 255] : 0, g);
+			} else
+				some = ripple_piece(rp, &m, x, y, w0, rows, W, H, g);
+			if (!some) {
 				Gpu_list.segCount--;
 				continue;
 			}
@@ -1453,6 +1481,8 @@ static void play_into(const GpuList *list, int from, int upto, BitmapData *dst, 
 				if (*copy == NULL || (*copy)->width != dst->width || (*copy)->height != dst->height)
 					*copy = BitmapData_new(dst->width, dst->height, true, 0);
 				BITMAP_PIXELS(*copy);
+				BITMAP_WRITTEN(*copy);
+				(*copy)->solid = false;
 				memcpy((*copy)->pixels, dst->pixels, sizeof(uint32_t) * (size_t)dst->width * (size_t)dst->height);
 			}
 			src = *copy;

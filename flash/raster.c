@@ -436,6 +436,47 @@ static bool gradient_rect(const BitmapData *target, const Number *pts, uint32_t 
 	return true;
 }
 
+/* a gradient that changes from row to row only (gradient_rect, vertical), on the CPU: the pixels gradient_span makes,
+   the colour of each row once and the blend once for a run of equal pixels (once a row where the target's rows are
+   known to be one colour: flash.h BitmapData_rowsUniform) */
+static void gradient_rows(BitmapData *target, int32_t xa, int32_t y0, int32_t w, int32_t h, const uint32_t *colors)
+{
+	bool whole = xa == 0 && w == target->width, rows = BitmapData_rowsUniform(target), wrote = false;
+	BITMAP_WRITTEN(target);
+	for (int32_t i = 0; i < h; i++) {
+		uint32_t c = colors[i], a = c >> 24;
+		if (a == 0)
+			continue;
+		uint32_t *row = &target->pixels[(y0 + i) * target->width + xa];
+		wrote = true;
+		if (a == 255) {
+			BitmapData_fillSpan(row, c, w); /* (as gradient_span: a ramp colour of alpha 255 fits an opaque target too) */
+			continue;
+		}
+		uint32_t lastD = row[0];
+		plot(target, xa, y0 + i, c);
+		uint32_t lastR = row[0];
+		if (rows) {
+			BitmapData_fillSpan(row + 1, lastR, w - 1);
+			continue;
+		}
+		for (int32_t x = 1; x < w; x++) {
+			uint32_t d = row[x];
+			if (d != lastD) {
+				plot(target, xa + x, y0 + i, c);
+				lastD = d, lastR = row[x];
+			} else
+				row[x] = lastR;
+		}
+	}
+	if (wrote) {
+		target->solid = false;
+		if (rows && whole)
+			target->rowsGen = target->gen + 1;
+	} else if (rows)
+		target->rowsGen = target->gen + 1; /* nothing changed */
+}
+
 static int by_number(const void *a, const void *b)
 {
 	Number x = *(const Number *)a, y = *(const Number *)b;
@@ -593,6 +634,10 @@ void GraphicsRaster_fillPolygon(BitmapData *target, As3List *ptsList, As3List *f
 	uint32_t gen0 = target->gen;
 	if (minY <= maxY && rect_fill(target, pts, count, &f, inv, ct))
 		minY = INFINITY; /* done: skip the scan lines */
+	if (minY <= maxY && grRect && grVert && grColors != NULL && target->pixels != NULL) {
+		gradient_rows(target, grx, gry, grw, grh, grColors);
+		minY = INFINITY;
+	}
 	if (minY <= maxY) {
 		int32_t y0 = (int32_t)ceil(minY - 0.5), y1 = (int32_t)floor(maxY - 0.5);
 		if (y0 < 0) y0 = 0;

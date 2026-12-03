@@ -898,6 +898,58 @@ def write_main(tests):
               "\t\t\t(int)shared, (int)same, (unsigned)got, (unsigned)old);",
               "\t\tif (!rec2 || got != 0xFF0000FFu || old != 0xFFFF0000u) return 1;",
               "\t\tprintf(\"ok\\n\");", "\t\treturn 0;", "\t}"]
+    # flash.h BitmapData_rowsUniform (2026-12-03): what is said to have one colour a row must have it, after any mix of
+    # fills, gradients, copies and single pixels, and the short ways taken for such bitmaps must give the pixels of the
+    # long ones (the same calls on a bitmap whose rows are never known: rowsGen and solid taken away before each)
+    lines += ["\tif (strcmp(argv[1], \"@rows_uniform\") == 0) { /* flash.h BitmapData_rowsUniform, flash/raster.c gradient_rows */",
+              "\t\tas3_gc_set_stack_base((const char *)&stackBase + 256);", "\t\thost_gc_roots();",
+              "\t\tas3_gc_enabled = true;",
+              "\t\tconst int W = 40, H = 24;",
+              "\t\tunsigned seed = 12345, known = 0, wrong = 0, differ = 0;",
+              "\t\tfor (int opaque = 0; opaque < 2; opaque++) {",
+              "\t\t\tBitmapData *a[2], *b[2];",
+              "\t\t\tfor (int k = 0; k < 2; k++) {",
+              "\t\t\t\ta[k] = BitmapData_new(W, H, !opaque, 0x80203040u); b[k] = BitmapData_new(W, H, !opaque, 0x80203040u);",
+              "\t\t\t\tBitmapData_pixelsNow(a[k]); BitmapData_pixelsNow(b[k]);", "\t\t\t}",
+              "\t\t\tfor (int step = 0; step < 4000; step++) {",
+              "\t\t\t\tseed = seed * 1103515245u + 12345u;",
+              "\t\t\t\tunsigned r = seed >> 8; int k = r & 1, op = (r >> 1) % 8, y = (r >> 5) % H, h = 1 + (r >> 11) % H;",
+              "\t\t\t\tuint32_t c = (r & 0x10000) ? 0xFF000000u | r : r * 2654435761u;",
+              "\t\t\t\tbool side = op >= 5 && ((r >> 17) & 3) != 0; /* the writes that end it: less often */",
+              "\t\t\t\tfor (int who = 0; who < 2; who++) {",
+              "\t\t\t\t\tBitmapData **v = who ? b : a;",
+              "\t\t\t\t\tif (who) b[0]->rowsGen = b[1]->rowsGen = 0, b[0]->solid = b[1]->solid = false;",
+              "\t\t\t\t\tif (op == 0) BitmapData_fillRect(v[k], Rectangle_new(0, 0, W, H), c);",
+              "\t\t\t\t\telse if (op == 1 || (side && op == 5)) BitmapData_fillRect(v[k], Rectangle_new(-3, y, W + 9, h), c);",
+              "\t\t\t\t\telse if (op == 2 || op == 3 || (side && op == 6)) gradient_into(v[k], W, op == 3 ? H : h);",
+              "\t\t\t\t\telse if (op == 4 || side) BitmapData_copyPixels(v[k], v[1 - k], Rectangle_new(0, 0, W, H), Point_new(0, 0), false);",
+              "\t\t\t\t\telse if (op == 5) BitmapData_setPixel32(v[k], (int)(r >> 3) % W, y, c);",
+              "\t\t\t\t\telse if (op == 6) gradient_into(v[k], W - 1 - (int)((r >> 3) % 9), h);",
+              "\t\t\t\t\telse BitmapData_fillRect(v[k], Rectangle_new(1 + (r >> 3) % 9, y, 20, h), c);",
+              "\t\t\t\t}",
+              "\t\t\t\tconst uint32_t *p = BitmapData_pixelsNow(a[k]), *q = BitmapData_pixelsNow(b[k]);",
+              "\t\t\t\tdiffer += memcmp(p, q, sizeof(uint32_t) * W * H) != 0;",
+              "\t\t\t\tif (BitmapData_rowsUniform(a[k])) {",
+              "\t\t\t\t\tknown++;",
+              "\t\t\t\t\tfor (int yy = 0; yy < H; yy++) for (int x = 1; x < W; x++) if (p[yy * W + x] != p[yy * W]) { wrong++; yy = H; break; }",
+              "\t\t\t\t}", "\t\t\t}", "\t\t}",
+              "\t\tprintf(\"rows known to be one colour %u times of 8000, wrongly %u; pixels differ from the long way %u times\\n\", known, wrong, differ);",
+              "\t\tif (known < 2000 || wrong || differ) return 1;",
+              "\t\tprintf(\"ok\\n\");", "\t\treturn 0;", "\t}"]
+    # flash/filters.c perlinNoise (2026-12-03): the terms of a column and of a row are worked out once. The sum is that of
+    # the pixels the code before gave (every term for every pixel), for 24 mixes of octaves, offsets, sizes and kinds
+    lines += ["\tif (strcmp(argv[1], \"@noise_same\") == 0) { /* flash/filters.c BitmapData_perlinNoise */",
+              "\t\tuint32_t sum = 2166136261u;",
+              "\t\tfor (int k = 0; k < 24; k++) {",
+              "\t\t\tBitmapData *bd = BitmapData_new(37 + k, 21 + k % 5, k % 3 != 0, 0);",
+              "\t\t\tPoint at[3] = {Point_new(k * 13.7 - 60, 4.2 * k), Point_new(-k * 3.0, 0.2), Point_new(7, -9.9 * k)};",
+              "\t\t\tBitmapData_perlinNoise(bd, k % 7 == 6 ? 0 : 32 - k, 4 + k * 0.3, 1 + k % 5, 12312 - 700 * k, false, (k & 1) != 0, 1 + k % 15, (k & 2) != 0, at, k % 4);",
+              "\t\t\tconst uint32_t *p = BitmapData_pixelsNow(bd);",
+              "\t\t\tfor (int i = 0; i < bd->width * bd->height; i++) sum = (sum ^ p[i]) * 16777619u;",
+              "\t\t}",
+              "\t\tprintf(\"sum of the pixels %08x\\n\", (unsigned)sum);",
+              "\t\tif (sum != 0x62e555fdu) return 1;",
+              "\t\tprintf(\"ok\\n\");", "\t\treturn 0;", "\t}"]
     # flash/gpu.c ripple_strips (2026-11-27): a DisplacementMapFilter applied to a GPU surface is drawn when the
     # surface is drawn, as strips of 8 pixels: ONE command (GpuCmd segN). Each strip reads the horizontal move at both
     # of its ends and stretches its piece of the source between them. A map whose move is the same along each row:
@@ -967,12 +1019,13 @@ def write_main(tests):
               "\t\tuint32_t g1 = frame->gen;",
               "\t\tBitmapData_copyPixels(frame, sheet, all, Point_new(0, 0), false);",
               "\t\tbool skipped = frame->gen == g1;",
+              "\t\tbool oneColour = BitmapData_rowsUniform(frame); /* left half red, right half blue */",
               "\t\tuint32_t left = BitmapData_getPixel32(frame, 0, 0), right = BitmapData_getPixel32(frame, 40, 0);",
               "\t\tBitmapData_setPixel32(sheet, 5, 5, 0xFF123456u); /* the source changes */",
               "\t\tBitmapData_copyPixels(frame, sheet, all, Point_new(0, 0), false);",
               "\t\tuint32_t changed = BitmapData_getPixel32(frame, 5, 5);",
-              "\t\tprintf(\"second copy skipped %d; pixels %08x %08x; after the change %08x\\n\", (int)skipped, (unsigned)left, (unsigned)right, (unsigned)changed);",
-              "\t\tif (!skipped || left != 0xFFFF0000u || right != 0xFF0000FFu || changed != 0xFF123456u) return 1;",
+              "\t\tprintf(\"second copy skipped %d; pixels %08x %08x; after the change %08x; rows said to be one colour %d\\n\", (int)skipped, (unsigned)left, (unsigned)right, (unsigned)changed, (int)oneColour);",
+              "\t\tif (!skipped || oneColour || left != 0xFFFF0000u || right != 0xFF0000FFu || changed != 0xFF123456u) return 1;",
               "\t\tprintf(\"ok\\n\");", "\t\treturn 0;", "\t}"]
     # flash.c BitmapData_colorTransform_impl (2026-11-27): fewer pixels than table entries are computed one by one;
     # they must match the table exactly
@@ -1102,7 +1155,7 @@ def run_pool_checks():
     env = dict(os.environ, FLASH_PACK_CHECK="1")
     cases = inflate_cases()
     runs = [(exe, ["@pack_dead"]), (exe, ["@pack_view"]), (exe, ["@pack_age"]), (exe, ["@gfx02"]), (exe, ["@gc_paced"]), (exe, ["@save_old"]), (exe, ["@inflate", str(cases)]), (exe, ["@list_tail"]),
-            (exe, ["@gc_young_marking"]), (exe, ["@gc_young_final"]), (exe, ["@gfx_gradient"]), (exe, ["@gfx_strip_shared"]), (exe, ["@gfx_ripple"]), (exe, ["@blend_div"]), (exe, ["@pack_same"]),
+            (exe, ["@gc_young_marking"]), (exe, ["@gc_young_final"]), (exe, ["@gfx_gradient"]), (exe, ["@noise_same"]), (exe, ["@rows_uniform"]), (exe, ["@gfx_strip_shared"]), (exe, ["@gfx_ripple"]), (exe, ["@blend_div"]), (exe, ["@pack_same"]),
             (exe, ["@ct_small"]), (exe, ["@find_nopage"]), (exe, ["@dstack"]), (exe, ["@bytes_self"]), (exe, ["@list_source"]), (exe, ["@weak_full"]), (exe, ["@final_full"]), (exe, ["@gc_table_reserve"]), (exe, ["@heap_region"]), (exe, ["@gc_grow_twice"]), (exe, ["@gfx_tint_settle"]), (exe, ["@embed_damaged"]), (exe, ["@view_tint"]), (exe, ["@bake_idle"]), (exe, ["@ripple_five"]), (exe, ["@ripple_bands"]), (exe, ["@gfx_copymask"]), (exe, ["@gfx_frame_view"]), (exe, ["@gfx_surface_alias"])]
     if ASAN:  # the decoder under the address sanitizer too; and the read of a freed big block (only it sees that)
         runs.append((WORK / "as2c_tests.exe", ["@inflate", str(cases)]))

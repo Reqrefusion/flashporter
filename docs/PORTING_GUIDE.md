@@ -156,7 +156,7 @@ one Flash frame per screen frame with a fixed game clock (reproducible pictures,
 `flash fps` with the stage's frame rate, read `screen fps` separately, and look at the frame peaks even
 when the average is near the target. Record start-up and in-game windows separately.
 A large `gpu play` / `render`: the line `gpu play ms/screen frame` shows how much of `render` is the CPU
-waiting for the GPU (queue restarts); the rest is the CPU writing the draws. `gpu_prof 1` in the test script
+waiting for the GPU (queue restarts: only a frame that nearly fills the vertex or command buffer, normally 0); the rest is the CPU writing the draws. `gpu_prof 1` in the test script
 adds a line `gpu play CPU` with that CPU time by eye (left, right with 3D) and kind (`strips`: images with
 a DisplacementMapFilter's strips, `surface`: draws into GPU surfaces, `upload`, `switch`: render target
 changes); it costs about 1 ms a frame itself. `slider V` runs the same script with the 3D slider at V.
@@ -388,3 +388,19 @@ errors name the override's own lines. `translated/` and the AS3 sources stay as 
     water had the scene but not the lights' stamps, the DisplacementMapFilter or PlayState.draw's colour
     matrix. A large rippled surface takes coarser strips (`flash/gpu.h Gpu_rippleStrip`), and a map that
     ends early makes the rest one piece.
+29. **A frame is one command list.** Every render target switch ended the list (`C3D_FrameSplit`): one GX
+    command each, started through a service call, 32 at most, then the frame had to be ended in the middle
+    with the CPU waiting. citro3d writes the frame buffer change (and the write-back of what was drawn) into
+    the list by itself: `platform/3ds/gpu.c begin()` only switches. The GPU runs nothing before
+    `C3D_FrameEnd`, and that call writes the whole linear heap back: no `C3D_TexFlush` after an upload.
+    KingdomGen with 3D: 38 -> 50 fps with the strips written straight into citro2d's vertex buffer
+    (`strips_target`, checked against citro2d's own first quad). Not tried on a console yet: if a picture is
+    wrong THERE and right in Azahar, build with `PORT_CFLAGS=-DPORT_SPLIT_TARGETS` first.
+30. **A bitmap that is written by hand is not "one colour" any more.** `BitmapData_new` marks it `solid`;
+    code that fills its pixels through `BitmapData_pixelsNow` must clear that (`pixels_to_replace`,
+    `BITMAP_WRITTEN` + `solid = false`). The part unpacked from a palette image kept the mark: a light beam
+    became one stretched column as soon as something trusted it (`flash.h BitmapData_rowsUniform`, tests
+    `@pack_same`, `@rows_uniform`).
+31. **An average of 60 fps can still stutter: read the `slow frame` lines.** Each one has its upload, and
+    with `PORT_CFLAGS=-DPROF_EVERY=1` its drawing time by kind. KingdomGen's were the tile map buffer drawn
+    anew and uploaded (240 KB), and the ripple map with its strips ten times a second.

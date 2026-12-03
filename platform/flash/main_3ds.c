@@ -33,7 +33,9 @@
 #include "../3ds/gpu3ds.h"
 
 #define STAT_FRAMES 60 /* a speed line in runtime.log every this many Flash frames */
+#ifndef PROF_EVERY /* PORT_CFLAGS=-DPROF_EVERY=1: every slow frame line has its drawing times too */
 #define PROF_EVERY 30 /* the drawing profile is taken in every PROF_EVERY-th frame (6 was a clock read per drawing call in a sixth of all frames: audit PF-16) */
+#endif
 #define PROF_FRAMES ((double)STAT_FRAMES / PROF_EVERY)
 
 #ifndef PORT_DATA_ROOT
@@ -573,7 +575,7 @@ int main(void)
 		return 1;
 	}
 	C3D_Init(C3D_DEFAULT_CMDBUF_SIZE);
-	C2D_Init(C2D_DEFAULT_MAX_OBJECTS);
+	C2D_Init(GPU3DS_MAX_OBJECTS);
 	C2D_Prepare();
 	C3D_RenderTarget *top = Screen3ds_target(GFX_TOP, GFX_LEFT);
 	C3D_RenderTarget *bottom = Screen3ds_target(GFX_BOTTOM, GFX_LEFT);
@@ -865,15 +867,27 @@ int main(void)
 				static u64 lastStart, lastSafe, lastGame;
 				static unsigned long lastFrame, lastCommands;
 				static int slowLines;
+				static char lastDraw[160];
 				if (frames % STAT_FRAMES == 0)
 					slowLines = 0;
 				u64 took = lastStart != 0 ? tSafe - lastStart : 0;
 				if (took >= 34 && slowLines < 6 && rlog != NULL && lastFrame > 2) {
 					slowLines++;
-					fprintf(rlog, "   slow frame %lu: %llu ms; safe point %llu, game %llu, gpu play %llu ms; %lu commands\n",
+					fprintf(rlog, "   slow frame %lu: %llu ms; safe point %llu, game %llu, gpu play %llu ms; %lu commands; upload %lu KB%s\n",
 						lastFrame, (unsigned long long)took, (unsigned long long)lastSafe, (unsigned long long)lastGame,
-						(unsigned long long)lastPlayMs, lastCommands);
+						(unsigned long long)lastPlayMs, lastCommands, (unsigned long)(Gpu3ds_uploadedBytes / 1024), lastDraw);
 				}
+				/* this frame's drawing calls, when they were timed (PROF_EVERY) */
+				static uint64_t drawn[FLASH_PROF_KINDS];
+				lastDraw[0] = 0;
+				if (Flash_profClock != NULL)
+					snprintf(lastDraw, sizeof lastDraw, "; drawing ms: fill %.1f copy %.1f draw %.1f colour %.1f filter %.1f noise %.1f shape %.1f",
+						(Flash_prof[0] - drawn[0]) / 1000.0, (Flash_prof[1] - drawn[1]) / 1000.0, (Flash_prof[2] - drawn[2]) / 1000.0,
+						(Flash_prof[3] - drawn[3]) / 1000.0, (Flash_prof[4] - drawn[4]) / 1000.0, (Flash_prof[5] - drawn[5]) / 1000.0,
+						(Flash_prof[6] - drawn[6]) / 1000.0);
+				memcpy(drawn, Flash_prof, sizeof drawn);
+				if ((frames + 1) % STAT_FRAMES == 0) /* the window's line clears Flash_prof below */
+					memset(drawn, 0, sizeof drawn);
 				lastStart = tSafe, lastSafe = t0 - tSafe, lastGame = t1 - t0;
 				lastFrame = (unsigned long)frames, lastCommands = (unsigned long)Gpu_list.count;
 			}

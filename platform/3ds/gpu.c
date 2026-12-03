@@ -408,6 +408,13 @@ static inline uint32_t tex_px(uint32_t p, bool transparent)
 	return rr << 24 | g << 16 | b << 8 | a;
 }
 
+/* tex_px of a pixel that has its alpha (an opaque bitmap's: 0xFF set); most are opaque or empty */
+static inline uint32_t plain_px(uint32_t p)
+{
+	uint32_t a = p >> 24;
+	return a == 255 ? p << 8 | 255 : a == 0 ? 0 : tex_px(p, true);
+}
+
 /* the texel of a bitmap drawn with BlendMode.OVERLAY / HARDLIGHT. Those are blended as
    src * DST_COLOR + dst * SRC_COLOR (= 2 * s * d, see blend()); Flash composites the blended colour
    with the source's alpha: a * 2sd + (1 - a) * d. Both agree when the texel is s * a + (1 - a) / 2:
@@ -471,6 +478,8 @@ static bool rows_uniform(const BitmapData *bd)
 {
 	if (bd->width < 64 || bd->width > PAGE || bd->height > PAGE || bd->pixels == NULL)
 		return false;
+	if (BitmapData_rowsUniform(bd)) /* known from how it was painted (flash.h) */
+		return true;
 	for (int y = 0; y < bd->height; y++) {
 		const uint32_t *row = &bd->pixels[y * bd->width];
 		uint32_t p = row[0];
@@ -522,6 +531,9 @@ static void sweep_idle(void)
 	}
 }
 
+/* No C3D_TexFlush after an upload: the GPU runs nothing of a frame before C3D_FrameEnd (C3D_FrameBegin stops the GX
+   queue, C3D_FrameEnd starts it), and C3D_FrameEnd(0) writes the whole linear heap back from the cache first. One
+   service call per changed texture was 12 % of KingdomGen's time (Azahar, tools/azahar_profile.py, 2026-12-03). */
 static Tex *texture_upload_now(BitmapData *bd, int form);
 static Tex *texture_upload(BitmapData *bd, int form)
 {
@@ -618,7 +630,6 @@ static Tex *texture_upload_now(BitmapData *bd, int form)
 				for (int lx = 0; lx < NARROW; lx++)
 					tile[mortonX[lx]] = v;
 			}
-			C3D_TexFlush(&pg->tex);
 			t->hashed = false;
 			bd->gpuGen = bd->gen;
 			Gpu3ds_uploadedBytes += (uint32_t)(NARROW * bd->height * 4);
@@ -642,8 +653,6 @@ static Tex *texture_upload_now(BitmapData *bd, int form)
 				}
 			}
 		}
-		for (int i = 0; i < t->cols * t->rows; i++)
-			C3D_TexFlush(&t->page[i].tex);
 		t->hashed = false; /* the hash is of 32-bit pixels: made again at the next upload from them */
 		bd->gpuGen = bd->gen;
 		Gpu3ds_uploadedBytes += (uint32_t)(bd->width * bd->height * 4);
@@ -667,7 +676,6 @@ static Tex *texture_upload_now(BitmapData *bd, int form)
 			for (int lx = 0; lx < NARROW; lx++)
 				tile[mortonX[lx]] = v;
 		}
-		C3D_TexFlush(&pg->tex);
 		bd->gpuGen = bd->gen;
 		Gpu3ds_uploadedBytes += (uint32_t)(NARROW * bd->height * 4);
 	} else if (bd->gpuGen != bd->gen) {
@@ -683,9 +691,23 @@ static Tex *texture_upload_now(BitmapData *bd, int form)
 				Page *pg = &t->page[r * t->cols + c];
 				uint32_t *dst = (uint32_t *)pg->tex.data;
 				uint32_t tileRow = ((uint32_t)ly >> 3) * (uint32_t)(pg->pw >> 3);
-				int x0 = t->colX[c], x1 = t->colX[c + 1];
-				uint32_t lastP = src[x0], lastV = texel_of(form, lastP, bd->transparent);
-				for (int x = x0; x < x1; x++) {
+				int x0 = t->colX[c], x1 = t->colX[c + 1], x = x0;
+				if (form == TEXEL_PLAIN) {
+					/* the 8 pixels of a tile's row together: their places in it are fixed (mortonX). 240 KB of a tile
+					   map drawn anew took 7 ms pixel by pixel (KingdomGen, every 32 px of riding, 2026-12-03) */
+					uint32_t *tile = dst + ((size_t)tileRow << 6) + mortonY, force = bd->transparent ? 0 : 0xFF000000u;
+					for (; x + 8 <= x1; x += 8, tile += 64) {
+						const uint32_t *s = src + x;
+						uint32_t p0 = s[0] | force, p1 = s[1] | force, p2 = s[2] | force, p3 = s[3] | force;
+						tile[0] = plain_px(p0), tile[1] = plain_px(p1), tile[4] = plain_px(p2), tile[5] = plain_px(p3);
+						p0 = s[4] | force, p1 = s[5] | force, p2 = s[6] | force, p3 = s[7] | force;
+						tile[16] = plain_px(p0), tile[17] = plain_px(p1), tile[20] = plain_px(p2), tile[21] = plain_px(p3);
+					}
+					if (x >= x1)
+						continue;
+				}
+				uint32_t lastP = src[x], lastV = texel_of(form, lastP, bd->transparent);
+				for (; x < x1; x++) {
 					uint32_t p = src[x];
 					if (p != lastP) /* runs of equal pixels convert once */
 						lastP = p, lastV = texel_of(form, p, bd->transparent);
@@ -694,8 +716,6 @@ static Tex *texture_upload_now(BitmapData *bd, int form)
 				}
 			}
 		}
-		for (int i = 0; i < t->cols * t->rows; i++)
-			C3D_TexFlush(&t->page[i].tex);
 		if (!t->hashed) /* the first upload: from the next change on, the pixels are compared first */
 			t->hashed = true, pixel_hash(bd, &t->hashA, &t->hashB);
 		bd->gpuGen = bd->gen;
@@ -886,36 +906,57 @@ static bool target_make(Target *t, int w, int h)
 	return true;
 }
 
-/* render target switches since the GX queue was last emptied (Gpu3ds_render resets it) */
-static int splits;
-int Gpu3ds_frameRestarts; /* how often the queue was emptied in the middle of a frame (diagnosis) */
+int Gpu3ds_frameRestarts; /* how often the GPU frame was ended and begun again in the middle (diagnosis) */
 int Gpu3ds_targetSwitches; /* render target switches (begin), for runtime.log */
 u64 Gpu3ds_restartWaitTicks; /* time in restart_queue: the CPU waiting for the GPU's work so far (runtime.log) */
 
-/* start drawing into a target (render targets are switched with C3D_FrameSplit + C2D_SceneBegin).
-   citro3d's GX command queue holds 32 commands per frame and every C3D_FrameSplit adds one; one more and
-   libctru stops the program (svcBreak in gxCmdQueueAdd, "PANIC" in Azahar's log). A frame that switches
-   targets often (many GPU surfaces: Kingdom's darkness gets one stamp per torch between the torches'
-   own draws, 2026-11-20) ends the GPU frame here, waits until the GPU has done it and begins again
-   with an empty queue. Only while the game's picture is made (Gpu3ds_render, inRender): nothing linked
-   to a screen has been drawn yet, so that C3D_FrameEnd shows nothing; GX_CMDLIST_FLUSH: no flush of the
-   whole linear heap. Gpu3ds_render leaves at most SPLIT_LEFT used for the rest of the frame (presenting
-   the screens: a few switches, the end-of-frame transfers). Each restart makes the CPU wait for the GPU,
-   so it is for frames that switch a lot (play composes surfaces when they are read: ~13 a frame in
-   Kingdom). The first budget, 16, restarted every frame (the present pass counted too). */
+/* citro2d's vertex and index buffers: the start of them in its context (prebuilt library, no header). Used only when
+   buffers_known() found the sizes given to C2D_Init in their places; else every quad goes through C2D_DrawImage. */
+typedef struct C2dBuffers {
+	u8 before[0x500];
+	float *vtx; /* 8 floats a vertex: x y z, u v, 0 tintBlend, colour; 4 vertices a quad: left top, right top, left bottom, right bottom */
+	u16 *idx;
+	u32 vtxSize, vtxPos, idxSize, idxPos;
+} C2dBuffers;
+extern C2dBuffers __C2Di_Context;
+static bool buffers_known(void)
+{
+	return __C2Di_Context.vtxSize == GPU3DS_MAX_OBJECTS * 4 && __C2Di_Context.idxSize == GPU3DS_MAX_OBJECTS * 6 &&
+		__C2Di_Context.vtxPos <= __C2Di_Context.vtxSize && __C2Di_Context.idxPos <= __C2Di_Context.idxSize;
+}
+
+/* START DRAWING INTO A TARGET. The whole frame is one command list: C2D_SceneBegin puts the change of the frame
+   buffer into it, with the write-back of what was drawn so far (citro3d C3Di_UpdateContext: FRAMEBUFFER_FLUSH), so a
+   picture just drawn can be read by the next draw. Until 2026-12-03 each switch ended the list (C3D_FrameSplit):
+   one GX command each, started one by one through the GSP service (9 % of KingdomGen's time), and citro3d's queue
+   holds 32 of them (one more stops the program), so a frame that switched more often had to be ended in the middle,
+   the CPU waiting for the GPU: 3.6 ms a frame in KingdomGen with 3D.
+   A frame is still ended in the middle when citro2d's vertex buffer (a quad that does not fit is not drawn) or the
+   command buffer (a full one stops the program) is nearly full: nothing linked to a screen has been drawn yet
+   (inRender), so that C3D_FrameEnd shows nothing. Its flag 0: the linear heap is written back, the GPU reads the
+   vertices and the textures of this frame.
+   PORT_CFLAGS=-DPORT_SPLIT_TARGETS: the old way, to compare on a console. */
+static bool inRender;
+static int splits;
 #define SPLIT_BUDGET 24
 #define SPLIT_LEFT 20
-static bool inRender;
+static const C3D_Tex *boundTex; /* the texture of the last quad of this frame */
 static void restart_queue(void)
 {
 	int was = prof_to(PROF_RESTART);
 	u64 t = svcGetSystemTick();
-	C3D_FrameEnd(GX_CMDLIST_FLUSH);
+	C3D_FrameEnd(0);
 	C3D_FrameBegin(0);
 	Gpu3ds_restartWaitTicks += svcGetSystemTick() - t;
 	prof_to(was);
 	splits = 0;
 	Gpu3ds_frameRestarts++;
+}
+
+static bool frame_nearly_full(void)
+{
+	return gpuCmdBufOffset > gpuCmdBufSize / 4 * 3 ||
+		(buffers_known() && __C2Di_Context.vtxPos > __C2Di_Context.vtxSize / 4 * 3);
 }
 
 static bool surfaceClip; /* the scissor of the surface being drawn into is on (surface_cmd) */
@@ -925,10 +966,19 @@ static void begin(C3D_RenderTarget *target)
 	surfaceClip = false;
 	C2D_Flush();
 	Gpu3ds_targetSwitches++;
-	if (inRender && ++splits >= SPLIT_BUDGET) {
+#ifdef PORT_SPLIT_TARGETS
+	if (inRender && ++splits >= SPLIT_BUDGET)
 		restart_queue();
-	} else
+	else
 		C3D_FrameSplit(0);
+#else
+	if (inRender && frame_nearly_full())
+		restart_queue();
+	/* the GPU's texture cache is emptied when a texture is bound: a surface read, drawn into and read again without
+	   another texture in between would show its old pixels (citro2d binds only when the texture changes) */
+	else if (boundTex != NULL)
+		C3D_TexBind(0, (C3D_Tex *)boundTex);
+#endif
 	C2D_SceneBegin(target);
 	prof_to(was);
 	/* no depth test: commands are drawn in order. The screen targets have a depth buffer, and on a
@@ -1088,6 +1138,7 @@ static void quad(C3D_Tex *tex, int pw, int ph, float ox, float oy, const GpuCmd 
 	float ta = c->tint[3] * pl->tint[3];
 	C2D_ImageTint tint;
 	C2D_PlainImageTint(&tint, C2D_Color32f(c->tint[0] * pl->tint[0] * ta, c->tint[1] * pl->tint[1] * ta, c->tint[2] * pl->tint[2] * ta, ta), 1.0f);
+	boundTex = tex;
 	C2D_DrawImage(image, &params, &tint);
 }
 
@@ -1154,44 +1205,93 @@ static inline const GpuCmd *piece_of(const GpuCmd *c, int k, float dx, bool shif
 	return buf;
 }
 
+/* one unturned, unmirrored quad as citro2d writes it (C2D_DrawImage with angle 0 and no centre); the first vertex of
+   `first` (a quad citro2d wrote) gives what all strips share: depth, tint */
+static inline void strip_quad(float *restrict v, const float *restrict first, float x0, float y0, float x1, float y1, float u0, float v0,
+	float u1, float v1)
+{
+	float z = first[2], blendW = first[6]; /* first[7]: the colour, 4 bytes, only copied */
+	v[0] = x0, v[1] = y0, v[2] = z, v[3] = u0, v[4] = v0, v[5] = 0, v[6] = blendW;
+	memcpy(&v[7], &first[7], 4);
+	v[8] = x1, v[9] = y0, v[10] = z, v[11] = u1, v[12] = v0, v[13] = 0, v[14] = blendW;
+	memcpy(&v[15], &first[7], 4);
+	v[16] = x0, v[17] = y1, v[18] = z, v[19] = u0, v[20] = v1, v[21] = 0, v[22] = blendW;
+	memcpy(&v[23], &first[7], 4);
+	v[24] = x1, v[25] = y1, v[26] = z, v[27] = u1, v[28] = v1, v[29] = 0, v[30] = blendW;
+	memcpy(&v[31], &first[7], 4);
+}
+
 /* the strips of command c (segN > 0) from target t whose pixel (0,0) is source pixel (ox,oy): what every
-   strip shares (filter, tint, texture) is set up once and each strip goes from its GpuSeg straight to
-   C2D_DrawImage, with the same arithmetic as quad() (the same picture, float for float). Before, every
-   strip was copied into a whole GpuCmd (Gpu_segCmd) and went through quad_target and quad: ~3.7 us a
-   strip, 1468 strips an eye, 5.4 ms an eye (KingdomGen's water, Azahar, 2026-11-28). A strip that is
-   turned (its b or the command's c not 0) or a narrow texture takes the general path. */
+   strip shares (filter, tint, texture) is set up once, with the same arithmetic as quad() (the same picture, float
+   for float). The first strip goes through C2D_DrawImage, which puts the texture and the state in place; the others
+   are written next to it in citro2d's vertex buffer, after a check that the first one is there as strip_quad would
+   have written it (another citro2d: all strips through C2D_DrawImage, as before). Through C2D_DrawImage a strip
+   cost 1.6 us, 3200 strips a frame in KingdomGen with 3D (Azahar, 2026-12-03). A strip that is turned (its b or the
+   command's c not 0) or mirrored, or a narrow texture, takes the general path. */
 static void strips_target(Target *t, float ox, float oy, const GpuCmd *c, const Place *pl, int eye, bool shifted)
 {
 	set_filter(&t->tex, &t->smooth, c->smooth);
-	int pw = t->tw, ph = t->th;
+	float iw = 1.0f / (float)t->tw, ih = 1.0f / (float)t->th; /* powers of two: exact */
 	float ta = c->tint[3] * pl->tint[3];
 	C2D_ImageTint tint;
 	C2D_PlainImageTint(&tint, C2D_Color32f(c->tint[0] * pl->tint[0] * ta, c->tint[1] * pl->tint[1] * ta, c->tint[2] * pl->tint[2] * ta, ta), 1.0f);
 	Tex3DS_SubTexture sub;
 	C2D_Image image = {&t->tex, &sub};
+	boundTex = &t->tex;
+	C2dBuffers *b = &__C2Di_Context;
+	bool direct = false, tried = !buffers_known();
+	u32 firstAt = 0;
 	const GpuSeg *g = &Gpu_list.segs[c->seg0];
 	for (int k = 0; k < c->segN; k++, g++) {
 		float dx = shifted && eye ? (float)g->dx : 0;
 		if (g->b != 0 || c->c != 0 || quadNarrow) {
 			GpuCmd q = Gpu_segCmd(&Gpu_list, c, k);
 			q.smooth = c->smooth;
-			quad(&t->tex, pw, ph, ox, oy, &q, dx, pl);
+			quad(&t->tex, t->tw, t->th, ox, oy, &q, dx, pl);
 			continue;
 		}
 		if (g->sw <= 0 || g->sh <= 0)
 			continue;
 		profQuads[profEye]++;
 		float u = g->sx - ox, v = g->sy - oy;
-		sub = (Tex3DS_SubTexture){(u16)g->sw, (u16)g->sh, u / pw, 1.0f - v / ph, (u + g->sw) / pw, 1.0f - (v + g->sh) / ph};
+		float u0 = u * iw, v0 = 1.0f - v * ih, u1 = (u + g->sw) * iw, v1 = 1.0f - (v + g->sh) * ih;
 		float scaleX = g->a, scaleY = c->d;
 		float x = g->a * g->sx + c->c * g->sy + g->tx + dx, y = g->b * g->sx + c->d * g->sy + g->ty;
 		if (scaleX < 0)
 			x += g->sw * scaleX;
 		if (scaleY < 0)
 			y += g->sh * scaleY;
-		C2D_DrawParams params = {{pl->ox + x * pl->scale, pl->oy + y * pl->scale, g->sw * scaleX * pl->scale, g->sh * scaleY * pl->scale},
-			{0, 0}, 0.5f, 0};
-		C2D_DrawImage(image, &params, &tint);
+		float px = pl->ox + x * pl->scale, py = pl->oy + y * pl->scale, pw = g->sw * scaleX * pl->scale, ph = g->sh * scaleY * pl->scale;
+		bool plain = pw > 0 && ph > 0;
+		if (direct && plain) {
+			u32 at = b->vtxPos, ix = b->idxPos;
+			if (at + 4 > b->vtxSize || ix + 6 > b->idxSize)
+				return; /* full: as C2D_DrawImage, which draws nothing then */
+			strip_quad(b->vtx + at * 8, b->vtx + firstAt * 8, px, py, px + pw, py + ph, u0, v0, u1, v1);
+			u16 *i = b->idx + ix;
+			i[0] = (u16)at, i[1] = (u16)(at + 2), i[2] = (u16)(at + 1), i[3] = (u16)(at + 1), i[4] = (u16)(at + 2), i[5] = (u16)(at + 3);
+			b->vtxPos = at + 4;
+			b->idxPos = ix + 6;
+			continue;
+		}
+		sub = (Tex3DS_SubTexture){(u16)g->sw, (u16)g->sh, u0, v0, u1, v1};
+		C2D_DrawParams params = {{px, py, pw, ph}, {0, 0}, 0.5f, 0};
+		u32 at = b->vtxPos, ix = b->idxPos;
+		bool drawn = C2D_DrawImage(image, &params, &tint);
+		if (!tried && drawn && plain) {
+			tried = true;
+			float want[32];
+			strip_quad(want, b->vtx + at * 8, px, py, px + pw, py + ph, u0, v0, u1, v1);
+			const u16 *i = b->idx + ix;
+			direct = b->vtxPos == at + 4 && b->idxPos == ix + 6 && memcmp(want, b->vtx + at * 8, sizeof want) == 0 && i[0] == at &&
+				i[1] == at + 2 && i[2] == at + 1 && i[3] == at + 1 && i[4] == at + 2 && i[5] == at + 3;
+			firstAt = at;
+			static bool said;
+			if (!direct && !said) {
+				said = true;
+				Port_note("GPU: citro2d writes its quads in another way: strips one by one");
+			}
+		}
 	}
 }
 
@@ -1914,6 +2014,7 @@ void Gpu3ds_render(const GpuList *list, bool game, const BitmapData *bottomView)
 {
 	Gpu3ds_uploadedBytes = 0;
 	splits = 0; /* C3D_FrameBegin has just emptied the queue */
+	boundTex = NULL;
 	inRender = true;
 	profT = svcGetSystemTick();
 	profEye = 0, profSlot = PROF_OTHER;
@@ -1949,7 +2050,7 @@ void Gpu3ds_render(const GpuList *list, bool game, const BitmapData *bottomView)
 	}
 	if (Gpu3ds_showSurfaces)
 		show_surfaces();
-	if (splits > SPLIT_LEFT)
+	if (splits > SPLIT_LEFT) /* (PORT_SPLIT_TARGETS only) */
 		restart_queue(); /* room for presenting the screens */
 	prof_to(PROF_OTHER);
 	profOn = false;

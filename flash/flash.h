@@ -180,6 +180,7 @@ void ColorTransform_set_color(ColorTransform *t, uint32_t c);
 	uint32_t shownRec; /* recGen when it was last drawn */ \
 	bool solid;       /* last write was a fillRect over the whole bitmap */ \
 	uint32_t solidColor; \
+	uint32_t rowsGen; /* gen + 1 when every row was last known to be one colour (BitmapData_rowsUniform), 0 = never */ \
 	bool disposed;    /* dispose() was called: a second call does nothing */ \
 	uint32_t lazyColor; /* while pixels == NULL: the colour of every pixel (BITMAP_PIXELS) */ \
 	uint32_t *viewPixels; /* while pixels == NULL: a VIEW, its pixels are a part of this block (flash.h) */ \
@@ -204,6 +205,35 @@ void ColorTransform_set_color(ColorTransform *t, uint32_t c);
 typedef struct BitmapData {
 	BITMAPDATA_FIELDS
 } BitmapData;
+
+/* EVERY ROW ONE COLOUR, known without looking: a gradient or a fill over the whole width of a bitmap that was so
+   before, a whole copy of one. Any other write raises gen and so ends it. Kingdom's sky and haze (288x160, painted
+   anew whenever the weather moves): the blend is worked out once a row instead of 288 times, and the 3DS player need
+   not read all 46080 pixels to find out that one column is enough (platform/3ds/gpu.c rows_uniform). */
+static inline bool BitmapData_rowsUniform(const BitmapData *bd)
+{
+	return bd->solid || (bd->rowsGen != 0 && bd->rowsGen == bd->gen + 1);
+}
+
+/* n pixels of one colour. The ARM11 stores 8 registers with one instruction; a loop of single stores took 3
+   instructions a pixel (6 % of KingdomGen's time, Azahar, 2026-12-03) */
+static inline void BitmapData_fillSpan(uint32_t *p, uint32_t color, int32_t n)
+{
+#if defined(__arm__) && !defined(__thumb__)
+	if (n >= 16) {
+		int32_t k = n & ~7;
+		n -= k;
+		__asm__ volatile(
+			"mov r3, %2\n\tmov r4, %2\n\tmov r5, %2\n\tmov r6, %2\n\t"
+			"mov r8, %2\n\tmov r9, %2\n\tmov r10, %2\n\tmov r12, %2\n"
+			"1:\n\tstmia %0!, {r3, r4, r5, r6, r8, r9, r10, r12}\n\t"
+			"subs %1, %1, #8\n\tbne 1b\n"
+			: "+r"(p), "+r"(k) : "r"(color) : "r3", "r4", "r5", "r6", "r8", "r9", "r10", "r12", "cc", "memory");
+	}
+#endif
+	while (n-- > 0)
+		*p++ = color;
+}
 
 /* every write into a bitmap's CPU pixels. A bitmap that became a GPU surface by itself (Gpu_autoSurfaces)
    and is written on the CPU while a frame is recorded would lose that write (its pixels are on the GPU):
