@@ -70,3 +70,19 @@ kayıtlar artık arka planda yazılıyor, 1,5 s kaldı [ölçüldü].
   Snailiad 60 (3 ms daha az), LevelUp 45-50 (değişmedi: 3D'nin kendi yükü ve alt ekranı 1,9 ms).
 * runtime.log'daki "lower screen" süresi yanlış bölünüyordu (10-20 kat küçük yazıyordu); bundan önceki günlüklerdeki sayıları kullanma.
 * Hız işi motorda yapılır, oyunların `port/` klasöründe hız kodu yoktur (kullanıcının kararı).
+
+### 3D çiziminin hızı (4 Aralık)
+
+Dördü de motorda, bütün oyunlar için:
+
+* **Peş peşe kopyalar tek komut** (`flash/gpu.c` Gpu_copyJoins, `platform/3ds/gpu.c` segs_again, test `@gfx_pieces`): bir karo haritasının yüzlerce kopyası tek
+  komutun parçalarıdır. LevelUp 1032 komut yerine yaklaşık 500 komut ve 560 parça kaydediyor.
+* **Döndürülmüş küçük resimler** (en çok 64x64) ortak dokularda kalıyor ve köşeleri matristen doğrudan yazılıyor (quad_again). Her biri kendi dokusundaydı:
+  LevelUp'ta göz başına yaklaşık 130 doku değişimi. Ortak dokuda komşu resim görünmesin diye kenardan 1/16 piksel içeriden okunur (TURNED_INSET).
+* **Değişmeyen alt ekran yeniden çizilmiyor** (lower_same / lower_keep): komutlar, dokular ve pikseller aynıysa son resim kalır, yine de en geç 60 karede bir çizilir.
+  runtime.log'da `lower kept N`.
+* **Saydam olmayan dolgu** yüzeyin karışım kipini değiştirmez, çizim yığını bölünmez.
+
+Azahar, 3D sonuna kadar açık, oyun içinde [ölçüldü]: LevelUp 45-50 -> 60 fps (GPU oynatma yaklaşık 8 -> 4,8 ms, bunun 1,4'ü bekleme), Robot Wants Kitty 55-60 -> 59-60,
+Split Screen'in ilk saniyeleri 53 -> 60, Mode ve Snailiad 60 (önce de 60). Beş oyunun üst, sağ göz ve alt ekran resimleri birer karede
+noktası noktasına aynı. Gerçek 3DS'te denenmedi; orada döndürülmüş parçaların kenarına ve alt ekranın güncel kalmasına bakılmalı.

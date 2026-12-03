@@ -29,6 +29,14 @@ static struct {
 static BitmapData *current_target; /* NULL = screen */
 static BitmapData *current_view;   /* the camera buffer being drawn into (NULL = Gpu_screen) */
 
+/* the last command, when a copy like it can be a piece of it (Gpu_copyJoins) */
+static struct {
+	const BitmapData *self, *source;
+	uint32_t epoch, gen;
+	int at;          /* its place in the list; -1: none */
+	bool mergeAlpha;
+} tail = {.at = -1};
+
 /* layer bitmaps of this frame (bake_layer) */
 #define BAKE_POOL 64
 static BitmapData *bakePool[BAKE_POOL];
@@ -239,6 +247,7 @@ void Gpu_beginFrame(BitmapData *screen)
 		ripples[i].valid = false;
 	}
 	strip_cache_age();
+	tail.self = tail.source = NULL, tail.at = -1; /* (globals: they kept the bitmaps alive) */
 	Gpu_screen = screen;
 	pool_age(bakePool, bakeIdle, BAKE_POOL, bakeUsed); /* (the counts of the frame that ended) */
 	pool_age(stripPool, stripIdle, STRIP_POOL, stripUsed);
@@ -1329,6 +1338,7 @@ static bool alias_make(BitmapData *self, const BitmapData *source, Rectangle r, 
 	self->gpuAlias = source;
 	self->aliasFrame = Gpu_frameNo;
 	self->aliasAt = Gpu_list.count;
+	tail.at = -1; /* what is drawn into the surface from here on is a command behind this place */
 	self->aliasEpoch = Gpu_epoch;
 	canvas_used((BitmapData *)source);
 	self->gen++; /* its picture changed (caches keyed on gen) */
@@ -1400,6 +1410,107 @@ static inline double quick_floor(double x)
 	return (double)(i - ((double)i > x));
 }
 
+/* the copied pixels: r and p cut as copyPixels_impl cuts them; false: nothing of it lands in the target */
+static inline bool copy_cut(const BitmapData *self, const BitmapData *source, Rectangle *rect, Point *at)
+{
+	Rectangle r = *rect;
+	Point p = *at;
+	/* BitmapData.copyPixels works on whole pixels, as the CPU path (copyPixels_impl): the source
+	   rectangle floored, the destination point cut toward zero. Recording the fractional values made the
+	   GPU round to nearest instead (a 1 px shift of the tilemap and every copyPixels sprite
+	   whenever the camera scroll's fraction was >= 0.5). */
+	double sx0 = quick_floor(r.x), sy0 = quick_floor(r.y);
+	double w = quick_floor(r.x + r.width) - sx0, h = quick_floor(r.y + r.height) - sy0;
+	/* the destination point is cut toward ZERO, as Flash does (int()): Flixel adds +-0.0000001 AWAY from
+	   zero to every point it draws at (getScreenXY, FlxTilemap.draw) exactly so that this cut never
+	   loses a pixel. floor() turned the -0.0000001 of a map at x = 0 into -1: tilemapdemo's whole map
+	   was drawn 1 px up and left (the edge pixels of its corner tiles missing), on the PC and the 3DS. */
+	double dx0 = quick_trunc(p.x), dy0 = quick_trunc(p.y);
+	/* copyPixels also clips the source rectangle to the source bitmap (copyPixels_impl).
+	   Without this a rectangle outside the bitmap sampled the neighbouring bitmap of the
+	   texture page: Reed.update can pick frame 3 of the 3-frame reed.png (calcFrame then
+	   reads the row below the image), which drew a brown square instead of nothing. */
+	if (sx0 < 0) { w += sx0; dx0 -= sx0; sx0 = 0; }
+	if (sy0 < 0) { h += sy0; dy0 -= sy0; sy0 = 0; }
+	if (sx0 + w > source->width) { w = source->width - sx0; }
+	if (sy0 + h > source->height) { h = source->height - sy0; }
+	if (w <= 0 || h <= 0) {
+		return false; /* nothing to copy: the CPU path draws nothing either */
+	}
+	/* wholly outside the target: Flash clips it to nothing. Canabalt copies every tile of its long
+	   buildings each frame, most of them off screen (2169 commands a frame on the 3DS, 10.7 ms
+	   recording + 15.6 ms GPU play). Sideways a margin is kept: the depth layers shift the right
+	   eye's picture (Stereo_dx, per-command dx) and can bring a column from just outside in. */
+	if (self != NULL && (dy0 >= self->height || dy0 + h <= 0 || dx0 >= self->width + OFF_TARGET_MARGIN ||
+		dx0 + w <= -OFF_TARGET_MARGIN)) {
+		return false;
+	}
+	*rect = (Rectangle){sx0, sy0, w, h};
+	*at = (Point){dx0, dy0};
+	return true;
+}
+
+/* COPIES THAT ARE PIECES OF ONE COMMAND. A tile map is hundreds of copies of one sheet into one picture, one after the
+   other: each was a command of 150 bytes, looked at again for each eye. LevelUp recorded 700 a frame: 4 ms to record and 7 ms
+   to play with 3D (Azahar, 2026-12-03). A copy like the last one (the same source, unwritten since, the same target, blend and
+   shift) is a piece of the last command (GpuCmd segs), remembered in `tail` */
+bool Gpu_noPieces;
+static int seg_reserve(int n);
+
+bool Gpu_copyJoins(BitmapData *self, const BitmapData *source, const Rectangle *rect, const Point *point, bool mergeAlpha)
+{
+	if (Gpu_noPieces || tail.at < 0 || tail.at != Gpu_list.count - 1 || tail.source != source || tail.self != self || tail.mergeAlpha != mergeAlpha ||
+		tail.epoch != Gpu_epoch || !Gpu_recording) {
+		return false;
+	}
+	GpuCmd *c = &Gpu_list.cmds[tail.at];
+	if (c->src != source || source->gen != tail.gen || source->gpuReadFrame != Gpu_frameNo || source->gpuSurface || source->gpuView ||
+		source->ctPending || source->gpuAlias != NULL || source->solid || c->deferred || c->dx != Stereo_dx || !active(self) ||
+		self->gpuLost || self->cpuState != 0 || c->target != (self->gpuView || self == Gpu_screen ? NULL : self) ||
+		(c->target == NULL && c->view != (self->gpuView ? self : NULL)) || pending.target != NULL) {
+		return false;
+	}
+	Rectangle r = *rect;
+	Point p = *point;
+	if (!copy_cut(self, source, &r, &p)) {
+		return true;
+	}
+	if (Stereo_dx != 0 && !Gpu_noExtend) { /* at the edge of the picture it goes on beside it (stereo_extend): the long way */
+		int w = c->target != NULL ? (self->stageCanvas ? (int)self->width : 0) : (int)self->width;
+		if (w != 0 && (Stereo_dx > 0 ? p.x <= 0 && p.x + r.width > 0 : p.x < w && p.x + r.width >= w)) {
+			return false;
+		}
+	}
+	bool first = c->segN == 0;
+	int at = seg_reserve(first ? 2 : 1);
+	if (at < 0 || (!first && c->seg0 + c->segN != at)) {
+		return false;
+	}
+	if (first) {
+		GpuSeg *one = &Gpu_list.segs[at++];
+		*one = (GpuSeg){c->sx, c->sy, c->sw, c->sh, 1, 0, c->tx, c->ty, c->dx};
+		c->seg0 = Gpu_list.segCount++, c->segN = 1;
+	}
+	float sx = (float)r.x, sy = (float)r.y, sw = (float)r.width, sh = (float)r.height;
+	GpuSeg *g = &Gpu_list.segs[at];
+	g->sx = sx, g->sy = sy, g->sw = sw, g->sh = sh, g->a = 1, g->b = 0, g->tx = (float)(p.x - r.x), g->ty = (float)(p.y - r.y), g->dx = c->dx;
+	Gpu_list.segCount++, c->segN++;
+	/* the command's own rectangle: all that its pieces read */
+	if (sx < c->sx) {
+		c->sw += c->sx - sx, c->sx = sx;
+	}
+	if (sy < c->sy) {
+		c->sh += c->sy - sy, c->sy = sy;
+	}
+	if (sx + sw > c->sx + c->sw) {
+		c->sw = sx + sw - c->sx;
+	}
+	if (sy + sh > c->sy + c->sh) {
+		c->sh = sy + sh - c->sy;
+	}
+	return true;
+}
+
 static bool copy_record(BitmapData *self, const BitmapData *source, Rectangle r, Point p, bool mergeAlpha)
 {
 	lost(self), lost(source);
@@ -1422,36 +1533,7 @@ static bool copy_record(BitmapData *self, const BitmapData *source, Rectangle r,
 		shown((BitmapData *)source, mergeAlpha || !source->transparent ? GPUBLEND_NORMAL : GPUBLEND_REPLACE, self == Gpu_screen);
 	}
 	set_target(self);
-	/* BitmapData.copyPixels works on whole pixels, as the CPU path (copyPixels_impl): the source
-	   rectangle floored, the destination point cut toward zero. Recording the fractional values made the
-	   GPU round to nearest instead (a 1 px shift of the tilemap and every copyPixels sprite
-	   whenever the camera scroll's fraction was >= 0.5). */
-	double sx0 = quick_floor(r.x), sy0 = quick_floor(r.y);
-	double w = quick_floor(r.x + r.width) - sx0, h = quick_floor(r.y + r.height) - sy0;
-	/* the destination point is cut toward ZERO, as Flash does (int()): Flixel adds +-0.0000001 AWAY from
-	   zero to every point it draws at (getScreenXY, FlxTilemap.draw) exactly so that this cut never
-	   loses a pixel. floor() turned the -0.0000001 of a map at x = 0 into -1: tilemapdemo's whole map
-	   was drawn 1 px up and left (the edge pixels of its corner tiles missing), on the PC and the 3DS. */
-	double dx0 = quick_trunc(p.x), dy0 = quick_trunc(p.y);
-	/* copyPixels also clips the source rectangle to the source bitmap (copyPixels_impl).
-	   Without this a rectangle outside the bitmap sampled the neighbouring bitmap of the
-	   texture page: Reed.update can pick frame 3 of the 3-frame reed.png (calcFrame then
-	   reads the row below the image), which drew a brown square instead of nothing. */
-	if (sx0 < 0) { w += sx0; dx0 -= sx0; sx0 = 0; }
-	if (sy0 < 0) { h += sy0; dy0 -= sy0; sy0 = 0; }
-	if (sx0 + w > source->width) { w = source->width - sx0; }
-	if (sy0 + h > source->height) { h = source->height - sy0; }
-	if (w <= 0 || h <= 0) {
-		return true; /* nothing to copy: the CPU path draws nothing either */
-	}
-	r = Rectangle_new(sx0, sy0, w, h);
-	p = Point_new(dx0, dy0);
-	/* wholly outside the target: Flash clips it to nothing. Canabalt copies every tile of its long
-	   buildings each frame, most of them off screen (2169 commands a frame on the 3DS, 10.7 ms
-	   recording + 15.6 ms GPU play). Sideways a margin is kept: the depth layers shift the right
-	   eye's picture (Stereo_dx, per-command dx) and can bring a column from just outside in. */
-	if (self != NULL && (dy0 >= self->height || dy0 + h <= 0 || dx0 >= self->width + OFF_TARGET_MARGIN ||
-		dx0 + w <= -OFF_TARGET_MARGIN)) {
+	if (!copy_cut(self, source, &r, &p)) {
 		return true;
 	}
 	if (source->solid && !source->gpuSurface) {
@@ -1496,6 +1578,7 @@ static bool copy_record(BitmapData *self, const BitmapData *source, Rectangle r,
 	}
 	c->tx = (float)(p.x - r.x), c->ty = (float)(p.y - r.y);
 	Matrix m = {1, 0, 0, 1, p.x - r.x, p.y - r.y};
+	tail.self = self, tail.source = source, tail.epoch = Gpu_epoch, tail.gen = source->gen, tail.at = Gpu_list.count - 1, tail.mergeAlpha = mergeAlpha;
 	stereo_extend(source, r, p);
 	if (current_target == NULL) {
 		reflection_after(source, NULL, &m);
@@ -1829,6 +1912,7 @@ bool Gpu_screenFilter(BitmapData *self)
 	   buffer are applied by the platform's present pass, at the recorded point */
 	if (self == Gpu_screen && Gpu_recording && Gpu_list.filterAt < 0) {
 		Gpu_list.filterAt = Gpu_list.count;
+		tail.at = -1;
 	}
 	return active(self);
 }
@@ -1839,11 +1923,20 @@ static void play_into(const GpuList *list, int from, int upto, BitmapData *dst, 
 static void play_image(const GpuCmd *c, BitmapData *dst, const BitmapData *src, float dx, bool opaque);
 
 /* after this command nothing is left of what was in the surface before (for both eyes) */
-static bool covers_surface(const GpuCmd *c, const BitmapData *surface)
+static bool covers_surface(const GpuList *list, const GpuCmd *c, const BitmapData *surface)
 {
+	if (c->op == GPUCMD_IMAGE && c->segN > 0) { /* copies that are pieces of one command (Gpu_copyJoins), or strips (smaller) */
+		for (int k = 0; k < c->segN && c->sw >= surface->width && c->sh >= surface->height; k++) {
+			GpuCmd one = Gpu_segCmd(list, c, k);
+			if (one.sw >= surface->width && one.sh >= surface->height && covers_surface(list, &one, surface)) {
+				return true;
+			}
+		}
+		return false;
+	}
 	float x = c->fx, y = c->fy, w = c->fw, h = c->fh, dx = c->dx;
 	if (c->op == GPUCMD_IMAGE) {
-		if (c->segN > 0 || c->a != 1 || c->b != 0 || c->c != 0 || c->d != 1 || c->src == NULL ||
+		if (c->a != 1 || c->b != 0 || c->c != 0 || c->d != 1 || c->src == NULL ||
 			!(c->blend == GPUBLEND_REPLACE || (c->blend == GPUBLEND_NORMAL && !c->src->transparent && c->tint[3] == 1))) {
 			return false;
 		}
@@ -1865,7 +1958,7 @@ bool Gpu_surfaceShifted(const GpuList *list, const BitmapData *surface)
 		if (c->target != surface) {
 			continue;
 		}
-		covered = covered || covers_surface(c, surface);
+		covered = covered || covers_surface(list, c, surface);
 		shifted = shifted || c->dx != 0;
 	}
 	return covered && shifted;

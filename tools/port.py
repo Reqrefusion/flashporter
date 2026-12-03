@@ -22,6 +22,7 @@ Every setting comes from port.json in the game folder (see docs/PORTING_GUIDE.md
 Exit code 0 = success, 1 = something failed (read the message, fix it, run again).
 """
 import argparse
+import hashlib
 import json
 import os
 import shutil
@@ -841,6 +842,67 @@ def host_exe(overrides=False):
     return BUILD / (NAME + tag + (".exe" if os.name == "nt" else ""))
 
 
+def show_msvc(text):
+    """cl prints every file name: only warnings and errors"""
+    shown = [l for l in text.splitlines() if (" error " in l or " warning " in l or "LNK" in l or "fatal" in l or ": error" in l)]
+    print("\n".join(shown[:80]))
+
+
+_msvc_env = None
+
+
+def msvc_env():
+    """the environment vcvars64.bat makes (asked once)"""
+    global _msvc_env
+    if _msvc_env is None:
+        out = subprocess.run('cmd /d /c call "%s" >nul && set' % vcvars(), capture_output=True, text=True, errors="replace").stdout
+        _msvc_env = dict(l.split("=", 1) for l in out.splitlines() if "=" in l[1:])
+        _msvc_env = {k.upper() if k.upper() == "PATH" else k: v for k, v in _msvc_env.items()}
+        if "PATH" not in _msvc_env:
+            fail("no environment from %s" % vcvars())
+    return _msvc_env
+
+
+def compile_changed(pairs, command, how, book, env=None):
+    """compiles the [(source, object)] whose source, headers or way of compiling (`how`: compiler and flags) are not the ones the
+    object was made from, as many at a time as there are processors. -> (what the compiler said, [sources that failed])
+    By their CONTENT, kept in the file `book`: file times let an old object pass for a new one when an older file was copied
+    over the engine's (2026-12-04). Any header: everything again."""
+    from concurrent.futures import ThreadPoolExecutor
+    h = hashlib.sha1(how.encode())
+    # every folder on the include path, and included .inc files: vendor/ was missing, a changed vendor
+    # header left the old objects in the .3dsx (audit DER-01, 2026-11-25)
+    headers = {f for d in ("as3", "flash", "platform", "vendor") for ext in ("*.h", "*.inc") for f in (ENG / d).rglob(ext)}
+    headers |= {f for ext in ("*.h", "*.inc") for f in (TR / "game").rglob(ext)}
+    for f in sorted(headers):
+        h.update(str(f).encode() + b"\0" + hashlib.sha1(f.read_bytes()).digest())
+    common = h.hexdigest()
+    try:
+        made = json.loads(book.read_text())
+    except (OSError, ValueError):
+        made = {}
+    keys = {o.name: hashlib.sha1((common + str(f)).encode() + f.read_bytes()).hexdigest() for f, o in pairs}
+    todo = [(f, o) for f, o in pairs if not o.exists() or made.get(o.name) != keys[o.name]]
+    for _f, o in todo: # stopped in the middle: these are not made
+        made.pop(o.name, None)
+    book.write_text(json.dumps(made))
+
+    def one(job):
+        return subprocess.run(command(*job), cwd=ROOT, env=env, capture_output=True, text=True, errors="replace")
+
+    said, bad = [], []
+    with ThreadPoolExecutor(max_workers=os.cpu_count() or 4) as pool:
+        for (f, o), r in zip(todo, pool.map(one, todo)):
+            said.append((r.stdout or "") + (r.stderr or ""))
+            if r.returncode == 0:
+                made[o.name] = keys[o.name]
+            else:
+                bad.append(f)
+    book.write_text(json.dumps(made))
+    print("compiled %d of %d files" % (len(todo), len(pairs)))
+    return "\n".join(s for s in said if s.strip()), bad
+
+
 def cmd_host(_a, overrides=True):
     cc = host_compiler()
     if cc is None:
@@ -853,28 +915,26 @@ def cmd_host(_a, overrides=True):
     if cc == "msvc":
         flags = ["/nologo", "/std:c11", "/O2", "/Z7", "/W1", "/wd4244", "/wd4267", "/wd4996", "/wd4305", "/D_CRT_SECURE_NO_WARNINGS",
                  f'/I"{vendor}"'] + ['/I"%s"' % d for d in include_roots()] + os.environ.get("PORT_CFLAGS", "").split()  # e.g. -DAS3_ALLOC_STATS (not /D...: Git Bash turns that into a path)
-        lines = ["@echo off", f'call "{vcvars()}" >nul']
-        objs = []
-        for f in files:
-            name = obj_name(f)
-            o = obj_dir / (name + ".obj")
-            objs.append(o)
-            # recompile only what changed (headers: any header newer than the object rebuilds everything)
-            lines.append(f'cl {" ".join(flags)} /c "{f}" /Fo"{o}" || exit /b 1')
+        env = msvc_env()
+        cl, link = (shutil.which(n, path=env["PATH"]) for n in ("cl", "link"))
+        if cl is None or link is None:
+            fail("cl / link not found in the environment of %s" % vcvars())
+        pairs = [(f, obj_dir / (obj_name(f) + ".obj")) for f in files]
+        objs = [o for _f, o in pairs]
+        text, bad = compile_changed(pairs, lambda f, o: '"%s" %s /c "%s" /Fo"%s"' % (cl, " ".join(flags), f, o), " ".join([cl] + flags),
+                                    obj_dir / "objects.json", env)
+        show_msvc(text)
+        if bad:
+            fail("PC build failed (see the errors above): %s" % bad[0])
         rsp = obj_dir / ("link_port.rsp" if out != host_exe() else "link.rsp")
         rsp.write_text("\n".join('"%s"' % o for o in objs) + "\n")
         # a fresh program database each link: link /DEBUG reuses the old one, which grew with every rebuild
         # until LNK1140 (Snailiad's reached 336 MB; a fresh one is 36 MB, 2026-11-27)
         pdb = out.with_suffix(".pdb")
-        lines.append(f'if exist "{pdb}" del "{pdb}"')
-        lines.append(f'link /nologo /DEBUG /INCREMENTAL:NO @"{rsp}" /OUT:"{out}" || exit /b 1')  # symbols: --profile (platform/host/sampler.c)
-        bat = obj_dir / ("build_port.bat" if out != host_exe() else "build.bat")
-        bat.write_text("\n".join(lines) + "\n")
-        r = subprocess.run([str(bat)], cwd=ROOT, capture_output=True, text=True, errors="replace")
-        text = (r.stdout or "") + (r.stderr or "")
-        # cl prints every file name: show only warnings/errors
-        shown = [l for l in text.splitlines() if (" error " in l or " warning " in l or "LNK" in l or "fatal" in l or ": error" in l)]
-        print("\n".join(shown[:80]))
+        pdb.unlink(missing_ok=True)
+        r = subprocess.run('"%s" /nologo /DEBUG /INCREMENTAL:NO @"%s" /OUT:"%s"' % (link, rsp, out), cwd=ROOT, env=env, capture_output=True, text=True,
+                           errors="replace")  # symbols: --profile (platform/host/sampler.c)
+        show_msvc((r.stdout or "") + (r.stderr or ""))
         if r.returncode != 0:
             fail("PC build failed (see the errors above)")
     else:
@@ -1140,32 +1200,13 @@ def cmd_build(_a):
                     f'-DPORT_DATA_ROOT="{data_root}"',
                     f"-I{ENG / 'vendor'}", *["-I%s" % d for d in include_roots()], f"-I{s / 'libctru/include'}", f"-I{s / 'portlibs/3ds/include'}"]
     flags += os.environ.get("PORT_CFLAGS", "").split()  # e.g. -DAS3_GC_CHECK (memory checks, see as3/as3gc.c)
-    # every folder on the include path, and included .inc files: vendor/ was missing, a changed vendor
-    # header left the old objects in the .3dsx (audit DER-01, 2026-11-25)
-    headers = [p for d in ("as3", "flash", "platform", "vendor") for ext in ("*.h", "*.inc") for p in (ENG / d).rglob(ext)]
-    headers += [p for ext in ("*.h", "*.inc") for p in (TR / "game").rglob(ext)]
-    newest_header = max(p.stat().st_mtime for p in headers)
-    stamp = work / "flags.txt"  # other flags than last time: compile everything again
-    if not stamp.exists() or stamp.read_text() != " ".join(flags):
-        newest_header = float("inf")
-        stamp.unlink(missing_ok=True)  # written again once everything compiled
-    objects = []
-    jobs = []
-    for src in sources("3ds", True):
-        obj = work / (obj_name(src) + ".o")
-        objects.append(obj)
-        if obj.exists() and obj.stat().st_mtime > max(src.stat().st_mtime, newest_header):
-            continue
-        jobs.append((src, subprocess.Popen([str(cc), *flags, "-c", str(src), "-o", str(obj)], cwd=ROOT)))
-        if len(jobs) >= (os.cpu_count() or 4):
-            for src_, p in jobs:
-                if p.wait() != 0:
-                    fail("3DS compile failed: %s" % src_)
-            jobs = []
-    for src_, p in jobs:
-        if p.wait() != 0:
-            fail("3DS compile failed: %s" % src_)
-    stamp.write_text(" ".join(flags))
+    pairs = [(src, work / (obj_name(src) + ".o")) for src in sources("3ds", True)]
+    objects = [o for _f, o in pairs]
+    text, bad = compile_changed(pairs, lambda f, o: [str(cc), *flags, "-c", str(f), "-o", str(o)], " ".join([str(cc)] + flags), work / "objects.json")
+    if text:
+        print(text)
+    if bad:
+        fail("3DS compile failed: %s" % bad[0])
     elf = work / f"{NAME}.elf"
     # a 500-object command line exceeds the Windows limit (WinError 206); use a response file
     rsp = work / "objects.rsp"

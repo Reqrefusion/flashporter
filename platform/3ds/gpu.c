@@ -113,6 +113,7 @@ typedef struct Tex {
 	struct Tex *prev, *next; /* texList: every live texture, for sweep_idle */
 	BitmapData *owner;     /* the bitmap whose bd->gpu this is (cleared with it: release_texture) */
 	uint32_t usedFrame;    /* renderFrame it was last drawn in */
+	uint32_t serial;       /* no two textures have the same one (the address of a freed one comes again) */
 } Tex;
 
 /* A texture lives as long as its bitmap, but a bitmap that is kept and never drawn again kept its
@@ -222,8 +223,8 @@ static uint32_t texCount, texBytes;
 /* SHARED TEXTURES: small pictures lie together in textures of 256x256. Flixel 2 has a frame bitmap for every sprite,
    so every sprite was another texture, and each change of texture ends citro2d's batch: a draw call of ~10 us. Mode:
    450 pictures a frame and eye, 9 ms each eye, 30 fps (Azahar, 2026-12-03). A place is 8 pixels on its grid (the GPU's
-   tiles), as large as the picture's own texture would be. Only what is drawn with whole pixels: one drawn smoothed or
-   turned gets a texture of its own (gpuWhole), it would read its neighbours at its edges. */
+   tiles), as large as the picture's own texture would be. One drawn smoothed gets a texture of its own (gpuWhole): it
+   would read its neighbours at its edges; a turned one is read from a little inside (TURNED_INSET). */
 #define SHARED_SIDE 256
 #define SHARED_CELLS (SHARED_SIDE / 8)
 #define SHARED_LARGEST 64 /* a picture's longest side */
@@ -736,7 +737,11 @@ static Tex *texture_upload_now(BitmapData *bd, int form)
 				ry[0] = 0, ry[1] = (int16_t)bd->height, rh[0] = ph;
 			}
 		}
+		static uint32_t serials;
 		t = calloc(1, sizeof *t);
+		if (t != NULL) {
+			t->serial = ++serials;
+		}
 		if (!t) {
 			return NULL;
 		}
@@ -1478,6 +1483,11 @@ static u32 premul(uint32_t argb, const Place *pl)
 /* textured quad: rectangle (sx,sy,sw,sh) of the command's source, found in a texture of
    size pw x ph whose pixel (0,0) is source pixel (ox,oy), mapped by the command's matrix */
 static bool quadNarrow; /* quad_tex of a narrow texture (rows_uniform) */
+/* A turned picture in a shared texture: its edge pixels may be read a hair outside it, where another picture lies. It is
+   read from this far (texels) inside its rectangle. (Turned pictures had textures of their own: Level Up!'s 130 turned
+   pieces a frame and eye were 130 changes of texture, 2.5 ms each eye, Azahar, 2026-12-04) */
+#define TURNED_INSET (1.0f / 16)
+static bool quadInset;
 
 /* one unturned, unmirrored quad as citro2d writes it; `first`: the first vertex of the first quad of its kind */
 static inline void strip_quad(float *restrict v, const float *restrict first, float x0, float y0, float x1, float y1, float u0, float v0,
@@ -1505,6 +1515,9 @@ static void quad(C3D_Tex *tex, int pw, int ph, float ox, float oy, const GpuCmd 
 	Tex3DS_SubTexture sub = {(u16)c->sw, (u16)c->sh, u / pw, 1.0f - v / ph, (u + c->sw) / pw, 1.0f - (v + c->sh) / ph};
 	if (quadNarrow) { /* one colour per row: the middle column */
 		sub.left = sub.right = 0.5f / pw;
+	} else if (quadInset) {
+		sub.left += TURNED_INSET / pw, sub.right -= TURNED_INSET / pw;
+		sub.top -= TURNED_INSET / ph, sub.bottom += TURNED_INSET / ph;
 	}
 	C2D_Image image = {tex, &sub};
 	float scaleX, scaleY, angle;
@@ -1540,7 +1553,7 @@ static void quad(C3D_Tex *tex, int pw, int ph, float ox, float oy, const GpuCmd 
 	bool drawn = C2D_DrawImage(image, &params, &tint);
 	run.on = false;
 	static int known; /* 1: citro2d writes a quad as strip_quad does, -1: it does not */
-	if (!drawn || known < 0 || angle != 0 || !(scaleX > 0 && scaleY > 0) || quadNarrow || c->smooth || pl->scale != 1 || pl->ox != 0 ||
+	if (!drawn || known < 0 || (angle != 0 ? known == 0 : !(scaleX > 0 && scaleY > 0)) || quadNarrow || c->smooth || pl->scale != 1 || pl->ox != 0 ||
 		pl->oy != 0 || pl->tint[0] != 1 || pl->tint[1] != 1 || pl->tint[2] != 1 || pl->tint[3] != 1 || !buffers_known()) {
 		return;
 	}
@@ -1573,14 +1586,15 @@ static int form_of(int mode);
    3D (Azahar, 2026-12-03). false: it takes the long way. */
 static bool quad_again(const GpuCmd *c, float dx)
 {
-	if (!run.on || c->blend != currentBlend || c->segN > 0 || c->smooth || c->src == NULL || c->b != 0 || c->c != 0 || !(c->a > 0) ||
-		!(c->d > 0) || !(c->sw > 0) || !(c->sh > 0)) {
+	bool turned = c->b != 0 || c->c != 0;
+	if (!run.on || c->blend != currentBlend || c->segN > 0 || c->smooth || c->src == NULL || (!turned && (!(c->a > 0) || !(c->d > 0))) ||
+		!(c->sw > 0) || !(c->sh > 0)) {
 		return false;
 	}
 	const BitmapData *bd = c->src;
 	Tex *t = bd->gpu;
 	if (t == NULL || bd->gpuSurface || bd->gpuView || bd->stageCanvas || bd->gpuGen != bd->gen || t->narrow || t->w != bd->width ||
-		t->h != bd->height || (t->split && bd->gpuWhole) || t->form != form_of(c->blend)) {
+		t->h != bd->height || (t->split && bd->gpuWhole) || t->form != form_of(c->blend) || (turned && t->shared == NULL)) {
 		return false;
 	}
 	C2dBuffers *b = &__C2Di_Context;
@@ -1607,14 +1621,77 @@ static bool quad_again(const GpuCmd *c, float dx)
 	profQuads[profEye]++;
 	float iw = 1.0f / (float)pg->tw, ih = 1.0f / (float)pg->th; /* powers of two: exact */
 	float u = c->sx - (px0 - (float)pg->xo), v = c->sy - (py0 - (float)pg->yo);
-	float x = c->a * c->sx + c->tx + dx, y = c->d * c->sy + c->ty;
-	strip_quad(b->vtx + at * 8, b->vtx + run.firstAt * 8, x, y, x + c->sw * c->a, y + c->sh * c->d, u * iw, 1.0f - v * ih, (u + c->sw) * iw,
-		1.0f - (v + c->sh) * ih);
+	if (turned) { /* the corners by the matrix: no angle, sine and cosine */
+		float x0 = c->a * c->sx + c->c * c->sy + c->tx + dx, y0 = c->b * c->sx + c->d * c->sy + c->ty;
+		float ax = c->a * c->sw, ay = c->b * c->sw, bx = c->c * c->sh, by = c->d * c->sh;
+		float *q = b->vtx + at * 8;
+		strip_quad(q, b->vtx + run.firstAt * 8, 0, 0, 0, 0, (u + TURNED_INSET) * iw, 1.0f - (v + TURNED_INSET) * ih, (u + c->sw - TURNED_INSET) * iw,
+			1.0f - (v + c->sh - TURNED_INSET) * ih);
+		q[0] = x0, q[1] = y0;
+		q[8] = x0 + ax, q[9] = y0 + ay;
+		q[16] = x0 + bx, q[17] = y0 + by;
+		q[24] = x0 + ax + bx, q[25] = y0 + ay + by;
+	} else {
+		float x = c->a * c->sx + c->tx + dx, y = c->d * c->sy + c->ty;
+		strip_quad(b->vtx + at * 8, b->vtx + run.firstAt * 8, x, y, x + c->sw * c->a, y + c->sh * c->d, u * iw, 1.0f - v * ih, (u + c->sw) * iw,
+			1.0f - (v + c->sh) * ih);
+	}
 	u16 *i = b->idx + ix;
 	i[0] = (u16)at, i[1] = (u16)(at + 2), i[2] = (u16)(at + 1), i[3] = (u16)(at + 1), i[4] = (u16)(at + 2), i[5] = (u16)(at + 3);
 	run.vtx = b->vtxPos = at + 4;
 	run.idx = b->idxPos = ix + 6;
 	return true;
+}
+
+/* THE PIECES OF A COMMAND (Gpu_copyJoins: a tile map's tiles) from piece k on, written behind the last quad, which came from the
+   same texture with the same tint and blend: the arithmetic of quad_again, with what all share found once. Returns the first
+   piece it could not write (another page of the sheet, the buffer is full): that one takes the long way */
+static int segs_again(const GpuCmd *c, Tex *t, int k, int eye, bool shifted)
+{
+	C2dBuffers *b = &__C2Di_Context;
+	if (!run.on || c->blend != currentBlend || c->smooth || c->c != 0 || !(c->d > 0) || t->narrow || b->vtxPos != run.vtx || b->idxPos != run.idx ||
+		c->tint[0] != run.tint[0] || c->tint[1] != run.tint[1] || c->tint[2] != run.tint[2] || c->tint[3] != run.tint[3]) {
+		return k;
+	}
+	u32 at = b->vtxPos, ix = b->idxPos;
+	float first[8];
+	memcpy(first, b->vtx + run.firstAt * 8, sizeof first);
+	int begun = k, page = -1;
+	float px0 = 0, py0 = 0, px1 = 0, py1 = 0, ox = 0, oy = 0, iw = 0, ih = 0;
+	for (const GpuSeg *g = &Gpu_list.segs[c->seg0 + k]; k < c->segN; k++, g++) {
+		if (g->b != 0 || !(g->a > 0) || !(g->sw > 0) || !(g->sh > 0) || at + 4 > b->vtxSize || ix + 6 > b->idxSize) {
+			break;
+		}
+		if (page < 0 || g->sx < px0 || g->sy < py0 || g->sx + g->sw > px1 || g->sy + g->sh > py1) {
+			int col = 0, row = 0;
+			while (col + 1 < t->cols && g->sx >= t->colX[col + 1])
+				col++;
+			while (row + 1 < t->rows && g->sy >= t->rowY[row + 1])
+				row++;
+			page = row * t->cols + col;
+			if (tex_of(t, page) != run.tex) {
+				break;
+			}
+			const Page *pg = &t->page[page];
+			px0 = t->colX[col], py0 = t->rowY[row];
+			px1 = col == t->cols - 1 ? px0 + (float)pg->pw : t->colX[col + 1], py1 = row == t->rows - 1 ? py0 + (float)pg->ph : t->rowY[row + 1];
+			ox = px0 - (float)pg->xo, oy = py0 - (float)pg->yo;
+			iw = 1.0f / (float)pg->tw, ih = 1.0f / (float)pg->th; /* powers of two: exact */
+			if (g->sx < px0 || g->sy < py0 || g->sx + g->sw > px1 || g->sy + g->sh > py1) {
+				break; /* across two pages */
+			}
+		}
+		float u = g->sx - ox, v = g->sy - oy;
+		float x = g->a * g->sx + g->tx + (shifted && eye ? (float)g->dx : 0), y = c->d * g->sy + g->ty;
+		strip_quad(b->vtx + at * 8, first, x, y, x + g->sw * g->a, y + g->sh * c->d, u * iw, 1.0f - v * ih, (u + g->sw) * iw, 1.0f - (v + g->sh) * ih);
+		u16 *i = b->idx + ix;
+		i[0] = (u16)at, i[1] = (u16)(at + 2), i[2] = (u16)(at + 1), i[3] = (u16)(at + 1), i[4] = (u16)(at + 2), i[5] = (u16)(at + 3);
+		at += 4, ix += 6;
+	}
+	run.vtx = b->vtxPos = at;
+	run.idx = b->idxPos = ix;
+	profQuads[profEye] += (uint32_t)(k - begun);
+	return k;
 }
 
 static void set_filter(C3D_Tex *tex, bool *state, bool smooth)
@@ -1661,8 +1738,9 @@ static void quad_tex(Tex *t, const GpuCmd *c, float dx, const Place *pl)
 				set_filter(tex, &t->page[t->folded ? 0 : r * t->cols + k].smooth, c->smooth);
 			}
 			quadNarrow = t->narrow;
+			quadInset = t->shared != NULL && (c->b != 0 || c->c != 0);
 			quad(tex, pg->tw, pg->th, px0 - (float)pg->xo, py0 - (float)pg->yo, &piece, dx, pl);
-			quadNarrow = false;
+			quadNarrow = quadInset = false;
 		}
 }
 
@@ -1797,6 +1875,9 @@ static void image(const GpuCmd *c, float dx, const Place *pl, int eye, bool shif
 
 static void image_now(const GpuCmd *c, float dx, const Place *pl, int eye, bool shifted)
 {
+	if (pl->scale != 1 || pl->ox != 0 || pl->oy != 0 || pl->tint[0] != 1 || pl->tint[1] != 1 || pl->tint[2] != 1 || pl->tint[3] != 1) {
+		run.on = false; /* (segs_again writes the numbers of a plain place) */
+	}
 	blend(c->blend);
 	int n = c->segN > 0 ? c->segN : 1;
 	GpuCmd buf;
@@ -1857,12 +1938,16 @@ static void image_now(const GpuCmd *c, float dx, const Place *pl, int eye, bool 
 		}
 		if (c->smooth) {
 			c->src->gpuWhole = true; /* drawn smoothed: one texture, no seams (see PAGE) */
-		} else if ((c->b != 0 || c->c != 0) && c->src->width <= SHARED_LARGEST && c->src->height <= SHARED_LARGEST) {
-			c->src->gpuWhole = true; /* turned: not in a shared texture (SHARED) */
 		}
 		Tex *t = texture_as(c->src, form_of(c->blend));
 		if (t != NULL) {
 			for (int i = 0; i < n; i++) {
+				if (c->segN > 0) { /* the first one puts the texture and the state in place, the others follow it */
+					i = segs_again(c, t, i, eye, shifted);
+					if (i >= n) {
+						break;
+					}
+				}
 				const GpuCmd *q = piece_of(c, i, dx, shifted, eye, &buf, &d);
 				quad_tex(t, q, d, pl);
 			}
@@ -1971,7 +2056,9 @@ static void surface_cmd(const GpuCmd *c, Target *s, int eye)
 	float dx = eye ? c->dx : 0; /* a surface filled again for the right eye (eye_shifted) */
 	if (c->op == GPUCMD_FILL) {
 		room(1);
-		blend(100);
+		if (currentBlend != GPUBLEND_NORMAL || (c->color >> 24) != 0xFF) { /* (an opaque colour replaces what is below it there too) */
+			blend(100);
+		}
 		C2D_DrawRectSolid(c->fx + dx, c->fy, 0.5f, c->fw, c->fh, premul(c->color, &plain));
 	} else if (c->op == GPUCMD_IMAGE) {
 		if (!quad_again(c, dx)) {
@@ -2608,6 +2695,121 @@ static void show_surfaces(void)
 	lower.fresh = false;
 }
 
+/* THE LOWER SCREEN'S PICTURE STAYS WHILE NOTHING IN IT CHANGES. A game's own lower screen (PortHooks_drawBottom) is recorded
+   anew every frame, mostly the same commands with the same pictures: they were all drawn again (Level Up!: 1 ms a frame).
+   `kept`: the commands it was drawn from, with the texture each picture had and the pixels that were in it. */
+static struct Kept {
+	GpuCmd c;
+	uint32_t serial, gen;
+} *kept;
+static GpuSeg *keptSegs;
+static int keptCount = -1, keptCap, keptSegCap, keptAge; /* count -1: the picture is not known */
+#define KEPT_FRAMES 60 /* drawn at least this often all the same */
+uint32_t Gpu3ds_lowerKept;
+
+static bool lower_cmd(const GpuCmd *c, const BitmapData *view)
+{
+	return c->target == NULL && c->view == view;
+}
+
+/* the picture of command c is a plain texture that holds its pixels: which one (0: it is not, its picture may change unseen) */
+static uint32_t lower_serial(const GpuCmd *c)
+{
+	const BitmapData *bd = c->src;
+	const Tex *t = bd != NULL ? bd->gpu : NULL;
+	return t == NULL || bd->gpuSurface || bd->gpuView || bd->stageCanvas || bd->gpuGen != bd->gen ? 0 : t->serial;
+}
+
+static bool lower_same(const GpuList *list, const BitmapData *view)
+{
+	if (keptCount < 0 || ++keptAge >= KEPT_FRAMES) {
+		return false;
+	}
+	int n = 0, s = 0;
+	for (int i = 0; i < list->count; i++) {
+		const GpuCmd *c = &list->cmds[i];
+		if (!lower_cmd(c, view)) {
+			continue;
+		}
+		if (n >= keptCount) {
+			return false;
+		}
+		const struct Kept *k = &kept[n++];
+		GpuCmd is = *c;
+		is.seg0 = 0; /* (where the pieces are in this frame's list) */
+		if (memcmp(&is, &k->c, sizeof is) != 0) {
+			return false;
+		}
+		if (c->op == GPUCMD_IMAGE && (lower_serial(c) != k->serial || c->src->gen != k->gen)) {
+			return false;
+		}
+		if (c->segN > 0) {
+			if (memcmp(&list->segs[c->seg0], &keptSegs[s], sizeof(GpuSeg) * (size_t)c->segN) != 0) {
+				return false;
+			}
+			s += c->segN;
+		}
+	}
+	if (n != keptCount) {
+		return false;
+	}
+	for (int i = 0; i < list->count; i++) /* shown, so not idle (sweep_idle) */
+		if (lower_cmd(&list->cmds[i], view) && list->cmds[i].op == GPUCMD_IMAGE) {
+			((Tex *)list->cmds[i].src->gpu)->usedFrame = renderFrame;
+		}
+	return true;
+}
+
+/* after it was drawn: remember from what */
+static void lower_keep(const GpuList *list, const BitmapData *view)
+{
+	int n = 0, s = 0;
+	keptCount = -1, keptAge = 0;
+	for (int i = 0; i < list->count; i++)
+		if (lower_cmd(&list->cmds[i], view)) {
+			n++, s += list->cmds[i].segN > 0 ? list->cmds[i].segN : 0;
+		}
+	if (n > keptCap) {
+		struct Kept *more = realloc(kept, sizeof *more * (size_t)(n + 64));
+		if (more == NULL) {
+			return;
+		}
+		kept = more, keptCap = n + 64;
+	}
+	if (s > keptSegCap) {
+		GpuSeg *more = realloc(keptSegs, sizeof *more * (size_t)(s + 64));
+		if (more == NULL) {
+			return;
+		}
+		keptSegs = more, keptSegCap = s + 64;
+	}
+	n = s = 0;
+	for (int i = 0; i < list->count; i++) {
+		const GpuCmd *c = &list->cmds[i];
+		if (!lower_cmd(c, view)) {
+			continue;
+		}
+		struct Kept *k = &kept[n++];
+		memcpy(&k->c, c, sizeof *c);
+		k->c.seg0 = 0;
+		k->serial = k->gen = 0;
+		if (c->op == GPUCMD_IMAGE) {
+			k->serial = lower_serial(c);
+			if (k->serial == 0) {
+				return; /* a surface, a camera's picture: drawn every frame */
+			}
+			k->gen = c->src->gen;
+		} else if (c->op != GPUCMD_FILL) {
+			return;
+		}
+		if (c->segN > 0) {
+			memcpy(&keptSegs[s], &list->segs[c->seg0], sizeof(GpuSeg) * (size_t)c->segN);
+			s += c->segN;
+		}
+	}
+	keptCount = n;
+}
+
 void Gpu3ds_render(const GpuList *list, bool game, const BitmapData *bottomView)
 {
 	Gpu3ds_uploadedBytes = earlyBytes;
@@ -2631,7 +2833,9 @@ void Gpu3ds_render(const GpuList *list, bool game, const BitmapData *bottomView)
 	}
 	prof_to(PROF_OTHER);
 	profEye = 0;
-	if (bottomView != NULL && lower.target != NULL) {
+	if (bottomView != NULL && lower.target != NULL && !lower.fresh && !Gpu3ds_showSurfaces && lower_same(list, bottomView)) {
+		Gpu3ds_lowerKept++;
+	} else if (bottomView != NULL && lower.target != NULL) {
 		static const Place plain = {0, 0, 1, {1, 1, 1, 1}};
 		prof_to(PROF_BOTTOM);
 		begin(lower.target);
@@ -2643,10 +2847,12 @@ void Gpu3ds_render(const GpuList *list, bool game, const BitmapData *bottomView)
 		blend(GPUBLEND_NORMAL);
 		lower.fresh = false;
 		for (int i = 0; i < list->count; i++)
-			if (list->cmds[i].target == NULL && list->cmds[i].view == bottomView) {
+			if (list->cmds[i].target == NULL && list->cmds[i].view == bottomView &&
+				(list->cmds[i].op != GPUCMD_IMAGE || !quad_again(&list->cmds[i], 0))) {
 				draw_cmd(&list->cmds[i], 0, &plain, 0);
 			}
 		C2D_Flush();
+		lower_keep(list, bottomView);
 		prof_to(PROF_OTHER);
 	}
 	if (Gpu3ds_showSurfaces && lower.target != NULL) {

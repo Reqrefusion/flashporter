@@ -168,7 +168,7 @@ def write_main(tests):
              "static void count_final(void *p) { (void)p; finalsRun++; }",
              "/* the stack below the caller zeroed: pointers a returned function left there (the scan is conservative) */",
              "static TEST_NOINLINE void scrub_stack(void) { volatile char pad[32768]; for (int i = 0; i < (int)sizeof pad; i++) pad[i] = 0; }",
-             "/* @bake_idle (code scan KS-59): a frame that bakes one layer (a draw with a clip); the layer's address, hidden */", "static TEST_NOINLINE uintptr_t bake_one_hidden(void)", "{", "	BitmapData *screen = BitmapData_new(8, 8, true, 0xFF000000u);", "	BitmapData_pixelsNow(screen);", "	BitmapData *src = BitmapData_new(4, 4, true, 0xFF808080u);", "	BitmapData_pixelsNow(src);", "	BitmapData_setPixel32(src, 0, 0, 0xFF123456u);", "	Gpu_beginFrame(screen);", "	Gpu_recording = true;", "	Rectangle clip = Rectangle_new(0, 0, 2, 2);", "	BitmapData_draw(screen, src, NULL, NULL, NULL, &clip, false);", "	uintptr_t layer = Gpu_list.count > 0 && Gpu_list.cmds[Gpu_list.count - 1].src != src ? (uintptr_t)Gpu_list.cmds[Gpu_list.count - 1].src ^ STALE_MASK : 0;", "	Gpu_recording = false;", "	Gpu_playSoftware(&Gpu_list, screen, false);", "	Gpu_beginFrame(screen); /* the list lets go of it */", "	return layer;", "}",
+             "/* @bake_idle (code scan KS-59): a frame that bakes one layer (a draw with colour offsets); the layer's address, hidden */", "static TEST_NOINLINE uintptr_t bake_one_hidden(void)", "{", "	BitmapData *screen = BitmapData_new(8, 8, true, 0xFF000000u);", "	BitmapData_pixelsNow(screen);", "	BitmapData *src = BitmapData_new(4, 4, true, 0xFF808080u);", "	BitmapData_pixelsNow(src);", "	BitmapData_setPixel32(src, 0, 0, 0xFF123456u);", "	Gpu_beginFrame(screen);", "	Gpu_recording = true;", "	ColorTransform ct = ColorTransform_new(1, 1, 1, 1, 40, 0, 0, 0);", "	BitmapData_draw(screen, src, NULL, &ct, NULL, NULL, false);", "	uintptr_t layer = Gpu_list.count > 0 && Gpu_list.cmds[Gpu_list.count - 1].src != src ? (uintptr_t)Gpu_list.cmds[Gpu_list.count - 1].src ^ STALE_MASK : 0;", "	Gpu_recording = false;", "	Gpu_playSoftware(&Gpu_list, screen, false);", "	Gpu_beginFrame(screen); /* the list lets go of it */", "	return layer;", "}",
              "static TEST_NOINLINE void make_finals(int from, int to)", "{",
              "	for (int i = from; i < to; i++) { void *b = as3_gc_alloc(32, 0); as3_gc_set_finalizer(b, count_final); }", "}",
              "static TEST_NOINLINE uintptr_t big_young_hidden(void)", "{",
@@ -1149,6 +1149,58 @@ def write_main(tests):
               "\t\t}",
               "\t\tif (bad) { printf(\"%d bad\\n\", bad); return 1; }",
               "\t\tprintf(\"ok\\n\");", "\t\treturn 0;", "\t}"]
+    # flash/gpu.c Gpu_copyJoins (2026-12-03): copies of one sheet into one picture, one after the other, are pieces of one command.
+    # The same random copies with and without it, in both eyes: the same pictures. Between them the sheet is written, another
+    # one is copied, the shift changes, copies cover the whole picture or lie outside, and a copy of the picture is taken
+    lines += ["\tif (strcmp(argv[1], \"@gfx_pieces\") == 0) {",
+              "\t\tBitmapData *sheet[3], *screen = BitmapData_new(96, 64, false, 0xFF000000u), *eye[2][2];",
+              "\t\tuint32_t rnd = 12345;",
+              "\t\t#define R(n) ((int)((rnd = rnd * 1103515245u + 12345u) >> 16 & 0x7FFF) % (n))",
+              "\t\tfor (int i = 0; i < 3; i++) {",
+              "\t\t\tsheet[i] = BitmapData_new(i == 2 ? 100 : 64, i == 2 ? 70 : 16, i != 1, 0);",
+              "\t\t\tfor (int y = 0; y < sheet[i]->height; y++) for (int x = 0; x < sheet[i]->width; x++) BitmapData_setPixel32(sheet[i], x, y, R(4) == 0 ? 0 : (R(3) == 0 ? 0x80000000u : 0xFF000000u) | (uint32_t)(R(256) << 16 | R(256) << 8 | R(256)));",
+              "\t\t}",
+              "\t\tfor (int k = 0; k < 4; k++) eye[k / 2][k % 2] = BitmapData_new(96, 64, false, 0xFF000000u);",
+              "\t\tint bad = 0, joined = 0, most = 0, least = 0;",
+              "\t\tfor (int round = 0; round < 300; round++) {",
+              "\t\t\tuint32_t seed = rnd;",
+              "\t\t\tBitmapData *before = BitmapData_new(64, 16, true, 0);",
+              "\t\t\tBitmapData_copyPixels(before, sheet[0], Rectangle_new(0, 0, 64, 16), Point_new(0, 0), false);",
+              "\t\t\tfor (int way = 0; way < 2; way++) {",
+              "\t\t\t\trnd = seed; Gpu_noPieces = way == 0;",
+              "\t\t\t\tBitmapData_copyPixels(sheet[0], before, Rectangle_new(0, 0, 64, 16), Point_new(0, 0), false);",
+              "\t\t\t\tBitmapData *canvas = BitmapData_new(96, 64, true, 0), *taken = BitmapData_new(96, 64, true, 0);",
+              "\t\t\t\tcanvas->gpuSurface = true; canvas->gpuAuto = true; canvas->stageCanvas = true;",
+              "\t\t\t\tGpu_autoSurfaces = true;",
+              "\t\t\t\tGpu_beginFrame(screen); Gpu_recording = true;",
+              "\t\t\t\tBitmapData_fillRect(canvas, Rectangle_new(0, 0, 96, 64), 0xFF204060u);",
+              "\t\t\t\tint n = 20 + R(60), from = R(3); bool merge = R(2) != 0;",
+              "\t\t\t\tfor (int i = 0; i < n; i++) {",
+              "\t\t\t\t\tint what = R(40);",
+              "\t\t\t\t\tif (what == 0) BitmapData_fillRect(sheet[0], Rectangle_new(R(50), R(10), 5, 5), 0xFF00FF00u);",
+              "\t\t\t\t\tif (what == 1) BitmapData_copyPixels(taken, canvas, Rectangle_new(0, 0, 96, 64), Point_new(0, 0), false);",
+              "\t\t\t\t\tif (what == 2) BitmapData_copyPixels(canvas, taken, Rectangle_new(0, 0, 40, 30), Point_new(R(60), R(40)), true);",
+              "\t\t\t\t\tif (what == 3 || what == 4) Stereo_dx = R(9) - 4;",
+              "\t\t\t\t\tif (what == 5) merge = !merge;",
+              "\t\t\t\t\tif (what >= 6 && what <= 9) from = R(3);",
+              "\t\t\t\t\tif (what == 10) BitmapData_copyPixels(canvas, sheet[2], Rectangle_new(0, 0, 100, 70), Point_new(0, 0), false);",
+              "\t\t\t\t\tBitmapData_copyPixels(canvas, sheet[from], Rectangle_new(R(9) * 8 - 4 + R(2) * 0.5, R(3) * 8 - 4, 8 + R(9), 8), Point_new(R(120) - 16 + R(2) * 0.25, R(80) - 10), merge);",
+              "\t\t\t\t}",
+              "\t\t\t\tStereo_dx = 0;",
+              "\t\t\t\tBitmapData_draw(screen, canvas, NULL, NULL, NULL, NULL, false);",
+              "\t\t\t\tGpu_recording = false;",
+              "\t\t\t\tif (way) least += Gpu_list.count, joined += Gpu_list.segCount; else most += Gpu_list.count;",
+              "\t\t\t\tfor (int e = 0; e < 2; e++) { BitmapData_fillRect(eye[way][e], Rectangle_new(0, 0, 96, 64), 0xFF000000u); Gpu_playSoftware(&Gpu_list, eye[way][e], e != 0); }",
+              "\t\t\t}",
+              "\t\t\tfor (int e = 0; e < 2; e++) {",
+              "\t\t\t\tint differ = 0;",
+              "\t\t\t\tfor (int y = 0; y < 64; y++) for (int x = 0; x < 96; x++) differ += BitmapData_getPixel32(eye[0][e], x, y) != BitmapData_getPixel32(eye[1][e], x, y);",
+              "\t\t\t\tif (differ && bad++ < 6) printf(\"round %d, %s eye: %d pixels differ\\n\", round, e ? \"right\" : \"left\", differ);",
+              "\t\t\t}",
+              "\t\t}",
+              "\t\tGpu_noPieces = false;",
+              "\t\tif (bad || least * 2 > most || joined < 3000) { printf(\"%d bad; %d commands instead of %d, %d pieces\\n\", bad, least, most, joined); return 1; }",
+              "\t\tprintf(\"ok\\n\");", "\t\treturn 0;", "\t}"]
     # platform/common/pen.c (2026-12-03): the stylus as a mouse, frame by frame: . = button up and the mouse elsewhere or
     # resting, o = over (a touch, the button up), D = down; the digit is where the mouse is
     lines += ["\tif (strcmp(argv[1], \"@pen\") == 0) {",
@@ -1671,7 +1723,7 @@ def run_pool_checks():
     env = dict(os.environ, FLASH_PACK_CHECK="1")
     cases = inflate_cases()
     runs = [(exe, ["@pack_dead"]), (exe, ["@pack_view"]), (exe, ["@pack_age"]), (exe, ["@gfx02"]), (exe, ["@gc_paced"]), (exe, ["@save_old"]), (exe, ["@save_queue"]), (exe, ["@inflate", str(cases)]), (exe, ["@list_tail"]),
-            (exe, ["@gc_young_marking"]), (exe, ["@gc_young_final"]), (exe, ["@gfx_gradient"]), (exe, ["@draw_same"]), (exe, ["@gc_minor_pace"]), (exe, ["@gfx_canvas_again"]), (exe, ["@gfx_canvas_back"]), (exe, ["@gfx_canvas_pixels"]), (exe, ["@stereo_canvas"]), (exe, ["@stereo_cleared"]), (exe, ["@stereo_ripple"]), (exe, ["@floor_same"]), (exe, ["@blend_same"]), (exe, ["@xml_same"]), (exe, ["@play_log"]), (exe, ["@pen"]), (exe, ["@map_view"]), (exe, ["@gfx_turned"]), (exe, ["@gfx_clip"]), (exe, ["@gfx_copy_outside"]), (exe, ["@gfx_canvas_early"]), (exe, ["@noise_same"]), (exe, ["@rows_uniform"]), (exe, ["@gfx_strip_shared"]), (exe, ["@gfx_ripple"]), (exe, ["@blend_div"]), (exe, ["@pack_same"]),
+            (exe, ["@gc_young_marking"]), (exe, ["@gc_young_final"]), (exe, ["@gfx_gradient"]), (exe, ["@draw_same"]), (exe, ["@gc_minor_pace"]), (exe, ["@gfx_canvas_again"]), (exe, ["@gfx_canvas_back"]), (exe, ["@gfx_canvas_pixels"]), (exe, ["@stereo_canvas"]), (exe, ["@stereo_cleared"]), (exe, ["@stereo_ripple"]), (exe, ["@floor_same"]), (exe, ["@blend_same"]), (exe, ["@xml_same"]), (exe, ["@play_log"]), (exe, ["@pen"]), (exe, ["@map_view"]), (exe, ["@gfx_turned"]), (exe, ["@gfx_clip"]), (exe, ["@gfx_pieces"]), (exe, ["@gfx_copy_outside"]), (exe, ["@gfx_canvas_early"]), (exe, ["@noise_same"]), (exe, ["@rows_uniform"]), (exe, ["@gfx_strip_shared"]), (exe, ["@gfx_ripple"]), (exe, ["@blend_div"]), (exe, ["@pack_same"]),
             (exe, ["@ct_small"]), (exe, ["@find_nopage"]), (exe, ["@dstack"]), (exe, ["@bytes_self"]), (exe, ["@list_source"]), (exe, ["@weak_full"]), (exe, ["@final_full"]), (exe, ["@gc_table_reserve"]), (exe, ["@heap_region"]), (exe, ["@gc_grow_twice"]), (exe, ["@gfx_tint_settle"]), (exe, ["@embed_damaged"]), (exe, ["@view_tint"]), (exe, ["@bake_idle"]), (exe, ["@ripple_five"]), (exe, ["@ripple_bands"]), (exe, ["@gfx_copymask"]), (exe, ["@gfx_frame_view"]), (exe, ["@gfx_surface_alias"])]
     if ASAN:  # the decoder under the address sanitizer too; and the read of a freed big block (only it sees that)
         runs.append((WORK / "as2c_tests.exe", ["@inflate", str(cases)]))

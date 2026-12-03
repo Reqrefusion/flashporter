@@ -144,6 +144,9 @@ bool Gpu_gradientStripRoom(void); /* one more strip fits in this frame */
 void Gpu_stageBitmap(BitmapData *bd);
 /* a copy into a recorded picture that lands wholly beside it (gpu.c copy_record culls it, after a long way there) */
 bool Gpu_copyOutside(const BitmapData *self, const Rectangle *r, const Point *p);
+/* a copy like the last recorded one becomes a piece of that command (flash/gpu.c); false: the usual way */
+extern bool Gpu_noPieces; /* every copy a command of its own (tests, to compare) */
+bool Gpu_copyJoins(BitmapData *self, const BitmapData *source, const Rectangle *r, const Point *p, bool mergeAlpha);
 bool Gpu_records(const BitmapData *bd);
 /* not a Flash call: the "downsample" screen effect that games write with getPixel32/setPixel32
    loops over the camera buffer (too slow on the console, and the buffer is not in memory there).

@@ -6,6 +6,7 @@
         every game translated WITH ITS OWN Flixel (docs/PORTING_GUIDE.md), with this FlashPorter (port.py
         --game): writes only translated/, build/translated/ and release/<name>-tr.3dsx of each game
   python tools/all_games.py --only kingdomgen,canabalt check     some games only
+  python tools/all_games.py --jobs 1 check                       one game after the other (default: 4 at a time; with azahar always 1)
 
 A game folder is any folder beside flashporter that has a port.json and the ActionScript of a Flixel game
 (original_swf/scripts or original/). Use this after every change here. The result table at the end
@@ -14,7 +15,9 @@ says which game failed at which step.
 import argparse
 import subprocess
 import sys
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ENGINE = Path(__file__).resolve().parent.parent
@@ -41,6 +44,7 @@ def main():
     ap.add_argument("--mode", choices=("translated",), default="translated", help="the only mode (kept for the commands' habit)")
     ap.add_argument("--only", help="comma-separated game folder names without -3ds")
     ap.add_argument("--base", action="store_true", help="every game without its port/ overrides (port.py --base)")
+    ap.add_argument("--jobs", type=int, default=4, help="games at a time")
     ap.add_argument("steps", nargs="+")
     a = ap.parse_args()
     if "sync-engine" in a.steps:
@@ -59,21 +63,30 @@ def main():
         print("no game to run the steps on")
         return 1
     results = []
-    for game in games:
+    lock = threading.Lock()
+
+    def one(game):
         for step in a.steps:
             # azahar: every game frozen at frame 300 (its screens saved next to the PC pictures), stopped
             # early when it hangs or crashes
             extra = ["--freeze", "300", "--wait", "180", "--stall", "45"] if step == "azahar" else []
-            cmd, cwd = [sys.executable, str(ENGINE / "tools/port.py"), "--game", str(game), "--mode", "translated"] + (["--base"] if a.base else []) + [step] + extra, ENGINE
+            cmd = [sys.executable, str(ENGINE / "tools/port.py"), "--game", str(game), "--mode", "translated"] + (["--base"] if a.base else []) + [step] + extra
             t0 = time.time()
-            r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, errors="replace")
+            r = subprocess.run(cmd, cwd=ENGINE, capture_output=True, text=True, errors="replace")
             ok = r.returncode == 0
-            results.append((game.name, step, ok))
-            print("%-22s %-12s %-6s %5.0f s" % (game.name, step, "ok" if ok else "FAILED", time.time() - t0), flush=True)
+            with lock:
+                results.append((game.name, step, ok))
+                print("%-22s %-12s %-6s %5.0f s" % (game.name, step, "ok" if ok else "FAILED", time.time() - t0), flush=True)
+                if not ok:
+                    print((r.stdout or "")[-1500:])
+                    print((r.stderr or "")[-1500:], flush=True)
             if not ok:
-                print((r.stdout or "")[-1500:])
-                print((r.stderr or "")[-1500:])
                 break
+
+    # the biggest first: at the end they would run alone
+    size = {g: sum(f.stat().st_size for f in (g / "build/translated/host").glob("*.obj")) for g in games}
+    with ThreadPoolExecutor(max_workers=1 if "azahar" in a.steps else max(1, a.jobs)) as pool:
+        list(pool.map(one, sorted(games, key=lambda g: (-size[g], g.name))))
     failed = [x for x in results if not x[2]]
     print("\n%d games, %d failures%s" % (len(games), len(failed), "".join("\n  %s: %s" % (g, s) for g, s, _ in failed)))
     return 1 if failed else 0

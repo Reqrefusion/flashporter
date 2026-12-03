@@ -1985,6 +1985,9 @@ void BitmapData_copyPixels(BitmapData *self, const BitmapData *source, Rectangle
 		return;
 	}
 	FLASH_PROF(FLASH_PROF_COPY, self, source);
+	if (Gpu_copyJoins(self, source, &sourceRect, &destPoint, mergeAlpha)) {
+		return;
+	}
 	if (source == self && destPoint.x == sourceRect.x && destPoint.y == sourceRect.y) {
 		return; /* a bitmap copied onto itself in place: nothing changes */
 	}

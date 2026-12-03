@@ -23,6 +23,7 @@ extern bool Gpu3ds_showSurfaces;
    Can be called without Gpu3ds_render: the last pictures stay (pause). */
 void Gpu3ds_present(C3D_RenderTarget *top, C3D_RenderTarget *topRight, C3D_RenderTarget *bottom, bool stretch, bool mirror);
 extern uint32_t Gpu3ds_uploadedBytes;
+extern uint32_t Gpu3ds_lowerKept; /* frames whose lower screen was the last one's: not drawn again (runtime.log) */
 /* linear memory (textures, sounds) with room made for it (gpu.c linear_give): NULL only when nothing idle is left */
 void *Gpu3ds_linearAlloc(size_t bytes);
 extern uint32_t Gpu3ds_gaveTextures, Gpu3ds_gaveSounds, Gpu3ds_compactions; /* given back for that so far; textures put together (runtime.log) */

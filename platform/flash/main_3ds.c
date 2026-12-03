@@ -557,12 +557,12 @@ static void gpu_dump(FILE *log, const GpuList *list, uint32_t frame)
 	for (int i = 0; i < list->count; i++) {
 		const GpuCmd *c = &list->cmds[i];
 		const BitmapData *t = c->target, *s = c->src;
-		fprintf(log, "  %3d op %d blend %d into %s %dx%d (%p) view %p from %s %dx%d (%p%s%s) rect %.0f,%.0f %.0fx%.0f m %.2f %.2f %.2f %.2f %.0f,%.0f tint %.2f %.2f %.2f %.2f color %08lx fill %.0f,%.0f %.0fx%.0f dx %d\n",
+		fprintf(log, "  %3d op %d blend %d into %s %dx%d (%p) view %p from %s %dx%d (%p%s%s) rect %.0f,%.0f %.0fx%.0f m %.2f %.2f %.2f %.2f %.0f,%.0f tint %.2f %.2f %.2f %.2f color %08lx fill %.0f,%.0f %.0fx%.0f dx %d pieces %d\n",
 			i, c->op, c->blend, t ? "surface" : "screen", t ? (int)t->width : 0, t ? (int)t->height : 0, (const void *)t,
 			(const void *)c->view, s ? (s->gpuSurface ? "surface" : s->gpuView ? "view" : "bitmap") : "-", s ? (int)s->width : 0,
 			s ? (int)s->height : 0, (const void *)s, s && s->transparent ? " transparent" : "", s && s->solid ? " solid" : "",
 			c->sx, c->sy, c->sw, c->sh, c->a, c->b, c->c, c->d, c->tx, c->ty, c->tint[0], c->tint[1], c->tint[2], c->tint[3],
-			(unsigned long)c->color, c->fx, c->fy, c->fw, c->fh, (int)c->dx);
+			(unsigned long)c->color, c->fx, c->fy, c->fw, c->fh, (int)c->dx, (int)c->segN);
 	}
 	fflush(log);
 }
@@ -1017,10 +1017,10 @@ int main(void)
 				   frames it was twice as large at 30 fps, the screen's wait counted as GPU (audit PF-03) */
 				u64 t = osGetTime();
 				fprintf(rlog, "in %s\n", state_text());
-				fprintf(rlog, "frames %lu  flash fps %.1f (of %.0f)  screen fps %.1f  game avg %.1f ms max %llu  render+upload avg %.1f ms  gpu play avg %.1f ms  commands %d  free %lu KB (linear %lu KB, lowest %lu KB)  gc runs %lu last %lu ms  minor %lu last %lu ms (kept %lu KB, freed %lu KB)\n",
+				fprintf(rlog, "frames %lu  flash fps %.1f (of %.0f)  screen fps %.1f  game avg %.1f ms max %llu  render+upload avg %.1f ms  gpu play avg %.1f ms  commands %d (pieces %d, lower kept %lu)  free %lu KB (linear %lu KB, lowest %lu KB)  gc runs %lu last %lu ms  minor %lu last %lu ms (kept %lu KB, freed %lu KB)\n",
 					(unsigned long)frames, STAT_FRAMES * 1000.0 / (double)(t - statStart), (double)Flash_frameRate(),
 					loops * 1000.0 / (double)(t - statStart), gameSum / (double)STAT_FRAMES, (unsigned long long)gameMax, renderSum / (double)STAT_FRAMES,
-					playSum / (double)(loops ? loops : 1), Gpu_list.count, (unsigned long)free_memory_kb(), (unsigned long)(linearSpaceFree() / 1024),
+					playSum / (double)(loops ? loops : 1), Gpu_list.count, Gpu_list.segCount, (unsigned long)Gpu3ds_lowerKept, (unsigned long)free_memory_kb(), (unsigned long)(linearSpaceFree() / 1024),
 					(unsigned long)(linearLowest / 1024), (unsigned long)as3_gc_runs, (unsigned long)as3_gc_lastMs,
 					(unsigned long)as3_gc_minors, (unsigned long)as3_gc_lastMinorMs, (unsigned long)as3_gc_lastMinorKeptKB,
 					(unsigned long)as3_gc_lastMinorFreedKB);

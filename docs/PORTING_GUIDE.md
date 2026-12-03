@@ -225,6 +225,10 @@ python tools/all_games.py check build deploy
 does the same for every game next to flashporter (a folder with port.json and a Flixel game's ActionScript).
 Run it after every change here: every game must pass.
 
+Four games at a time (`--jobs N`), the biggest first: 8 minutes for 23 games after an engine change (2026-12-04; one after the
+other, with the PC program compiled file by file, the checks alone were 24). Both programs are compiled in parallel, and only the
+files whose content, headers or flags changed (`build/translated/*/objects.json`, port.py `compile_changed`).
+
 ---
 
 ## 6. Record how far you got
