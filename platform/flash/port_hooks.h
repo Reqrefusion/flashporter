@@ -42,6 +42,31 @@ void PortHooks_bar(BitmapData *dst, int x, int y, int w, int h, Number value, Nu
    text, as a FLASH_KEY_MOUSE key line with a label (flash_port.h); a touch anywhere else is the console button TOUCH of
    the key lines. Call it in PortHooks_drawBottom for each area, every time; true while it is touched. */
 bool PortHooks_touchArea(int x, int y, int w, int h, const char *label);
+/* This part of the lower screen stands for a part of the stage (in the SWF's own pixels): the stylus there is the mouse at
+   that place. For buttons with pictures of their own, drawn here instead of above, and for a map to tap or to draw on. Call it
+   every time as PortHooks_touchArea; the first area that has the touch takes it. True while it is touched. */
+bool PortHooks_touchStage(int x, int y, int w, int h, Number stageX, Number stageY, Number stageW, Number stageH);
+/* this key (flash.ui.Keyboard code) is down until the next picture: if (PortHooks_touchArea(..., "jump")) PortHooks_key(38); */
+void PortHooks_key(uint32_t keyCode);
+/* The top screen shows this part of the stage (in the SWF's own pixels), as large as fits but never enlarged, instead of the
+   whole of it: for what is left when a panel went to the lower screen. It stays until it is changed; w = 0: the whole. */
+void PortHooks_view(Number x, Number y, Number w, Number h);
+/* a whole picture with its top-left corner at x, y (a sprite's framePixels, a text's) */
+void PortHooks_picture(BitmapData *dst, const BitmapData *picture, Number x, Number y, Number scale, Number alpha);
+/* The game's own sprites on the lower screen, as the game draws them (colours, transparency, animation): a transparent picture
+   of this size (the camera's), empty at the beginning of each frame. While a sprite is drawn that belongs to the lower screen,
+   the port/ file puts it in the place of the camera's buffer. PortHooks_drawBottom then shows it, at any place and size:
+   PortHooks_picture(dst, PortHooks_canvasPicture(), x, y, scale, 1). One size for the whole game; _canvasPicture: NULL when
+   nothing was drawn into it in this frame. */
+BitmapData *PortHooks_canvas(int w, int h);
+BitmapData *PortHooks_canvasPicture(void);
+/* text in lines of at most w pixels, split between words; returns its height (dst NULL: only that) */
+int PortHooks_textBox(BitmapData *dst, int x, int y, int w, const char *text, int size, uint32_t color, const char *align);
+/* one big touch button (PortHooks_touchArea) with this text (NULL = the label); on: drawn as the chosen one. The label of a
+   Flixel button: a touch is a click on it. Another label: the game does what it wants while this is true. */
+bool PortHooks_button(BitmapData *dst, int x, int y, int w, int h, const char *label, const char *text, bool on);
+/* the whole lower screen for a title screen that waits for a click: a touch anywhere is one */
+void PortHooks_start(BitmapData *dst, const char *title, const char *keys);
 /* every Flixel button of the state as a big touch button in this part of the screen; returns how many */
 int PortHooks_buttons(BitmapData *dst, int x, int y, int w, int h);
 /* frames shown so far (blinking) */

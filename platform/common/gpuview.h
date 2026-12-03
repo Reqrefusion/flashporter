@@ -4,7 +4,7 @@
  *   Port_views[0..Port_viewCount)  where each view's commands go in the picture
  *   Port_sceneW, Port_sceneH       size of the picture (the scene texture)
  *   Port_stereo                    the right eye is wanted (commands carry their shift in GpuCmd.dx)
- *   Port_windowed/X/Y              show a 1:1 window of the picture at that offset (Flash_game.focus)
+ *   Port_windowed/X/Y/W/H          show a 1:1 window of the picture at that offset (Flash_game.focus, PortHooks_view)
  *   Port_tall                      the picture goes over both screens 1:1, its last 240 rows on the lower one (Flash_game.tall)
  *   Port_mirror...                 where the picture goes on the lower screen (when mirrored)
  */
@@ -24,7 +24,7 @@ typedef struct PortView {
 extern PortView Port_views[PORT_MAX_VIEWS];
 extern int Port_viewCount, Port_sceneW, Port_sceneH;
 extern bool Port_stereo, Port_windowed, Port_tall;
-extern int Port_windowX, Port_windowY;
+extern int Port_windowX, Port_windowY, Port_windowW, Port_windowH;
 extern float Port_mirrorScale, Port_mirrorX, Port_mirrorY;
 /* a line in the start-up log (3DS: runtime.log, PC: the console) */
 void Port_note(const char *text);

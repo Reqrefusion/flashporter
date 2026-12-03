@@ -303,6 +303,14 @@ errors name the override's own lines. `translated/` and the AS3 sources stay as 
 * `PortHooks_drawBottom(dst)` draws the lower screen (320 x 240) with `PortHooks_rect / _text / _bar`; false = the stage as
   usual. `PortHooks_touchArea(x, y, w, h, label)`: a touch there is a click on the Flixel button with that text;
   `PortHooks_buttons(...)` makes every Flixel button of the state a big touch button. A touch elsewhere is the key `TOUCH`.
+* No button and no menu stays on the upper screen: the drawings are to be seen there. Three ways to bring one down:
+  1. own big buttons: `PortHooks_button` (or `_touchArea` with a label that begins with `#`), then call the game's own function or
+     hold its key with `PortHooks_key(code)` (`snailiad-3ds`: every menu; `robotwantskitty-3ds`);
+  2. the game's own sprites: while they are drawn, put `PortHooks_canvas(w, h)` in the place of the camera's buffer, show
+     `PortHooks_canvasPicture()` below, and let the stylus be the mouse in it with `PortHooks_touchStage` (`anodyne-3ds`, `levelup-3ds`);
+  3. `PortHooks_view(x, y, w, h)`: the upper screen shows only the part of the stage without the panel (`pathfinding-3ds`).
+  Also: `PortHooks_picture`, `PortHooks_textBox` (lines split between words), `PortHooks_start` (a title that waits for a click). An
+  action that changes the menu is done after all of it is drawn, else one half picture is seen. At most 64 areas for one picture.
 * `PortHooks_layer(object, &depth)` (Flixel 2.5) is asked before each sprite, text, button and tile map is drawn: -1 out of the
   screen, 0 on it, +1 far away; return false for what the lower screen shows already. Nothing else is needed: the engine wraps
   Flixel's draw functions (`platform/flash/flixel25/`). Rules: the left eye is the original picture; what is drawn over another

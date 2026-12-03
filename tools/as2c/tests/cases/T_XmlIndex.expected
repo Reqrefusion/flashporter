@@ -1,0 +1,10 @@
+2 wait hello
+1 end 0 2
+speak break true
+1 intro true
+2
+intensity 0.005 0.005
+time 2 2
+to all all
+0.01 3 3
+5 0 NaN NaN

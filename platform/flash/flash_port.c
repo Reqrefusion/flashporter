@@ -30,7 +30,7 @@ bool Flash_gpu, Flash_gpuReference;
 PortView Port_views[PORT_MAX_VIEWS];
 int Port_viewCount, Port_sceneW, Port_sceneH;
 bool Port_stereo, Port_windowed, Port_tall;
-int Port_windowX, Port_windowY;
+int Port_windowX, Port_windowY, Port_windowW, Port_windowH;
 float Port_mirrorScale, Port_mirrorX, Port_mirrorY;
 void (*Flash_noteHook)(const char *line);
 
@@ -331,12 +331,46 @@ static bool key_down(uint32_t buttons, uint32_t keyCode, const char **label)
 
 /* the touch buttons of the game's own lower screen (PortHooks_touchArea): those of its last picture, and the label of
    the one that is touched */
-enum { MAX_AREAS = 24 };
-static struct { int x, y, w, h; char label[64]; } areas[MAX_AREAS];
+enum { MAX_AREAS = 64 };
+static struct Area { int x, y, w, h; char label[64]; bool stage; Number sx, sy, sw, sh; } areas[MAX_AREAS];
 static int areaCount;
 static char areaDown[64];
+/* the touch is on a part of the game's own lower screen that stands for a part of the stage (PortHooks_touchStage): as it
+   was when the touch began. stageKept: the last touch was one, the mouse stays where it ended */
+static struct Area stageArea;
+static bool stageTouch, stageKept;
+/* PortHooks_key: the keys of the game's own lower screen, of its last picture */
+enum { MAX_OWN_KEYS = 8 };
+static uint32_t ownKeys[MAX_OWN_KEYS];
+static int ownKeyCount;
 
 static uint32_t keysDown[FLASH_MAX_KEYS]; /* key codes that are down (sent keyDown), 0-terminated */
+
+static bool own_key(uint32_t code)
+{
+	for (int i = 0; i < ownKeyCount; i++)
+		if (ownKeys[i] == code) {
+			return true;
+		}
+	return false;
+}
+
+/* this key is down now, or not: the events when that is new */
+static void key_set(uint32_t code, bool now)
+{
+	int at = 0;
+	while (at < FLASH_MAX_KEYS - 1 && keysDown[at] && keysDown[at] != code)
+		at++;
+	bool before = keysDown[at] == code;
+	if (now && !before) {
+		key_event("keyDown", code);
+		keysDown[at] = code;
+	} else if (!now && before) {
+		key_event("keyUp", code);
+		for (; at < FLASH_MAX_KEYS - 1 && keysDown[at]; at++)
+			keysDown[at] = keysDown[at + 1];
+	}
+}
 
 /* where the pointer is while nothing touches the screen (DisplayObject.pointerX starts there too) */
 #define FLASH_POINTER_AWAY (-10000.0)
@@ -414,16 +448,31 @@ void Flash_input(uint32_t buttons, bool touching, int touchX, int touchY)
 	bool begins = touching && !touched;
 	touched = touching;
 	if (!touching || !bottomOwn) {
-		ownTouch = false, areaDown[0] = 0;
+		ownTouch = false, areaDown[0] = 0, stageTouch = false;
+		if (!bottomOwn) {
+			stageKept = false;
+		}
 	} else if (begins) {
-		ownTouch = true;
-		for (int i = 0; i < areaCount && areaDown[0] == 0; i++)
+		ownTouch = true, stageKept = false;
+		for (int i = 0; i < areaCount; i++)
 			if (touchX >= areas[i].x && touchX < areas[i].x + areas[i].w && touchY >= areas[i].y && touchY < areas[i].y + areas[i].h) {
-				strcpy(areaDown, areas[i].label);
+				if (areas[i].stage) {
+					stageArea = areas[i], stageTouch = stageKept = true;
+				} else {
+					strcpy(areaDown, areas[i].label);
+				}
+				break;
+			}
+	}
+	if (stageKept && !stageTouch) { /* the part it was on is gone (another screen of the game): no mouse there */
+		stageKept = false;
+		for (int i = 0; i < areaCount; i++)
+			if (areas[i].stage && areas[i].x == stageArea.x && areas[i].y == stageArea.y && areas[i].w == stageArea.w && areas[i].h == stageArea.h) {
+				stageKept = true;
 			}
 	}
 	buttons &= ~(uint32_t)PORT_BTN_TOUCH;
-	if (ownTouch && areaDown[0] == 0) {
+	if (ownTouch && areaDown[0] == 0 && !stageTouch) {
 		buttons |= PORT_BTN_TOUCH;
 	}
 	/* the key codes of the map, each once, with all the buttons that make it: made again only when the
@@ -451,17 +500,23 @@ void Flash_input(uint32_t buttons, bool touching, int touchX, int touchY)
 		if (code == FLASH_KEY_MOUSE) {
 			continue;
 		}
-		int at = 0;
-		while (at < FLASH_MAX_KEYS - 1 && keysDown[at] && keysDown[at] != code)
-			at++;
-		bool before = keysDown[at] == code, now = (buttons & codeButtons[c]) != 0 && key_down(buttons, code, NULL);
-		if (now && !before) {
-			key_event("keyDown", code);
-			keysDown[at] = code;
-		} else if (!now && before) {
-			key_event("keyUp", code);
-			for (; at < FLASH_MAX_KEYS - 1 && keysDown[at]; at++)
-				keysDown[at] = keysDown[at + 1];
+		key_set(code, ((buttons & codeButtons[c]) != 0 && key_down(buttons, code, NULL)) || own_key(code));
+	}
+	/* the keys of the game's own lower screen that no console button is (PortHooks_key) */
+	static uint32_t extra[MAX_OWN_KEYS];
+	static int extraCount;
+	for (int i = 0; i < extraCount; i++)
+		if (!own_key(extra[i])) {
+			key_set(extra[i], false);
+		}
+	extraCount = 0;
+	for (int i = 0; i < ownKeyCount; i++) {
+		int c = 0;
+		while (c < codeCount && codes[c] != ownKeys[i])
+			c++;
+		if (c == codeCount) {
+			extra[extraCount++] = ownKeys[i];
+			key_set(ownKeys[i], true);
 		}
 	}
 	/* the mouse button (a FLASH_KEY_MOUSE line): at the pointer, or on the Flixel button of its label */
@@ -472,13 +527,20 @@ void Flash_input(uint32_t buttons, bool touching, int touchX, int touchY)
 	}
 	lastButtons = buttons;
 	if (bottomOwn) {
-		touching = false; /* the game's own lower screen (port_hooks.h): the stylus is not on the stage */
+		touching = stageTouch; /* the game's own lower screen (port_hooks.h): the stylus is not on the stage, but in a part
+		                          that stands for a part of it (PortHooks_touchStage) */
 	}
 	/* the lower screen shows the stage fitted to it: lower screen -> stage */
 	Number s, ox, oy;
 	Flash_fitBottom(&s, &ox, &oy);
 	Number sx = (touchX - ox) / s, sy = (touchY - oy) / s;
-	if (bottomOwn) {
+	if (stageTouch) { /* (a stylus that leaves the part stays at its edge) */
+		Number fx = (touchX + 0.5 - stageArea.x) / stageArea.w, fy = (touchY + 0.5 - stageArea.y) / stageArea.h;
+		fx = fx < 0 ? 0 : fx > 0.9999 ? 0.9999 : fx;
+		fy = fy < 0 ? 0 : fy > 0.9999 ? 0.9999 : fy;
+		sx = stageArea.sx + fx * stageArea.sw, sy = stageArea.sy + fy * stageArea.sh;
+	}
+	if (bottomOwn && !stageKept) {
 		pointerSet = false;
 	}
 	if (!pointerSet && !touching) {
@@ -535,7 +597,7 @@ void Flash_input(uint32_t buttons, bool touching, int touchX, int touchY)
 		/* between touches the mouse stays where the stylus was, so what the game shows for the thing under it (a
 		   tool tip, a price) can still be read; it went off the stage until 2026-12-03, only to hide the arrow
 		   (cursor_hide does that now). No touch yet, or only a console button that is the mouse button: off it. */
-		bool stay = pointerSet && !bottomOwn;
+		bool stay = pointerSet && (!bottomOwn || stageKept);
 		dyn_set(any_class(display), "pointerX", any_num(stay ? pen.x : FLASH_POINTER_AWAY));
 		dyn_set(any_class(display), "pointerY", any_num(stay ? pen.y : FLASH_POINTER_AWAY));
 		if (!stay) {
@@ -556,8 +618,26 @@ static void render_into(BitmapData *target, Number s, Number ox, Number oy);
 static bool windowOn;
 static Number windowX = -1, windowY = -1; /* top-left corner of the window in the stage */
 
-static int window_w(void) { return Flash_stageW < FLASH_SCREEN_W ? Flash_stageW : FLASH_SCREEN_W; }
-static int window_h(void) { return Flash_stageH < FLASH_SCREEN_H ? Flash_stageH : FLASH_SCREEN_H; }
+/* the part of the stage the game wants on the top screen (PortHooks_view), w 0: all of it */
+static Rectangle view;
+
+void PortHooks_view(Number x, Number y, Number w, Number h)
+{
+	view = w > 0 && h > 0 ? Rectangle_new(x, y, w, h) : Rectangle_new(0, 0, 0, 0);
+}
+
+static bool view_on(void)
+{
+	return view.width > 0 && !Flash_game.tall;
+}
+
+/* what the top screen is for: the whole stage, or the part PortHooks_view names */
+static Rectangle shown_part(void)
+{
+	return view_on() ? view : Rectangle_new(0, 0, Flash_stageW, Flash_stageH);
+}
+static int window_w(void) { Rectangle p = shown_part(); return p.width < FLASH_SCREEN_W ? (int)p.width : FLASH_SCREEN_W; }
+static int window_h(void) { Rectangle p = shown_part(); return p.height < FLASH_SCREEN_H ? (int)p.height : FLASH_SCREEN_H; }
 
 /* the point to keep in view, in stage pixels: the middle of FlxG.state.<object> (through the
    Flixel camera: x, scroll, zoom when the program has them), else the middle of the stage */
@@ -589,7 +669,8 @@ static void focus_point(Number *fx, Number *fy)
 /* once a frame: the window glides towards the focus point (at most 4 pixels a frame) */
 static void window_update(void)
 {
-	windowOn = Flash_game.focus.state != NULL && !Flash_game.tall && (Flash_stageW > FLASH_SCREEN_W || Flash_stageH > FLASH_SCREEN_H);
+	Rectangle part = shown_part();
+	windowOn = Flash_game.focus.state != NULL && !Flash_game.tall && (part.width > FLASH_SCREEN_W || part.height > FLASH_SCREEN_H);
 	if (!windowOn) {
 		return;
 	}
@@ -597,10 +678,10 @@ static void window_update(void)
 	Number fx, fy;
 	focus_point(&fx, &fy);
 	Number tx = fx - w / 2.0, ty = fy - h / 2.0;
-	if (tx > Flash_stageW - w) { tx = Flash_stageW - w; }
-	if (ty > Flash_stageH - h) { ty = Flash_stageH - h; }
-	if (tx < 0) { tx = 0; }
-	if (ty < 0) { ty = 0; }
+	if (tx > part.x + part.width - w) { tx = part.x + part.width - w; }
+	if (ty > part.y + part.height - h) { ty = part.y + part.height - h; }
+	if (tx < part.x) { tx = part.x; }
+	if (ty < part.y) { ty = part.y; }
 	if (windowX < 0) { /* the first frame: there at once */
 		windowX = tx;
 		windowY = ty;
@@ -627,10 +708,16 @@ static void gpu_stage(void)
 		s = 1;
 	}
 	/* the top-screen window: the scene is the whole stage 1:1, the GPU player shows the window of it */
-	Port_windowed = windowOn;
+	Port_windowed = windowOn || view_on();
+	Port_windowW = windowOn ? window_w() : 0;
+	Port_windowH = windowOn ? window_h() : 0;
 	Port_tall = Flash_game.tall;
 	Port_windowX = windowOn ? (int)windowX : 0;
 	Port_windowY = windowOn ? (int)windowY : 0;
+	if (view_on() && !windowOn) {
+		Port_windowX = (int)(view.x * s + 0.5), Port_windowY = (int)(view.y * s + 0.5);
+		Port_windowW = (int)(view.width * s + 0.5), Port_windowH = (int)(view.height * s + 0.5);
+	}
 	Port_viewCount = 1;
 	Port_views[0] = (PortView){NULL, 0, 0, (float)s, (float)ceil(Flash_stageW * s), (float)ceil(Flash_stageH * s), {1, 1, 1, 1}};
 	Port_sceneW = (int)ceil(Flash_stageW * s);
@@ -675,14 +762,14 @@ static void bottom_frame(void)
 	Stereo_dx = 0;
 	if (Flash_gpu) {
 		Gpu_recording = true;
-		areaCount = 0;
+		areaCount = ownKeyCount = 0;
 		bottomOwn = PortHooks_drawBottom(bottomView);
 		Gpu_recording = false;
 		if (bottomOwn && Flash_gpuReference) { /* PC: the picture the console shows, for frame_N_bottom.png */
 			Gpu_playSoftwareView(&Gpu_list, bottomPicture, bottomView, false, false);
 		}
 	} else {
-		areaCount = 0;
+		areaCount = ownKeyCount = 0;
 		bottomOwn = PortHooks_drawBottom(bottomPicture);
 	}
 	Stereo_dx = dx;
@@ -741,8 +828,130 @@ bool PortHooks_touchArea(int x, int y, int w, int h, const char *label)
 	}
 	areas[areaCount].x = x, areas[areaCount].y = y, areas[areaCount].w = w, areas[areaCount].h = h;
 	strcpy(areas[areaCount].label, label);
+	areas[areaCount].stage = false;
 	areaCount++;
 	return areaDown[0] != 0 && strcmp(areaDown, label) == 0;
+}
+
+bool PortHooks_touchStage(int x, int y, int w, int h, Number stageX, Number stageY, Number stageW, Number stageH)
+{
+	if (areaCount >= MAX_AREAS || w <= 0 || h <= 0) {
+		return false;
+	}
+	areas[areaCount++] = (struct Area){x, y, w, h, "", true, stageX, stageY, stageW, stageH};
+	return stageTouch && stageArea.x == x && stageArea.y == y && stageArea.w == w && stageArea.h == h;
+}
+
+void PortHooks_key(uint32_t keyCode)
+{
+	if (keyCode != 0 && keyCode != FLASH_KEY_MOUSE && ownKeyCount < MAX_OWN_KEYS && !own_key(keyCode)) {
+		ownKeys[ownKeyCount++] = keyCode;
+	}
+}
+
+void PortHooks_picture(BitmapData *dst, const BitmapData *picture, Number x, Number y, Number scale, Number alpha)
+{
+	if (picture == NULL || alpha <= 0 || scale <= 0) {
+		return;
+	}
+	if (scale == 1 && alpha >= 1) {
+		BitmapData_copyPixels(dst, picture, Rectangle_new(0, 0, picture->width, picture->height), Point_new(x, y), true);
+		return;
+	}
+	Matrix m = {scale, 0, 0, scale, x, y};
+	ColorTransform ct = ColorTransform_new(1, 1, 1, alpha, 0, 0, 0, 0);
+	BitmapData_draw(dst, picture, &m, alpha < 1 ? &ct : NULL, NULL, NULL, scale != floor(scale));
+}
+
+/* what the game draws for its lower screen while it draws its frame (port_hooks.h) */
+static BitmapData *canvas;
+static uint32_t canvasFrame;
+
+BitmapData *PortHooks_canvas(int w, int h)
+{
+	if (canvas == NULL || canvas->width != w || canvas->height != h) {
+		canvas = BitmapData_new(w, h, true, 0);
+		canvas->gpuSurface = Flash_gpu;
+		canvasFrame = 0;
+	}
+	if (canvasFrame != PortHooks_frame + 1) {
+		canvasFrame = PortHooks_frame + 1;
+		BitmapData_fillRect(canvas, Rectangle_new(0, 0, w, h), 0);
+	}
+	return canvas;
+}
+
+BitmapData *PortHooks_canvasPicture(void)
+{
+	return canvas != NULL && canvasFrame == PortHooks_frame ? canvas : NULL;
+}
+
+int PortHooks_textBox(BitmapData *dst, int x, int y, int w, const char *text, int size, uint32_t color, const char *align)
+{
+	const char *font = "system";
+	int lineH = TextRender_lineHeight(font, size), top = y;
+	while (text != NULL && *text) {
+		/* the words that fit into one line */
+		char line[256];
+		size_t n = 0, fits = 0;
+		int wide = 0;
+		while (text[n] && text[n] != '\n' && text[n] != '\r' && n < sizeof line - 1) {
+			wide += TextRender_advance(font, size, (unsigned char)text[n]);
+			if (wide > w) {
+				break;
+			}
+			n++;
+			if (text[n] == ' ' || text[n] == 0 || text[n] == '\n' || text[n] == '\r') {
+				fits = n;
+			}
+		}
+		if (fits == 0) {
+			fits = n > 0 ? n : text[0] != '\n' && text[0] != '\r'; /* a word wider than the box is cut */
+		}
+		memcpy(line, text, fits);
+		line[fits] = 0;
+		if (dst != NULL && fits > 0) {
+			PortHooks_text(dst, x, y, w, line, size, color, align, NULL);
+		}
+		y += lineH;
+		text += fits;
+		while (*text == ' ') {
+			text++;
+		}
+		if (*text == '\r' || *text == '\n') {
+			text += text[0] == '\r' && text[1] == '\n' ? 2 : 1;
+		}
+	}
+	return y - top;
+}
+
+bool PortHooks_button(BitmapData *dst, int x, int y, int w, int h, const char *label, const char *text, bool on)
+{
+	bool lit = PortHooks_touchArea(x, y, w, h, label);
+	if (text == NULL) {
+		text = label;
+	}
+	PortHooks_rect(dst, x, y, w, h, lit || on ? 0xFFFFFFFFu : 0xFF8FA3B8u);
+	PortHooks_rect(dst, x + 1, y + 1, w - 2, h - 2, lit ? 0xFF0090E9u : on ? 0xFF35618Cu : 0xFF2B3A4Au);
+	PortHooks_rect(dst, x + 1, y + h - 3, w - 2, 2, 0x50000000u);
+	int wide = 0;
+	for (const char *c = text; *c; c++)
+		wide += TextRender_advance("system", 16, (unsigned char)*c);
+	int size = wide + 8 > w || h < 24 ? 8 : 16;
+	PortHooks_text(dst, x, y + (h - size - 4) / 2, w, text, size, 0xFFFFFFFFu, "center", NULL);
+	return lit;
+}
+
+void PortHooks_start(BitmapData *dst, const char *title, const char *keys)
+{
+	PortHooks_rect(dst, 0, 0, 320, 240, 0xFF131C28u);
+	PortHooks_text(dst, 0, 14, 320, title, 16, 0xFFFFFFFFu, "center", NULL);
+	PortHooks_rect(dst, 40, 38, 240, 1, 0xFF3A506Au);
+	bool lit = PortHooks_touchStage(0, 0, 320, 240, 0, 0, Flash_stageW, Flash_stageH);
+	PortHooks_rect(dst, 70, 58, 180, 56, 0xFFFFFFFFu);
+	PortHooks_rect(dst, 71, 59, 178, 54, lit ? 0xFF0090E9u : 0xFF2B5A8Au);
+	PortHooks_text(dst, 70, 76, 180, "START", 16, 0xFFFFFFFFu, "center", NULL);
+	PortHooks_text(dst, 0, 134, 320, keys, 8, 0xFFB8C8D8u, "center", NULL);
 }
 
 /* the Flixel buttons in the group tree under o */
@@ -793,11 +1002,7 @@ int PortHooks_buttons(BitmapData *dst, int x, int y, int w, int h)
 	for (int i = 0; i < n; i++) {
 		int bx = x + (i % cols) * (cw + gap), by = top + (i / cols) * (ch + gap);
 		const char *label = any_to_str(dyn_get(dyn_get(shown[i], "label"), "text"));
-		bool lit = PortHooks_touchArea(bx, by, cw, ch, label);
-		PortHooks_rect(dst, bx, by, cw, ch, 0xFFFFFFFFu);
-		PortHooks_rect(dst, bx + 1, by + 1, cw - 2, ch - 2, lit ? 0xFF0090E9u : 0xFF2B3A4Au);
-		int size = strlen(label) * 13 > (size_t)cw || ch < 24 ? 8 : 16;
-		PortHooks_text(dst, bx, by + (ch - size - 4) / 2, cw, label, size, 0xFFFFFFFFu, "center", NULL);
+		PortHooks_button(dst, bx, by, cw, ch, label, NULL, false);
 	}
 	return n;
 }
@@ -935,15 +1140,36 @@ static void render_into(BitmapData *target, Number s, Number ox, Number oy)
 }
 
 /* StageScaleMode.SHOW_ALL: the whole stage, as large as fits a w x h screen, centred */
-static void fit(int w, int h, Number *scale, Number *ox, Number *oy)
+static void fit_part(int w, int h, Number partW, Number partH, Number *scale, Number *ox, Number *oy)
 {
-	Number s = (Number)w / Flash_stageW;
-	if ((Number)h / Flash_stageH < s) {
-		s = (Number)h / Flash_stageH;
+	Number s = (Number)w / partW;
+	if ((Number)h / partH < s) {
+		s = (Number)h / partH;
 	}
 	*scale = s;
-	*ox = floor((w - Flash_stageW * s) / 2);
-	*oy = floor((h - Flash_stageH * s) / 2);
+	*ox = floor((w - partW * s) / 2);
+	*oy = floor((h - partH * s) / 2);
+}
+
+static void fit(int w, int h, Number *scale, Number *ox, Number *oy)
+{
+	fit_part(w, h, Flash_stageW, Flash_stageH, scale, ox, oy);
+}
+
+/* PC: nothing of the stage outside the part the game wants (PortHooks_view) */
+static void view_edges(BitmapData *dst)
+{
+	if (!view_on()) {
+		return;
+	}
+	Number s, ox, oy;
+	Flash_fit(&s, &ox, &oy);
+	int x = (int)(ox + floor(view.x * s + 0.5)), y = (int)(oy + floor(view.y * s + 0.5));
+	int w = (int)(view.width * s + 0.5), h = (int)(view.height * s + 0.5);
+	BitmapData_fillRect(dst, Rectangle_new(0, 0, FLASH_SCREEN_W, y), 0xFF000000u);
+	BitmapData_fillRect(dst, Rectangle_new(0, y + h, FLASH_SCREEN_W, FLASH_SCREEN_H - y - h), 0xFF000000u);
+	BitmapData_fillRect(dst, Rectangle_new(0, 0, x, FLASH_SCREEN_H), 0xFF000000u);
+	BitmapData_fillRect(dst, Rectangle_new(x + w, 0, FLASH_SCREEN_W - x - w, FLASH_SCREEN_H), 0xFF000000u);
 }
 
 void Flash_fit(Number *scale, Number *ox, Number *oy)
@@ -952,6 +1178,17 @@ void Flash_fit(Number *scale, Number *ox, Number *oy)
 		*scale = 1;
 		*ox = (FLASH_SCREEN_W - Flash_stageW) / 2;
 		*oy = FLASH_SCREEN_H + FLASH_BOTTOM_H - Flash_stageH;
+		return;
+	}
+	if (view_on() && !windowOn) { /* (never larger than the stage: sharp pixels) */
+		fit_part(FLASH_SCREEN_W, FLASH_SCREEN_H, view.width, view.height, scale, ox, oy);
+		if (*scale > 1) {
+			*scale = 1;
+			*ox = floor((FLASH_SCREEN_W - view.width) / 2);
+			*oy = floor((FLASH_SCREEN_H - view.height) / 2);
+		}
+		*ox -= floor(view.x * *scale + 0.5);
+		*oy -= floor(view.y * *scale + 0.5);
 		return;
 	}
 	if (windowOn) {
@@ -987,12 +1224,14 @@ BitmapData *Flash_render(void)
 		BitmapData_fillRect(screen, Rectangle_new(0, 0, FLASH_SCREEN_W, FLASH_SCREEN_H), 0xFF000000u);
 		Matrix m = {s, 0, 0, s, ox, oy};
 		BitmapData_draw(screen, stagePicture, &m, NULL, NULL, NULL, s != floor(s));
+		view_edges(screen);
 		return screen;
 	}
 	Number w = Flash_stageW * s, h = Flash_stageH * s;
 	BitmapData_fillRect(screen, Rectangle_new(0, 0, FLASH_SCREEN_W, FLASH_SCREEN_H), 0xFF000000u);
 	BitmapData_fillRect(screen, Rectangle_new(ox, oy, ceil(w), ceil(h)), 0xFF000000u | stageColor);
 	render_into(screen, s, ox, oy);
+	view_edges(screen);
 	return screen;
 }
 
@@ -1015,6 +1254,7 @@ BitmapData *Flash_renderRight(void)
 	BitmapData_fillRect(right, Rectangle_new(0, 0, FLASH_SCREEN_W, FLASH_SCREEN_H), 0xFF000000u);
 	Matrix m = {s, 0, 0, s, ox, oy};
 	BitmapData_draw(right, rightStage, &m, NULL, NULL, NULL, s != floor(s));
+	view_edges(right);
 	return right;
 }
 

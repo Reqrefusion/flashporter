@@ -600,6 +600,7 @@ typedef struct As3Xml {
 	uint32_t attrCount;
 	As3List *childList; /* of As3Xml */
 	struct As3Xml *parentNode;
+	bool attribute; /* an item of attributes(): a name and its text, no element */
 } As3Xml;
 
 As3Xml *Xml_parse(const char *text);

@@ -2449,7 +2449,10 @@ class Emitter:
         if name == "Array":
             return self.new_class("Array", n)
         if name == "XML":
-            return E(self.conv(args[0], "XML"), "XML")
+            e = args[0]
+            if e.t == "String":  # XML("<break />") reads the text; it was a cast of the characters' address (T_XmlIndex)
+                return E("Xml_parse(%s)" % self.text(e), "XML")
+            return E(self.conv(e, "XML"), "XML")
         if name == "describeType":
             # flash.utils.describeType(SomeClass): the list of its variables, from the reflection table
             if args[0].kind == "class":

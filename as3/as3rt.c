@@ -1006,6 +1006,14 @@ Number any_to_num_slow(Any a)
 	case ANY_T_STR: return as3_str_num(a.u.s);
 	case ANY_T_NULL: return 0;
 	case ANY_T_UNDEF: return NAN;
+	case ANY_T_OBJ: /* ToNumber(ToString(object)): the text of an XML node or of an Array is often a number (T_XmlIndex) */
+		if (a.u.p == NULL) {
+			return 0;
+		}
+		if (((const As3Object *)a.u.p)->klass == &As3Xml_class || as3_is_list_class(((const As3Object *)a.u.p)->klass)) {
+			return as3_str_num(as3_obj_str(a.u.p));
+		}
+		return NAN;
 	default: return NAN;
 	}
 }
@@ -3345,6 +3353,14 @@ As3List *Xml_child(const As3Xml *x, const char *name)
 		name = "null";
 	}
 	bool all = strcmp(name, "*") == 0; /* xml.* and child("*"): every element */
+	if (name[0] >= '0' && name[0] <= '9') { /* child(2): the third one (no element's name begins with a digit; E4X 13.4.4.6) */
+		char *end;
+		unsigned long at = strtoul(name, &end, 10);
+		if (*end == 0 && x != NULL && at < x->childList->length) {
+			List_push(out, LIST_AT(x->childList, at));
+		}
+		return out;
+	}
 	for (uint32_t i = 0; x != NULL && i < x->childList->length; i++) {
 		As3Xml *c = LIST_AT(x->childList, i).u.p;
 		if (all || (c->name[0] == name[0] && strcmp(c->name, name) == 0)) {
@@ -3375,8 +3391,13 @@ As3List *Xml_descendants(const As3Xml *x, const char *name)
 As3List *Xml_attributes(const As3Xml *x)
 {
 	As3List *out = List_new();
-	for (uint32_t i = 0; x != NULL && i < x->attrCount; i++)
-		List_push(out, any_str(x->attrValues[i]));
+	for (uint32_t i = 0; x != NULL && i < x->attrCount; i++) {
+		/* XML nodes: Level Up! takes them with for each (var a:XML ...), and a string was parsed as markup then: "" (T_XmlIndex) */
+		As3Xml *a = xml_new(x->attrNames[i]);
+		a->text = x->attrValues[i];
+		a->attribute = true;
+		List_push(out, any_obj(a));
+	}
 	return out;
 }
 
@@ -3631,6 +3652,9 @@ static void xml_write(StrBuf *s, const As3Xml *x, int depth)
 
 static const char *xml_string(const As3Xml *x, int depth)
 {
+	if (x->attribute) {
+		return x->text;
+	}
 	StrBuf s = {0};
 	xml_write(&s, x, depth);
 	return sb_done(&s);
