@@ -1,0 +1,147 @@
+# -*- coding: utf-8 -*-
+"""The heights of a game's tiles for the 3D slider, from depth maps made by iw3 (platform/common/relief.h shows them).
+
+  python tools/relief.py depth <folder with .png> <folder for .npy>    depth maps of pictures (needs iw3, a GPU helps)
+
+The rest is for a game's own script (anodyne-3ds/port/make_heights.py is the example), which knows the game's maps:
+
+  1. a picture of every room, all layers as the player sees them          (the script)
+  2. depth_maps(): the depth of every room                                 (iw3, Depth Anything V2 L)
+  3. solve(): the height of every pixel of every tile                      (here)
+     A model gives each picture its own zero, tilt and scale. But a tile is the same thing in every room, so
+       depth of a room = plane(x, y) + scale * height(tile, pixel)
+     has one answer: planes and scales belong to the rooms, the heights to the tiles. Hundreds of rooms vote; one room's
+     mistake is lost, and a tile has the same height wherever it lies.
+  4. levels(): whole steps 0 .. 7 (2 = the floor), with what the game itself knows: where one walks is the floor
+  5. write_c(): the table for port/common/ (runs; Anodyne's 4600 tiles are 50 KB)
+
+iw3 is looked for in the variable IW3, then in %LOCALAPPDATA%\\Programs\\iw3."""
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import numpy as np
+
+FLOOR, TOP = 2, 7
+
+
+def iw3_home():
+    for p in (os.environ.get("IW3"), os.path.join(os.environ.get("LOCALAPPDATA", ""), "Programs", "iw3")):
+        if p and (Path(p) / "nunif/iw3").is_dir():
+            return Path(p)
+    sys.exit("iw3 was not found: set the variable IW3 to its folder (the one with nunif and python in it)")
+
+
+def depth_maps(src, out, model="Any_V2_L"):
+    home = iw3_home()
+    env = dict(os.environ, TORCH_HOME=str(home / "cache/torch"), HF_HOME=str(home / "cache/huggingface"))
+    subprocess.run([str(home / "python/python.exe"), str(Path(__file__).resolve().parent / "iw3_depth.py"), str(Path(src).resolve()),
+                    str(Path(out).resolve()), model], cwd=home / "nunif", env=env, check=True)
+
+
+def cut_tiles(sheet, tw, th):
+    """an RGBA sheet as tiles[tile][y][x]"""
+    a = np.asarray(sheet.convert("RGBA")).astype(int)
+    cols = a.shape[1] // tw
+    return np.stack([a[t // cols * th:t // cols * th + th, t % cols * tw:t % cols * tw + tw] for t in range(cols * (a.shape[0] // th))])
+
+
+def solve(tiles, rooms, flat):
+    """rooms: (depth [h][w], [layers of tile numbers, the lowest first]); flat[tile]: one walks there. Returns the heights
+    (tile, y, x), 0 = the floor, and how many pixels of rooms said something about each tile"""
+    n, th, tw = tiles.shape[:3]
+    opaque = tiles[..., 3] > 127
+    seen = opaque & (tiles[..., :3].sum(-1) >= 24)  # black has no depth
+    data = []
+    for depth, layers in rooms:
+        h, w = depth.shape
+        yy, xx = np.mgrid[0:h, 0:w]
+        py, px = yy % th, xx % tw
+        A = np.stack([np.ones(h * w), xx.ravel() / w - 0.5, yy.ravel() / h - 0.5], 1)
+        top = np.zeros((h, w), int)
+        for l in layers:
+            t = np.kron(np.where((l >= 0) & (l < n), l, 0), np.ones((th, tw), int))
+            top = np.where((t > 0) & opaque[t, py, px], t, top)
+        use = ((top > 0) & seen[top, py, px]).ravel()
+        floor = use & flat[top.ravel()]
+        if floor.sum() < h * w * 0.06:
+            continue
+        d, f = depth.astype(float).ravel(), floor
+        for _ in range(3):  # the floor's plane, without what stands out of it
+            c = np.linalg.lstsq(A[f], d[f], rcond=None)[0]
+            r = d - A @ c
+            near = floor & (np.abs(r) < 1.5 * np.std(r[f]) + 1e-6)
+            f = near if near.sum() >= h * w * 0.03 else floor
+        data.append(((top * th * tw + py * tw + px).ravel()[use], r[use], np.percentile(np.abs(r[use]), 90) + 1e-3))
+    H, count = np.zeros(n * th * tw), np.zeros(n * th * tw)
+    if data:
+        s = np.array([d[2] for d in data])
+        for _ in range(30):
+            s /= np.median(s)
+            num, den = np.zeros_like(H), np.zeros_like(H)
+            for k, (i, r, _s) in enumerate(data):
+                np.add.at(num, i, s[k] * r)
+                np.add.at(den, i, s[k] * s[k])
+            H = num / np.maximum(den, 1e-9)
+            for k, (i, r, _s) in enumerate(data):
+                s[k] = max(0.15, (H[i] * r).sum() / max((H[i] ** 2).sum(), 1e-9))
+        for i, r, _s in data:
+            np.add.at(count, i, 1)
+    return H.reshape(n, th, tw), count.reshape(n, -1).max(1)
+
+
+def smooth(a, r=2):
+    """the median of the (2r + 1)^2 pixels around each, the tile's edge going on"""
+    p = np.pad(a, r, mode="edge")
+    return np.median(np.stack([p[r + dy:r + dy + a.shape[0], r + dx:r + dx + a.shape[1]] for dy in range(-r, r + 1) for dx in range(-r, r + 1)]), 0)
+
+
+def levels(tiles, H, count, flat, below):
+    """whole steps. flat[tile]: the floor; below[tile]: 1 water, 2 a hole, 0 neither. One step is a third of what most
+    things of this map are high, or a fifth where some are very high (a forest)"""
+    n = len(H)
+    seen = (tiles[..., 3] > 127) & (tiles[..., :3].sum(-1) >= 24)
+    mean = np.array([np.median(H[t][seen[t]]) if seen[t].sum() > 20 else 0 for t in range(n)])
+    up = mean[(count > 0) & ~flat & (below == 0) & (mean > 3)]
+    tall = np.percentile(up, 85) if len(up) else 0
+    unit = max(4.0, tall / (TOP - FLOOR) if tall > 75 else tall / 3)
+    L = np.full(H.shape, FLOOR, np.uint8)
+    for t in range(n):
+        if below[t]:
+            L[t] = FLOOR - below[t]
+        elif not flat[t] and count[t] > 0:
+            L[t] = np.clip(np.round(FLOOR + smooth(np.where(seen[t], H[t], mean[t])) / unit), 0, TOP)
+    return L
+
+
+def runs(L):
+    L = L.reshape(-1)
+    out = []
+    cuts = np.flatnonzero(np.diff(L)) + 1
+    for a, b in zip([0, *cuts], [*cuts, len(L)]):
+        while a < b:
+            k = min(b - a, 32)
+            out.append((k - 1) << 3 | int(L[a]))
+            a += k
+    return out
+
+
+def write_c(path, name, sheets, comment):
+    """sheets: (name of the map or sheet, levels). The variable `name` is what Relief_heights reads"""
+    out, table, total = [comment, '#include "platform/flash/port_hooks.h"', ""], [], 0
+    for i, (key, L) in enumerate(sheets):
+        r = runs(L)
+        total += len(r)
+        out.append("static const uint8_t %s_%d[] = { /* %s */" % (name, i, key))
+        out += ["\t" + ",".join(map(str, r[j:j + 40])) + "," for j in range(0, len(r), 40)] + ["};"]
+        table.append('\t{"%s", %d, %s_%d},' % (key, len(L), name, i))
+    out += ["const ReliefRuns %s[] = {" % name, *table, "\t{NULL, 0, NULL},", "};", ""]
+    Path(path).write_text("\n".join(out), encoding="utf-8", newline="\n")
+    print("%s: %d sheets, %d bytes" % (path, len(sheets), total))
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 4 or sys.argv[1] != "depth":
+        sys.exit(__doc__)
+    depth_maps(sys.argv[2], sys.argv[3])
