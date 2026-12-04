@@ -3,6 +3,7 @@
  * from the same TTF files the SWF embeds. ADAPTATION: Flash's own text
  * rasteriser and exact line metrics are approximated by the TTF metrics. */
 #include "text.h"
+#include <math.h>
 #include <string.h> /* memset */
 
 const char *TextField_fontRoot = "assets/fonts";
@@ -292,11 +293,37 @@ void TextRender_drawText(BitmapData *target, const char *font, int32_t size, con
 	uint32_t srcOf[256];
 	uint8_t have[256];
 	memset(have, 0, sizeof have);
+	/* an enlarged text: each pixel of the target asks for its pixel of the glyph. The other way round, as below, leaves holes
+	   between them (Fear Less!'s preloader, a TextField in a sprite of scale 2, was a grid of dots; 2026-12-04) */
+	Number det = a * d - b * c;
+	bool grown = (a * a + b * b > 1.0001 || c * c + d * d > 1.0001) && det != 0;
 	for (const unsigned char *p = (const unsigned char *)text; *p; p++) {
 		if (*p < 32 || *p >= 127) {
 			continue;
 		}
 		Glyph *gl = &f->glyphs[*p - 32];
+		if (grown) {
+			Number left = x + gl->xoff, top = y + f->ascent + gl->yoff, x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+			for (int k = 0; k < 4 && gl->w > 0 && gl->h > 0; k++) { /* its four corners in the target */
+				Number px = left + (k & 1 ? gl->w : 0), py = top + (k & 2 ? gl->h : 0), cx = a * px + c * py + tx, cy = b * px + d * py + ty;
+				x0 = fmin(x0, cx), x1 = fmax(x1, cx), y0 = fmin(y0, cy), y1 = fmax(y1, cy);
+			}
+			int32_t fromX = (int32_t)fmax(0, floor(x0)), fromY = (int32_t)fmax(0, floor(y0));
+			int32_t toX = (int32_t)fmin(target->width, ceil(x1)), toY = (int32_t)fmin(target->height, ceil(y1));
+			for (int32_t dy = fromY; dy < toY; dy++)
+				for (int32_t dx = fromX; dx < toX; dx++) {
+					Number ox = dx + 0.5 - tx, oy = dy + 0.5 - ty;
+					int32_t gx = Flash_ifloor((d * ox - c * oy) / det - left), gy = Flash_ifloor((a * oy - b * ox) / det - top);
+					uint32_t al = gx >= 0 && gy >= 0 && gx < gl->w && gy < gl->h ? gl->alpha[gy * gl->w + gx] : 0;
+					if (al == 0) {
+						continue;
+					}
+					uint32_t *dst = &target->pixels[dy * target->width + dx];
+					*dst = BitmapData_blendOver((uint32_t)clamp255(al * alphaMul + alphaOff) << 24 | rgb, *dst, target->transparent);
+				}
+			x += gl->advance;
+			continue;
+		}
 		for (int gy = 0; gy < gl->h; gy++)
 			for (int gx = 0; gx < gl->w; gx++) {
 				uint32_t al = gl->alpha[gy * gl->w + gx];

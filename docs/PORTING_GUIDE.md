@@ -590,3 +590,6 @@ Proof for all: the LEFT eye is the picture without 3D, pixel for pixel (compare 
     its music made 900 000 small blocks, the pool grew over the place malloc needed, and 4 MB in one piece were not left with
     17 MB free. The collector now runs inside such a frame when little room is left in one piece (`as3/as3gc.c
     burst_without_room`).
+52. **What is enlarged is asked from the target, not from the source.** An enlarged text had one dot for each pixel of its glyphs
+    and holes between them (Fear Less!'s "loaded 100%" in a sprite of scale 2; `flash/text.c`, test `T_TextGrown`). Look at the
+    loading screen too, not only at the game.
