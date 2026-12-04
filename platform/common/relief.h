@@ -29,4 +29,9 @@ const uint8_t *Relief_heights(const ReliefRuns *sheets, const char *name, int ti
 /* the map with its corner at x, y of dst. Draws only what is seen. */
 void Relief_draw(BitmapData *dst, const Relief *r, int x, int y);
 
+/* ONE PICTURE, not a map: a big painted one, or the frames of an animation (heights by tools/relief.py picture_levels: the frames
+   are the tiles of the sheet `name`). Until Stereo_lie() the sprite that is drawn, a bitmap of w x h, is in relief
+   (flash.h Stereo_picture). false: no such name, nothing changes */
+bool Relief_picture(const ReliefRuns *sheets, const char *name, int frame, int w, int h, const signed char *shift);
+
 #endif

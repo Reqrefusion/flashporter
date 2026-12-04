@@ -15,6 +15,11 @@ The rest is for a game's own script (anodyne-3ds/port/make_heights.py is the exa
   4. levels(): whole steps 0 .. 7 (2 = the floor), with what the game itself knows: where one walks is the floor
   5. write_c(): the table for port/common/ (runs; Anodyne's 4600 tiles are 50 KB)
 
+ONE PICTURE (a painted scene, an ending, the frames of an animation) has no rooms that vote: the model sees the scene as the
+player does, with what lies behind and before it, and picture_levels() cuts the depth into 8 steps along the picture's own
+lines (Relief_picture shows it; examples: snailiad-3ds/port/make_depth.py, fearless-3ds/port/make_depth.py). Look at the
+steps (show_levels) before you believe them.
+
 iw3 is looked for in the variable IW3, then in %LOCALAPPDATA%\\Programs\\iw3."""
 import os
 import subprocess
@@ -22,6 +27,7 @@ import sys
 from pathlib import Path
 
 import numpy as np
+from PIL import Image
 
 FLOOR, TOP = 2, 7
 
@@ -113,6 +119,90 @@ def levels(tiles, H, count, flat, below):
         elif not flat[t] and count[t] > 0:
             L[t] = np.clip(np.round(FLOOR + smooth(np.where(seen[t], H[t], mean[t])) / unit), 0, TOP)
     return L
+
+
+def around(a, r):
+    """the pixels around each one, edge pixels going on: yields (dy, dx, the array moved)"""
+    p = np.pad(a, [(r, r), (r, r)] + [(0, 0)] * (a.ndim - 2), mode="edge")
+    for dy in range(-r, r + 1):
+        for dx in range(-r, r + 1):
+            yield dy, dx, p[r + dy:r + dy + a.shape[0], r + dx:r + dx + a.shape[1]]
+
+
+def whole(L, least=3):
+    """no row has a part narrower than `least` that is farther than what is beside it: what comes free behind the nearer thing
+    is filled with that part, and a line of one pixel would be smeared over the hole. It goes with the nearer side, or, where
+    it lies between two nearer ones, with the farther of them. (A narrow part in front, the stalk of an eye, stays.)"""
+    L = L.copy()
+    for row in L:
+        for _ in range(2):
+            cuts = [0, *(np.flatnonzero(np.diff(row)) + 1), len(row)]
+            for a, b in zip(cuts, cuts[1:]):
+                if b - a >= least or a == 0 or b == len(row):
+                    continue
+                l, r = row[a - 1], row[b]
+                if row[a] < max(l, r):
+                    row[a:b] = min(l, r) if row[a] < min(l, r) else max(l, r)
+    return L
+
+
+def sharp(L, colour, steps=8):
+    """the model's edges are soft and a few pixels off, pixel art's are not: every pixel takes the step most of the pixels of
+    its own colour around it have; a thin dark line between two things belongs to the nearer one"""
+    for _ in range(2):
+        votes = np.zeros((steps,) + L.shape)
+        for (_y, _x, l), (_y2, _x2, c) in zip(around(L, 3), around(colour, 3)):
+            same = np.where((c == colour).all(-1), 6.0, 0.25)
+            for k in range(steps):
+                votes[k] += same * (l == k)
+        L = votes.argmax(0)
+    own, near = np.zeros(L.shape, int), L.copy()
+    for (_y, _x, l), (_y2, _x2, c) in zip(around(L, 2), around(colour, 2)):
+        own += ((c == colour).all(-1) & (l <= L))
+        near = np.maximum(near, l)
+    line = (own <= 10) & (colour[..., :3].astype(int).sum(-1) < 120)
+    return whole(np.where(line, near, L))
+
+
+def picture_levels(frames, depths, even=0.5):
+    """the steps of a picture (or of the frames of an animation, all of them one scale): frames RGBA [h][w][4], depths [h][w].
+    even: 0 the model's own distances, 1 every step as large an area as the others"""
+    frames = [np.asarray(f).astype(int) for f in frames]
+    D = [np.asarray(d).astype(float) for d in depths]
+    for i in range(1, len(D)):  # a model gives each picture its own zero and scale: those of the first, where nothing changed
+        same = (frames[i] == frames[0]).all(-1) & (frames[0][..., 3] > 127)
+        if same.sum() > same.size * 0.05:
+            x, y = D[i][same], D[0][same]
+            k = np.clip((x * y).mean() - x.mean() * y.mean(), 1e-6, None) / max(x.var(), 1e-6)
+            D[i] = D[i] * k + y.mean() - k * x.mean()
+    if len(D) > 1:  # what stands still has one depth, or it would flicker
+        F, A = np.stack(frames), np.stack(D)
+        D = [np.where(F[i, ..., 3] > 127, ((F == F[i]).all(-1) * A).sum(0) / (F == F[i]).all(-1).sum(0), A[i]) for i in range(len(A))]
+    v = np.concatenate([d[f[..., 3] > 127] for d, f in zip(D, frames)])
+    lo, hi = np.percentile(v, 1), np.percentile(v, 99)
+    ranks = np.percentile(v, np.linspace(0, 100, 201))
+    out = []
+    for d, f in zip(D, frames):
+        t = (1 - even) * np.clip((d - lo) / max(hi - lo, 1e-6), 0, 1) + even * np.interp(d, ranks + np.arange(201) * 1e-9, np.linspace(0, 1, 201))
+        L = np.clip((t * 8).astype(int), 0, 7)
+        solid = f[..., 3] > 127
+        for _ in range(12):  # beside the picture its edge goes on (what is empty moves with it)
+            for _y, _x, (l, s) in ((y, x, (q[..., 0], q[..., 1])) for y, x, q in around(np.stack([L, solid], -1), 1)):
+                take = ~solid & (s > 0)
+                L, solid = np.where(take, l, L), solid | take
+        out.append(sharp(L, f))
+    return np.stack(out)
+
+
+def show_levels(path, frames, L):
+    """the pictures over their steps, to look at"""
+    h, w = L.shape[1:]
+    im = Image.new("RGB", (w * len(L), h * 2), (90, 0, 90))
+    for i, (f, l) in enumerate(zip(frames, L)):
+        f = Image.fromarray(np.asarray(f).astype(np.uint8), "RGBA")
+        im.paste(f, (i * w, 0), f)
+        im.paste(Image.fromarray((l * 36).astype(np.uint8)), (i * w, h))
+    im.save(path)
 
 
 def runs(L):

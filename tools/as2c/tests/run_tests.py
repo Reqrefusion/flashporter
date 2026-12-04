@@ -115,7 +115,8 @@ def translate():
 
 def write_main(tests):
     lines = ['#include "game/game.h"', '#include "flash/gpu.h"', '#include "flash/filters.h"', "#include <stdio.h>", "#include <string.h>",
-             "#include <math.h>", "#include <stdlib.h>", "#include \"platform/common/script.h\"", "#include \"platform/common/playlog.h\"", "#include \"platform/common/pen.h\"", "#include \"platform/common/mapview.h\"",
+             "#include <math.h>", "#include <stdlib.h>", "#include \"platform/common/script.h\"", "#include \"platform/common/playlog.h\"", "#include \"platform/common/pen.h\"", "#include \"platform/common/mapview.h\"", "#include \"platform/common/relief.h\"",
+             "enum { RELIEF_MAP = 45 }; static int relief_map[RELIEF_MAP * RELIEF_MAP]; static int relief_tile(const void *map, int col, int row) { return ((const int *)map)[row * RELIEF_MAP + col]; }",
              "static uint32_t xml_sum(const As3Xml *x, uint32_t h)", "{",
              "\tfor (const char *c = x->name; *c; c++) h = (h ^ (uint8_t)*c) * 16777619u;",
              "\tfor (const char *c = x->text; *c; c++) h = (h ^ (uint8_t)*c) * 16777619u;",
@@ -1420,6 +1421,80 @@ def write_main(tests):
               "\t\t\t\tuint32_t lw = x >= 60 && x < 76 ? 0xFF0000FFu : 0xFF800000u, rw = x >= 65 && x < 81 ? 0xFF0000FFu : 0xFF800000u;",
               "\t\t\t\tif ((l != lw || r != rw) && bad++ < 6) printf(\"frame %d at %d: left %08x right %08x, not %08x %08x\\n\", f, x, (unsigned)l, (unsigned)r, (unsigned)lw, (unsigned)rw); }",
               "\t\t}", "\t\tprintf(\"%d draws into the buffer (a surface %d), %d wrong\\n\", into, buf->gpuSurface, bad);", "\t\tif (bad || into == 0) return 1;", "\t\tprintf(\"ok\\n\");", "\t\treturn 0;", "\t}"]
+    # flash/flash.c Stereo_stand (2026-12-04): a sprite seen from above stands upright. Its feet have the depth of the ground,
+    # each row above them comes nearer, never more than `nearest`; who jumps is nearer as a whole. The left eye is the same
+    lines += ["\tif (strcmp(argv[1], \"@stereo_stand\") == 0) {",
+              "\t\tstatic BitmapData *b[4]; as3_gc_set_stack_base((const char *)&stackBase + 256); host_gc_roots(); as3_gc_add_root(b, sizeof b); as3_gc_enabled = true;",
+              "\t\tconst int W = 160, H = 120; int bad = 0; Matrix one = {1, 0, 0, 1, 0, 0}; Gpu_autoSurfaces = true; Stereo_maxShift = 8;",
+              "\t\tBitmapData *screen = b[0] = BitmapData_new(W, H, false, 0xFF000000u), *right = b[1] = BitmapData_new(W, H, false, 0xFF000000u), *c = b[2] = BitmapData_new(W, H, true, 0xFF000000u), *man = b[3] = BitmapData_new(8, 40, true, 0xFF00FF00u);",
+              "\t\tBitmapData_pixelsNow(screen); BitmapData_pixelsNow(right); BitmapData_pixelsNow(man); BitmapData_setPixel32(man, 0, 0, 0xFF00FE00u); Gpu_stageBitmap(c);",
+              "\t\tfor (int f = 1; f <= 16; f++) {",
+              "\t\t\tint jump = f >= 12 ? 20 : 0, top = 60 - jump; /* the ground is at 100 */",
+              "\t\t\tGpu_beginFrame(screen); Gpu_recording = true; Stereo_dx = 0; BitmapData_fillRect(c, Rectangle_new(0, 0, W, H), 0xFF800000u);",
+              "\t\t\tint32_t was = Stereo_enter(0.5f); Stereo_stand(100, 3.0 / 16, -0.25f); BitmapData_copyPixels(c, man, Rectangle_new(0, 0, 8, 40), Point_new(50, top), true); Stereo_lie(); Stereo_leave(was);",
+              "\t\t\tBitmapData_draw(screen, c, &one, NULL, NULL, NULL, false); Gpu_recording = false;",
+              "\t\t\tGpu_playSoftwareView(&Gpu_list, screen, NULL, false, true); BitmapData_fillRect(right, Rectangle_new(0, 0, W, H), 0xFF000000u); Gpu_playSoftware(&Gpu_list, right, true);",
+              "\t\t\tif (f < 6) continue;",
+              "\t\t\tfor (int y = 0; y < H; y++) for (int eye = 0; eye < 2; eye++) { int x = 0; while (x < W && BitmapData_getPixel32(eye ? right : screen, x, y) == 0xFF800000u) x++;",
+              "\t\t\t\tint dx = 4 - (int)floor((100 - (y + 0.5)) * 3 / 16 + 0.5); dx = dx < -2 ? -2 : dx; int want = y < top || y >= top + 40 ? W : eye ? 50 + dx : 50;",
+              "\t\t\t\tif (x != want && bad++ < 6) printf(\"frame %d, eye %d, row %d: at %d, not %d\\n\", f, eye, y, x, want); }",
+              "\t\t}", "\t\tprintf(\"%d wrong\\n\", bad);", "\t\tif (bad) return 1;", "\t\tprintf(\"ok\\n\");", "\t\treturn 0;", "\t}"]
+    # flash/flash.c Stereo_picture, relief.c Relief_picture (2026-12-04): a picture with a depth for each pixel. The left eye is the
+    # game's own draw; the right eye has every step at its shift, the nearer over the farther, and no hole: also while it fades,
+    # with the slider half way, with another frame of the sheet, and at the side of the canvas, which it fills to the edge
+    lines += ["\tif (strcmp(argv[1], \"@stereo_picture\") == 0) {",
+              "\t\tstatic BitmapData *b[5]; as3_gc_set_stack_base((const char *)&stackBase + 256); host_gc_roots(); as3_gc_add_root(b, sizeof b); as3_gc_enabled = true;",
+              "\t\tconst int W = 160, H = 120; int bad = 0; Matrix one = {1, 0, 0, 1, 0, 0}; Gpu_autoSurfaces = true;",
+              "\t\tBitmapData *screen = b[0] = BitmapData_new(W, H, false, 0xFF000000u), *right = b[1] = BitmapData_new(W, H, false, 0xFF000000u), *c = b[2] = BitmapData_new(W, H, true, 0xFF000000u), *small = b[3] = BitmapData_new(60, 20, true, 0xFF0000FFu), *wide = b[4] = BitmapData_new(W, 20, true, 0xFF0000FFu);",
+              "\t\tBitmapData_pixelsNow(screen); BitmapData_pixelsNow(right); BitmapData_pixelsNow(small); BitmapData_pixelsNow(wide); Gpu_stageBitmap(c);",
+              "\t\tBitmapData_fillRect(small, Rectangle_new(24, 0, 12, 20), 0xFF00FF00u); BitmapData_fillRect(wide, Rectangle_new(80, 0, 12, 20), 0xFF00FF00u);",
+              "\t\t/* frame 0: step 0 and a block of step 7; frame 1: step 7 everywhere, its first run begins in frame 0's last row */",
+              "\t\tstatic uint8_t near60[400], near160[900]; int at = 0; static const signed char shift[8] = {4, 4, 3, 3, 2, 2, 1, 0}; static uint8_t L[2 * 160 * 20];",
+              "\t\tfor (int k = 0; k < 2; k++) { int w = k ? W : 60, from = k ? 80 : 24, n = 2 * w * 20; uint8_t *out = k ? near160 : near60; at = 0;",
+              "\t\t\tfor (int i = 0; i < n; i++) L[i] = i >= w * 20 || (i % w >= from && i % w < from + 12) ? 7 : 0;",
+              "\t\t\tfor (int i = 0; i < n;) { int e = i; while (e < n && L[e] == L[i] && e - i < 32) e++; out[at++] = (uint8_t)((e - i - 1) << 3 | L[i]); i = e; } }",
+              "\t\tconst ReliefRuns sheets[] = {{\"small\", 2, near60}, {\"wide\", 2, near160}, {NULL, 0, NULL}};",
+              "\t\tStereo_maxShift = 8; if (Relief_picture(sheets, \"no\", 0, 60, 20, shift) || Relief_picture(sheets, \"small\", 2, 60, 20, shift) || Stereo_hasPicture()) return 1;",
+              "\t\tfor (int f = 1; f <= 48; f++) {",
+              "\t\t\tint way = f / 12; /* 0 plain, 1 fading, 2 the slider half way, 3 the second frame */ int far = way == 3 ? 0 : way == 2 ? 2 : 4; Stereo_maxShift = way == 2 ? 4 : 8;",
+              "\t\t\tGpu_beginFrame(screen); Gpu_recording = true; Stereo_dx = 0; BitmapData_fillRect(c, Rectangle_new(0, 0, W, H), 0xFF800000u);",
+              "\t\t\tColorTransform fade = ColorTransform_new(1, 1, 1, way == 1 ? 0.25 + f % 12 * 0.05 : 1, 0, 0, 0, 0); Matrix to = {1, 0, 0, 1, 20, 30};",
+              "\t\t\tRelief_picture(sheets, \"small\", way == 3, 60, 20, shift); BitmapData_draw(c, small, &to, way == 1 ? &fade : NULL, NULL, NULL, false); Stereo_lie();",
+              "\t\t\tRelief_picture(sheets, \"wide\", way == 3, W, 20, shift); BitmapData_copyPixels(c, wide, Rectangle_new(0, 0, W, 20), Point_new(0, 60), true); Stereo_lie();",
+              "\t\t\tBitmapData_copyPixels(c, small, Rectangle_new(0, 0, 60, 20), Point_new(20, 90), true); /* (after Stereo_lie: flat) */",
+              "\t\t\tBitmapData_draw(screen, c, &one, NULL, NULL, NULL, false); Gpu_recording = false;",
+              "\t\t\tGpu_playSoftwareView(&Gpu_list, screen, NULL, false, true); BitmapData_fillRect(right, Rectangle_new(0, 0, W, H), 0xFF000000u); Gpu_playSoftware(&Gpu_list, right, true);",
+              "\t\t\tif (f < 6) continue;",
+              "\t\t\tuint32_t blue = BitmapData_getPixel32(screen, 21, 35), green = BitmapData_getPixel32(screen, 45, 35); if (way != 1 && (blue != 0xFF0000FFu || green != 0xFF00FF00u)) bad++; if (way == 1 && (blue == 0xFF0000FFu || blue == 0xFF800000u)) bad++;",
+              "\t\t\tfor (int i = 0; i < W * H; i++) for (int eye = 0; eye < 2; eye++) { int x = i % W, y = i / W, dx = eye ? far : 0; uint32_t want = 0xFF800000u, is = BitmapData_getPixel32(eye ? right : screen, x, y);",
+              "\t\t\t\tif (y >= 30 && y < 50) want = x >= 44 && x < 56 ? green : x >= 20 + dx && x < 80 + dx ? blue : want; /* (the green block has the shift 0) */",
+              "\t\t\t\tif (y >= 60 && y < 80) want = x >= 80 && x < 92 ? 0xFF00FF00u : 0xFF0000FFu; /* from side to side */",
+              "\t\t\t\tif (y >= 90 && y < 110) want = x >= 44 && x < 56 ? 0xFF00FF00u : x >= 20 && x < 80 ? 0xFF0000FFu : want;",
+              "\t\t\t\tif (is != want && bad++ < 8) printf(\"frame %d, eye %d, %d %d: %08x, not %08x\\n\", f, eye, x, y, (unsigned)is, (unsigned)want); }",
+              "\t\t}", "\t\tprintf(\"%d wrong\\n\", bad);", "\t\tif (bad) return 1;", "\t\tprintf(\"ok\\n\");", "\t\treturn 0;", "\t}"]
+    # platform/common/relief.c (2026-12-04): a map whose tiles have a height. The left eye is the plain map, pixel for pixel,
+    # wherever the camera is, also after a tile changed; the right eye has the high tile with its shift and ground everywhere
+    lines += ["\tif (strcmp(argv[1], \"@relief\") == 0) {",
+              "\t\tstatic BitmapData *b[5]; as3_gc_set_stack_base((const char *)&stackBase + 256); host_gc_roots(); as3_gc_add_root(b, sizeof b); as3_gc_enabled = true;",
+              "\t\tconst int W = 160, H = 120; int bad = 0; Matrix one = {1, 0, 0, 1, 0, 0}; Gpu_autoSurfaces = true; Stereo_maxShift = 8;",
+              "\t\tBitmapData *screen = b[0] = BitmapData_new(W, H, false, 0xFF000000u), *right = b[1] = BitmapData_new(W, H, false, 0xFF000000u), *c = b[2] = BitmapData_new(W, H, true, 0xFF000000u), *sheet = b[3] = BitmapData_new(24, 16, true, 0), *plain = b[4] = BitmapData_new(W, H, false, 0xFF800000u);",
+              "\t\tBitmapData_pixelsNow(screen); BitmapData_pixelsNow(right); BitmapData_pixelsNow(sheet); BitmapData_pixelsNow(plain); Gpu_stageBitmap(c);",
+              "\t\tfor (int i = 0; i < 64; i++) BitmapData_setPixel32(sheet, 8 + i % 8, i / 8, 0xFF0000F0u + (uint32_t)(i % 8)), BitmapData_setPixel32(sheet, 16 + i % 8, i / 8, 0xFF00FF00u); /* tile 1 the ground, tile 2 a block */",
+              "\t\tstatic const uint8_t runs[] = {31 << 3 | 2, 31 << 3 | 2, 31 << 3 | 2, 31 << 3 | 2, 31 << 3 | 5, 31 << 3 | 5}; static const ReliefRuns sheets[] = {{\"a\", 3, runs}, {NULL, 0, NULL}}; static const signed char shift[8] = {5, 4, 3, 2, 1, 0, -1, -2};",
+              "\t\tint n = 0; const uint8_t *h = Relief_heights(sheets, \"a\", 8, 8, &n); if (Relief_heights(sheets, \"no\", 8, 8, &n) != NULL || h == NULL || n != 3 || h[127] != 2 || h[128] != 5) return 1;",
+              "\t\tfor (int i = 0; i < RELIEF_MAP * RELIEF_MAP; i++) relief_map[i] = i % 7 == 3 && i / RELIEF_MAP % 3 == 1 ? 2 : 1;",
+              "\t\tRelief r = {relief_map, sheet, 8, 8, RELIEF_MAP, RELIEF_MAP, relief_tile, h, n, 2, 5, 0, shift};",
+              "\t\tfor (int f = 1; f <= 40; f++) {",
+              "\t\t\tint x = f < 14 ? 0 : f < 34 ? -(f * 11) % (RELIEF_MAP * 8 - W) : W - RELIEF_MAP * 8, y = -(f * 5) % (RELIEF_MAP * 8 - H); if (f == 20) relief_map[0] = relief_map[RELIEF_MAP * 20 + 20] = 2;",
+              "\t\t\tGpu_recording = false; for (int i = 0; i < RELIEF_MAP * RELIEF_MAP; i++) BitmapData_copyPixels(plain, sheet, Rectangle_new(relief_map[i] * 8, 0, 8, 8), Point_new(x + i % RELIEF_MAP * 8, y + i / RELIEF_MAP * 8), true);",
+              "\t\t\tGpu_beginFrame(screen); Gpu_recording = true; Stereo_dx = 0; BitmapData_fillRect(c, Rectangle_new(0, 0, W, H), 0xFF800000u); Relief_draw(c, &r, x, y);",
+              "\t\t\tBitmapData_draw(screen, c, &one, NULL, NULL, NULL, false); Gpu_recording = false;",
+              "\t\t\tGpu_playSoftwareView(&Gpu_list, screen, NULL, false, true); BitmapData_fillRect(right, Rectangle_new(0, 0, W, H), 0xFF000000u); Gpu_playSoftware(&Gpu_list, right, true);",
+              "\t\t\tif (f < 6) continue;",
+              "\t\t\tfor (int i = 0; i < W * H; i++) { uint32_t p = BitmapData_getPixel32(plain, i % W, i / W), l = BitmapData_getPixel32(screen, i % W, i / W), e = BitmapData_getPixel32(right, i % W, i / W);",
+              "\t\t\t\tbool block = p == 0xFF00FF00u; /* (a block's shift is 0, the ground's 3) */",
+              "\t\t\t\tif ((l != p || (block ? e != p : (e & 0xFFFFFFF0u) != 0xFF0000F0u)) && bad++ < 6) printf(\"frame %d, %d %d: plain %08x, left %08x, right %08x\\n\", f, i % W, i / W, (unsigned)p, (unsigned)l, (unsigned)e); }",
+              "\t\t}", "\t\tprintf(\"%d wrong\\n\", bad);", "\t\tif (bad) return 1;", "\t\tprintf(\"ok\\n\");", "\t\treturn 0;", "\t}"]
     # flash/gpu.c copy_record, Gpu_surfaceShifted (2026-12-03): a canvas cleared twice a frame through a helper bitmap of one
     # colour (FlxCamera.fill, two colours in Fear Less!). The helper is a fill, not a surface of its own; and the right eye
     # has its depth, also when the canvas is covered by a whole picture instead of a fill
@@ -1694,7 +1769,7 @@ def build(asan=None, name="as2c_tests"):
         files += sorted((WORK / d).glob("*.c"))
     files.append(WORK / "platform" / "host" / "media.c")  # the PC sound back end (flash/media.h)
     files += [WORK / "platform" / "common" / "script.c", WORK / "platform" / "common" / "playlog.c",  # @play_log
-              WORK / "platform" / "common" / "pen.c", WORK / "platform" / "common" / "mapview.c"]  # @pen, @map_view
+              WORK / "platform" / "common" / "pen.c", WORK / "platform" / "common" / "mapview.c", WORK / "platform" / "common" / "relief.c"]  # @pen, @map_view, @relief
     files.append(WORK / "platform" / "host" / "gcroots.c")  # the collector's roots (collector stress)
     files.append(WORK / "test_main.c")
     exe = WORK / (name + ".exe")
@@ -1763,7 +1838,7 @@ def run_pool_checks():
     env = dict(os.environ, FLASH_PACK_CHECK="1")
     cases = inflate_cases()
     runs = [(exe, ["@pack_dead"]), (exe, ["@pack_view"]), (exe, ["@pack_age"]), (exe, ["@gfx02"]), (exe, ["@gc_paced"]), (exe, ["@save_old"]), (exe, ["@save_queue"]), (exe, ["@inflate", str(cases)]), (exe, ["@list_tail"]),
-            (exe, ["@gc_young_marking"]), (exe, ["@gc_young_final"]), (exe, ["@gfx_gradient"]), (exe, ["@draw_same"]), (exe, ["@gc_minor_pace"]), (exe, ["@gfx_canvas_again"]), (exe, ["@gfx_canvas_back"]), (exe, ["@gfx_canvas_pixels"]), (exe, ["@stereo_canvas"]), (exe, ["@stereo_cleared"]), (exe, ["@stereo_tiles"]), (exe, ["@stereo_helper"]), (exe, ["@stereo_ripple"]), (exe, ["@floor_same"]), (exe, ["@blend_same"]), (exe, ["@xml_same"]), (exe, ["@play_log"]), (exe, ["@pen"]), (exe, ["@map_view"]), (exe, ["@gfx_turned"]), (exe, ["@gfx_clip"]), (exe, ["@gfx_pieces"]), (exe, ["@gfx_copy_outside"]), (exe, ["@gfx_canvas_early"]), (exe, ["@noise_same"]), (exe, ["@rows_uniform"]), (exe, ["@gfx_strip_shared"]), (exe, ["@gfx_ripple"]), (exe, ["@blend_div"]), (exe, ["@pack_same"]),
+            (exe, ["@gc_young_marking"]), (exe, ["@gc_young_final"]), (exe, ["@gfx_gradient"]), (exe, ["@draw_same"]), (exe, ["@gc_minor_pace"]), (exe, ["@gfx_canvas_again"]), (exe, ["@gfx_canvas_back"]), (exe, ["@gfx_canvas_pixels"]), (exe, ["@stereo_canvas"]), (exe, ["@stereo_cleared"]), (exe, ["@stereo_tiles"]), (exe, ["@stereo_helper"]), (exe, ["@stereo_stand"]), (exe, ["@stereo_picture"]), (exe, ["@relief"]), (exe, ["@stereo_ripple"]), (exe, ["@floor_same"]), (exe, ["@blend_same"]), (exe, ["@xml_same"]), (exe, ["@play_log"]), (exe, ["@pen"]), (exe, ["@map_view"]), (exe, ["@gfx_turned"]), (exe, ["@gfx_clip"]), (exe, ["@gfx_pieces"]), (exe, ["@gfx_copy_outside"]), (exe, ["@gfx_canvas_early"]), (exe, ["@noise_same"]), (exe, ["@rows_uniform"]), (exe, ["@gfx_strip_shared"]), (exe, ["@gfx_ripple"]), (exe, ["@blend_div"]), (exe, ["@pack_same"]),
             (exe, ["@ct_small"]), (exe, ["@find_nopage"]), (exe, ["@dstack"]), (exe, ["@bytes_self"]), (exe, ["@list_source"]), (exe, ["@weak_full"]), (exe, ["@final_full"]), (exe, ["@gc_table_reserve"]), (exe, ["@heap_region"]), (exe, ["@gc_grow_twice"]), (exe, ["@gfx_tint_settle"]), (exe, ["@embed_damaged"]), (exe, ["@view_tint"]), (exe, ["@bake_idle"]), (exe, ["@ripple_five"]), (exe, ["@ripple_bands"]), (exe, ["@gfx_copymask"]), (exe, ["@gfx_frame_view"]), (exe, ["@gfx_surface_alias"])]
     if ASAN:  # the decoder under the address sanitizer too; and the read of a freed big block (only it sees that)
         runs.append((WORK / "as2c_tests.exe", ["@inflate", str(cases)]))

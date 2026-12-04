@@ -56,6 +56,7 @@ typedef struct GpuCmd {
 	   their bounds. A DisplacementMapFilter on a GPU surface (flash/gpu.c ripple_strips): one command, one
 	   texture and one blend for ~1300 strips instead of a command each (Kingdom's water, 2026-11-27) */
 	int32_t seg0, segN;
+	BitmapData *right;     /* IMAGE: the right eye's own picture instead of src (Stereo_picture), NULL = the same for both */
 } GpuCmd;
 typedef struct GpuSeg {
 	float sx, sy, sw, sh;  /* the piece of src */
@@ -88,6 +89,16 @@ static inline GpuCmd Gpu_segCmd(const GpuList *list, const GpuCmd *c, int k)
 	s.sx = g->sx, s.sy = g->sy, s.sw = g->sw, s.sh = g->sh, s.a = g->a, s.b = g->b, s.tx = g->tx, s.ty = g->ty, s.dx = g->dx;
 	s.seg0 = s.segN = 0;
 	return s;
+}
+
+/* command c (with a `right`) as the right eye sees it: the picture is STEREO_MARGIN pixels wider at each side than src */
+static inline GpuCmd Gpu_rightCmd(const GpuCmd *c)
+{
+	GpuCmd r = *c;
+	r.src = c->right, r.right = NULL;
+	r.sw += 2 * STEREO_MARGIN;
+	r.tx -= c->a * STEREO_MARGIN, r.ty -= c->b * STEREO_MARGIN;
+	return r;
 }
 
 extern bool Gpu_recording;

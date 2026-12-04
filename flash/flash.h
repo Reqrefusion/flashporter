@@ -342,6 +342,17 @@ void Stereo_leave(int32_t was);
    shift, its middle's. */
 void Stereo_stand(Number ground, Number rise, float nearest);
 void Stereo_lie(void);
+/* One picture in relief: until Stereo_lie() a bitmap of w x h that is drawn into the picture of the player has a depth for
+   each of its pixels. runs: its frames one after the other, w * h levels each, as (length - 1) << 3 | level (tools/relief.py);
+   shift[level 0 .. 7]: pixels of shift at a Stereo_maxShift of 8, on top of Stereo_enter's. Larger levels are nearer. The right
+   eye gets a picture of its own, made once; the left eye's draw is the game's own, also faded, coloured or scaled. `runs` stays
+   as it is (a table of the program). platform/common/relief.h Relief_picture finds it by name */
+void Stereo_picture(const uint8_t *runs, int32_t frame, int32_t w, int32_t h, const signed char *shift);
+/* (flash/gpu.c) the right eye's picture of `source`, STEREO_MARGIN pixels wider at each side; NULL: it has none.
+   left, right: the source reaches that side of the picture it is drawn into, and goes on there */
+enum { STEREO_MARGIN = 8 };
+struct BitmapData *Stereo_rightPicture(const struct BitmapData *source, bool left, bool right);
+bool Stereo_hasPicture(void);
 /* a Stereo_enter was made: the game has depth (the platform shows the right eye only then) */
 extern bool Stereo_wanted;
 

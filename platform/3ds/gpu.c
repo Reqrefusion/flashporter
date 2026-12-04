@@ -1587,7 +1587,7 @@ static int form_of(int mode);
 static bool quad_again(const GpuCmd *c, float dx)
 {
 	bool turned = c->b != 0 || c->c != 0;
-	if (!run.on || c->blend != currentBlend || c->segN > 0 || c->smooth || c->src == NULL || (!turned && (!(c->a > 0) || !(c->d > 0))) ||
+	if (!run.on || c->right != NULL || c->blend != currentBlend || c->segN > 0 || c->smooth || c->src == NULL || (!turned && (!(c->a > 0) || !(c->d > 0))) ||
 		!(c->sw > 0) || !(c->sh > 0)) {
 		return false;
 	}
@@ -1864,6 +1864,11 @@ static void image(const GpuCmd *c, float dx, const Place *pl, int eye, bool shif
 {
 	if (c->src == NULL) {
 		return;
+	}
+	GpuCmd own;
+	if (eye != 0 && c->right != NULL) { /* a picture in relief (Stereo_picture) */
+		own = Gpu_rightCmd(c);
+		c = &own;
 	}
 	int was = prof_to(c->segN > 0 ? PROF_STRIPS : profSlot);
 	if (c->segN > 0) {

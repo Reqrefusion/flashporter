@@ -336,6 +336,26 @@ function in the game's `port/` (`fearless-3ds/port/common/FlxSprite.c`). Check b
 `<name>-tr_host_port.exe --assets romfs --out DIR --frames 1001 --png-every 100 --stereo 8 --script play.txt` writes
 `frame_N_top.png`, `frame_N_right.png` and `frame_N_bottom.png`.
 
+### 7.3 3D for a game seen from above
+
+Layers are enough for a game seen from the side. Seen from above, floor, walls, trees and people are in one map or one layer:
+with one depth for each layer a tree is a sticker on the floor. Two general parts of the engine, `anodyne-3ds/port` is the example:
+
+* **The map in relief** (`platform/common/relief.h`, `Relief_draw`): every pixel of a tile has a height 0 .. 7. It needs any tile
+  map (a callback gives the tile at a place), its sheet and a table of heights. The heights may be written by hand or made by
+  `tools/relief.py` from depth maps of all rooms (iw3, Depth Anything V2; the PC only): one picture's depth map is wrong here
+  and there, hundreds of rooms vote about the same tile. The game's own script gives the rooms and says what is floor, water
+  and a hole (`anodyne-3ds/port/make_heights.py`).
+* **What stands on it** (`Stereo_stand(ground, rise, nearest)` .. `Stereo_lie()` around the draw call, inside `Stereo_enter`): the
+  feet have the depth of the ground, the head is nearer. `ground` is the row of the GROUND under the sprite, not of its
+  feet: who jumps or flies comes nearer as a whole, the shadow stays on the floor. What lies flat needs nothing.
+
+Where the depth maps do not help (tried 2026-12-04 with two pictures of 12 games): seen from the side the model finds the layers
+that `port/` has already (KingdomGen, LevelUp, Snailiad, Canabalt); flat colours and thin bricks on black give it nothing
+(Mode, EZPlatformer, Pathfinding, Robot Wants Kitty). It sees large painted pictures well: Snailiad's story, Fear Less!'s title.
+
+Proof for both: the LEFT eye is the picture without 3D, pixel for pixel (compare `frame_N_top.png` with and without `--stereo 8`).
+
 ---
 
 ## 8. Mistakes that already happened (do not repeat them)
@@ -538,3 +558,19 @@ function in the game's `port/` (`fearless-3ds/port/common/FlxSprite.c`). Check b
     times: none of them ever went back from a menu.
 46. **A picture the PC draws can be wrong where the console's is right.** The PC's player cut turned pictures to an upright box
     (FlxBloom's squares, FlxTeroids' shots): look at a PC picture of every game after a change of `play_image`.
+47. **A whole pixel of the game must land on the same pixels of the screen in both directions.** Lines were ragged and small
+    letters unreadable on a New 3DS (Canabalt, Hello World, Save Demo), not in Azahar: quads lay on half pixels, and the console's
+    rounding is not the emulator's. `platform/3ds/gpu.c middle()` rounds the place of the picture.
+48. **60 fps in Azahar is no proof for the console.** The log of a real New 3DS showed about 30 where Azahar had 60: a frame waited
+    for a second screen refresh although its picture had been shown (`main_3ds.c end_frame`). Claim a speed only with the log of
+    a console; the recordings in `sdmc:/3ds/<name>` bring both its times and the play itself (5.1).
+49. **3D: a buffer on the way to the screen is never shifted inside.** A tile map that repaints its buffer now and then had the
+    shift twice in those frames: Snailiad trembled while it scrolled (`flash/gpu.c shift_of`, test `@stereo_helper`). And beside the
+    tile at the picture's edge comes the same tile, not the next one of the sheet (`tile_extend`, `@stereo_tiles`): the yellow
+    and green column of Robot Wants Kitty.
+50. **Two maps that make one wall have one depth.** Snailiad's front map hides secret ways and goes on in the back map: with a
+    depth of its own a gap opened between them. Look for such pairs before you give a layer a depth.
+51. **Much made in one frame fills the memory with dead small blocks.** LevelUp stopped on the console: two frames that compose
+    its music made 900 000 small blocks, the pool grew over the place malloc needed, and 4 MB in one piece were not left with
+    17 MB free. The collector now runs inside such a frame when little room is left in one piece (`as3/as3gc.c
+    burst_without_room`).

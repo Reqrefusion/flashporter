@@ -54,6 +54,16 @@ const uint8_t *Relief_heights(const ReliefRuns *sheets, const char *name, int ti
 	return heights;
 }
 
+bool Relief_picture(const ReliefRuns *sheets, const char *name, int frame, int w, int h, const signed char *shift)
+{
+	for (const ReliefRuns *s = sheets; s != NULL && s->name != NULL; s++)
+		if (strcmp(s->name, name) == 0 && frame >= 0 && frame < s->tiles) {
+			Stereo_picture(s->runs, frame, w, h, shift);
+			return true;
+		}
+	return false;
+}
+
 static void compose(const Relief *r, const Block *b, int w, int h, int full)
 {
 	const uint32_t *px = BitmapData_pixelsNow(r->sheet);

@@ -123,6 +123,20 @@ static void use_src(GpuCmd *c, const BitmapData *source)
 	}
 }
 
+/* command c is a picture in relief (Stereo_picture): the right eye's own one. W: the width of what it is drawn into */
+static void use_right(GpuCmd *c, const BitmapData *source, int W)
+{
+	if (!Stereo_hasPicture() || c->blend == GPUBLEND_REPLACE || (c->target != NULL && !c->target->stageCanvas)) {
+		return;
+	}
+	float x0 = c->a * c->sx + c->tx, x1 = x0 + c->a * c->sw;
+	bool upright = c->b == 0 && c->c == 0 && c->a > 0;
+	c->right = Stereo_rightPicture(source, upright && x0 <= 0, upright && x1 >= (float)W);
+	if (c->right != NULL) {
+		c->right->gpuReadFrame = Gpu_frameNo;
+	}
+}
+
 /* GFX-02 (audit 2026-11-25): a recorded command holds its source bitmap, not its pixels of that moment, so a
    CPU write to the source later in the frame showed in the earlier draws as well (red copied, made green,
    copied again: two green pixels). Before such a write (BITMAP_WRITTEN), the commands of this frame that draw
@@ -1379,6 +1393,13 @@ void Gpu_settleTint(BitmapData *bd)
 			continue;
 		}
 		/* a factor 0 stays: the settled pixels are 0 there as well */
+		if (c->right != NULL) { /* the tint is taken back for src: the right eye's picture gets it into its pixels, a copy */
+			BitmapData *tinted = BitmapData_new(c->right->width, c->right->height, true, 0);
+			BitmapData_copyPixels(tinted, c->right, Rectangle_new(0, 0, tinted->width, tinted->height), Point_new(0, 0), false);
+			ColorTransform ct = ColorTransform_new(bd->ctMul[1], bd->ctMul[2], bd->ctMul[3], bd->ctMul[0], 0, 0, 0, 0);
+			BitmapData_colorTransform(tinted, Rectangle_new(0, 0, tinted->width, tinted->height), &ct);
+			c->right = tinted;
+		}
 		if (alpha_step(bd->ctMul[0]) != 0) { c->tint[3] /= alpha_step(bd->ctMul[0]); }
 		if (bd->ctMul[1] != 0) { c->tint[0] /= bd->ctMul[1]; }
 		if (bd->ctMul[2] != 0) { c->tint[1] /= bd->ctMul[2]; }
@@ -1528,12 +1549,12 @@ static int seg_reserve(int n);
 
 bool Gpu_copyJoins(BitmapData *self, const BitmapData *source, const Rectangle *rect, const Point *point, bool mergeAlpha)
 {
-	if (Gpu_noPieces || tail.at < 0 || tail.at != Gpu_list.count - 1 || tail.source != source || tail.self != self || tail.mergeAlpha != mergeAlpha ||
+	if (Gpu_noPieces || Stereo_hasPicture() || tail.at < 0 || tail.at != Gpu_list.count - 1 || tail.source != source || tail.self != self || tail.mergeAlpha != mergeAlpha ||
 		tail.epoch != Gpu_epoch || !Gpu_recording) {
 		return false;
 	}
 	GpuCmd *c = &Gpu_list.cmds[tail.at];
-	if (c->src != source || source->gen != tail.gen || source->gpuReadFrame != Gpu_frameNo || source->gpuSurface || source->gpuView ||
+	if (c->src != source || c->right != NULL || source->gen != tail.gen || source->gpuReadFrame != Gpu_frameNo || source->gpuSurface || source->gpuView ||
 		source->ctPending || source->gpuAlias != NULL || source->solid || c->deferred || c->dx != shift_of(c->target) || !active(self) ||
 		self->gpuLost || self->cpuState != 0 || c->target != (self->gpuView || self == Gpu_screen ? NULL : self) ||
 		(c->target == NULL && c->view != (self->gpuView ? self : NULL)) || pending.target != NULL) {
@@ -1655,7 +1676,10 @@ static bool copy_record(BitmapData *self, const BitmapData *source, Rectangle r,
 	c->tx = (float)(p.x - r.x), c->ty = (float)(p.y - r.y);
 	Matrix m = {1, 0, 0, 1, p.x - r.x, p.y - r.y};
 	tail.self = self, tail.source = source, tail.epoch = Gpu_epoch, tail.gen = source->gen, tail.at = Gpu_list.count - 1, tail.mergeAlpha = mergeAlpha;
-	stereo_extend(source, r, p);
+	use_right(c, source, (int)self->width);
+	if (c->right == NULL) { /* (that one goes on at the sides) */
+		stereo_extend(source, r, p);
+	}
 	if (current_target == NULL) {
 		reflection_after(source, NULL, &m);
 	}
@@ -1820,6 +1844,7 @@ static bool draw_record(BitmapData *self, const BitmapData *source, const Matrix
 		c->tint[2] = (float)ct->blueMultiplier, c->tint[3] = (float)ct->alphaMultiplier;
 	}
 	c->blend = (uint8_t)Gpu_blendOf(blend);
+	use_right(c, source, (int)self->width);
 	if (current_target == NULL) {
 		reflection_after(source, NULL, &m);
 	}
@@ -2035,7 +2060,7 @@ bool Gpu_surfaceShifted(const GpuList *list, const BitmapData *surface)
 			continue;
 		}
 		covered = covered || covers_surface(list, c, surface);
-		shifted = shifted || c->dx != 0;
+		shifted = shifted || c->dx != 0 || c->right != NULL;
 	}
 	return covered && shifted;
 }
@@ -2071,6 +2096,11 @@ static void play_into(const GpuList *list, int from, int upto, BitmapData *dst, 
 			continue;
 		}
 		float dx = rightEye ? c->dx : 0;
+		GpuCmd own;
+		if (rightEye && c->right != NULL) {
+			own = Gpu_rightCmd(c);
+			c = &own;
+		}
 		if (c->op == GPUCMD_MOSAIC) {
 			Gpu_mosaicPixels(dst, (int)c->color);
 			continue;
@@ -2246,6 +2276,11 @@ void Gpu_playSoftwareView(const GpuList *list, BitmapData *dst, const BitmapData
 	Gpu_recording = false;
 	for (int i = 0; i < list->count; i++) {
 		const GpuCmd *c = &list->cmds[i];
+		GpuCmd own;
+		if (rightEye && c->right != NULL && c->target == NULL) {
+			own = Gpu_rightCmd(c);
+			c = &own;
+		}
 		/* a camera picture as the source: the picture being built (for the right eye, its twin) */
 		const BitmapData *src = c->src;
 		if (src != NULL && src->gpuView) {
