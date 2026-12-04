@@ -637,5 +637,5 @@ Proof for all: the LEFT eye is the picture without 3D, pixel for pixel (compare 
 61. **`left`, `top`, `right`, `bottom` of a Rectangle in an untyped variable** read as undefined until 2026-12-04 (`as3rt.c
     rect_edge`). A value computed by the engine struct's getter needs its own case in `dyn_get` and `dyn_set`.
 62. **One frame of seconds in a console's log may be the Rosalina menu.** L + DOWN + SELECT opens Luma3DS's menu and the program
-    stands still until it is closed; the time is then in any part of that frame (game, gpu play). Seven recordings of 2026-12-04
+    stands still until it is closed; the time is then in any part of that frame (game, gpu play). Six recordings of 2026-12-04
     had one such frame of 4 to 6 s, each where play.txt has the three buttons down. Look there before looking for slow code.
