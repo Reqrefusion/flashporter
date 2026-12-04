@@ -1553,6 +1553,17 @@ class Emitter:
             j += 1
         return -1
 
+    def push_rect(self, line):
+        """the statement `a.push(new Rectangle(x, y, w, h))`: the rectangle in the item, as for a[i] = (x_Assign). The
+        older FlxTilemap makes _rects so (Level Up!: one for each of 46 000 tiles, five maps; 2026-12-04)"""
+        m = re.match(r"(\t+)List_push\((.*), any_rect\(Rectangle_alloc\((.*)\)\)\);$", line)
+        if m is None or "Rectangle_alloc(" in m.group(2) or self.closing(line, m.end(1) + len("List_push(")) != len(line) - 1:
+            return line
+        args = self.split_args(m.group(3))
+        if len(args) != 4:
+            return line
+        return "%sList_pushNewRect(%s, %s);" % (m.group(1), m.group(2), ", ".join(args))
+
     def xml_lists(self, line):
         """`x.child(n)[i]`, `x.children().length()`, and an XMLList used as its one element: the list is made for one look
         at it, so the element or the number is asked for at once (as3rt.h Xml_childAt, Xml_childCount; T_XmlLists).
@@ -4194,6 +4205,7 @@ class Emitter:
         self.tracing = False
         if m.name == "$ctor":
             body += self.class_embed_lines(ci)
+        body = [self.push_rect(line) if "any_rect(Rectangle_alloc(" in line else line for line in body]
         if any("Xml_child" in line for line in body):
             body = [self.xml_lists(line) for line in body]
             text = "\n".join(body)

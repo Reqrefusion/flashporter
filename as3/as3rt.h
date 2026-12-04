@@ -472,6 +472,7 @@ static inline void *List_getObj(const As3List *l, int32_t i)
 }
 /* `l[i] = new Rectangle(x, y, w, h)` as a statement (as2c): the rectangle kept in the item when it can be */
 void List_setNewRect(As3List *l, int32_t i, Number x, Number y, Number w, Number h);
+void List_pushNewRect(As3List *l, Number x, Number y, Number w, Number h); /* the same for `l.push(new Rectangle(x, y, w, h))` */
 /* new Vector.<T>(n, fixed) / a Vector literal / Vector.<T>(array): the list marked as a Vector */
 As3List *Vector_make(As3List *l, bool fixed);
 bool Vector_get_fixed(const As3List *l);

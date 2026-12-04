@@ -619,3 +619,23 @@ Proof for all: the LEFT eye is the picture without 3D, pixel for pixel (compare 
     them onto `_data` is one copy (`push_numbers`, `List_pushShorts`): every Flixel's `loadMap`. A pattern that does not fit exactly
     stays as it was. Snailiad's world setup 11.1 -> 5.0 s (Azahar 2026-12-04, with the save: `azahar --keep-saves`; without one
     the new game does not set the world up in that script).
+57. **A game opens all its sounds at the start.** One file opened for each costs more than what is read from it. `port.py assets`
+    writes the header and coefficients of every .dsp into one list (`romfs/_made/sounds.idx`), and `platform/3ds/media.c` opens
+    no file to load a sound. Short sounds (up to 256 KB) are then read ahead by the reader thread, one at a time; a longer one
+    is read when it is played. A sound that is not in the list is read from its own file. `build` does not run `assets`: after a
+    new sound run `assets` first. runtime.log's "sound:" line says how many were read ahead.
+58. **An XML read by index needs no lists.** `x.child(n)[i]` and `x.child(n).length()` in a loop made a list of all children each
+    time; they are `Xml_childAt` / `Xml_childCount` now (`emit.py xml_lists`, test `T_XmlLists`). With 57: Anodyne's start 1950 ->
+    646 ms (Azahar 2026-12-04, frame 13).
+59. **The same text is often read again and again.** LevelUp takes its 885 KB level out of the program and parses it eleven times
+    at the start. From the second time on an embedded file and the tree of an XML text (4 KB to 1 MB) are kept weakly and copied
+    (`as3rt.h AS3_AGAIN`, test `T_SameAgain`): the program gets its own copy, and the collector may drop the kept one.
+60. **Look at the data when a fast path is not taken.** 56 did nothing for LevelUp because its rows begin with a space and a tab;
+    `as3_split_nums` drops spaces around a number now, as `Number()` does (`T_SplitSpaces`). `a.push(new Rectangle(x, y, w, h))`
+    keeps the four numbers in the item until it is read (`emit.py push_rect`, `T_PushRect`). With 57 to 60 LevelUp's level start
+    went from 3274 to 1636 ms (Azahar 2026-12-04, frame 734); what is left is spread over many things.
+61. **`left`, `top`, `right`, `bottom` of a Rectangle in an untyped variable** read as undefined until 2026-12-04 (`as3rt.c
+    rect_edge`). A value computed by the engine struct's getter needs its own case in `dyn_get` and `dyn_set`.
+62. **One frame of seconds in a console's log may be the Rosalina menu.** L + DOWN + SELECT opens Luma3DS's menu and the program
+    stands still until it is closed; the time is then in any part of that frame (game, gpu play). Seven recordings of 2026-12-04
+    had one such frame of 4 to 6 s, each where play.txt has the three buttons down. Look there before looking for slow code.

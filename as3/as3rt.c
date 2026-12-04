@@ -1555,6 +1555,17 @@ void List_setNewRect(As3List *l, int32_t i, Number x, Number y, Number w, Number
 	List_set(l, i, any_rect(r));
 }
 
+void List_pushNewRect(As3List *l, Number x, Number y, Number w, Number h)
+{
+	if (l != NULL && !l->vector && l->source == NULL) {
+		List_setNewRect(l, (int32_t)l->length, x, y, w, h);
+		return;
+	}
+	Number *r = as3_alloc_atomic(4 * sizeof(Number));
+	r[0] = x, r[1] = y, r[2] = w, r[3] = h;
+	List_push(l, any_rect(r));
+}
+
 Any list_item_rect(const As3List *cl, uint32_t i)
 {
 	As3List *l = (As3List *)cl; /* making the object changes nothing the program can see */
@@ -2097,14 +2108,16 @@ As3List *as3_split_nums(Any s, const char *sep, const As3Class *scope)
 	static uint32_t room;
 	uint32_t n = 0;
 	for (const char *p = s.u.s;; p++) {
+		/* the spaces around a number: Number() drops them (the rows of Level Up!'s map begin with " \t ", a Windows file's end with \r) */
+		while (*p != *sep && (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n'))
+			p++;
 		bool minus = *p == '-';
 		const char *q = p + minus, *digits = q;
 		int32_t v = 0;
 		while ((unsigned)(*q - '0') <= 9u && q - digits < 5)
 			v = v * 10 + (*q++ - '0');
-		if (*q == '\r' && (q[1] == 0 || q[1] == *sep)) { /* a line of a Windows file: Number() drops the space */
+		while (*q != *sep && (*q == ' ' || *q == '\t' || *q == '\r' || *q == '\n'))
 			q++;
-		}
 		bool is = (*q == 0 || *q == *sep) && v <= 32767 && !(minus && v == 0); /* a short whole number ("" is 0) */
 		if (is && n == room) {
 			uint32_t more = room ? room * 2 : 1024;
@@ -4507,6 +4520,17 @@ static Number *struct_member(Any object, const char *name)
 	return NULL;
 }
 
+/* left, top, right, bottom of a Rectangle held as an Object: 0..3, else -1 (T_PushRect) */
+static int rect_edge(Any object, const char *name)
+{
+	static const char *const names[] = {"left", "top", "right", "bottom"};
+	for (int i = 0; object.tag == ANY_T_RECT && i < 4; i++)
+		if (strcmp(name, names[i]) == 0) {
+			return i;
+		}
+	return -1;
+}
+
 Any dyn_get(Any object, const char *name)
 {
 	return dyn_get_in(AS3_SCOPE_ALL, object, name);
@@ -4517,6 +4541,11 @@ Any dyn_get_in(const As3Class *scope, Any object, const char *name)
 	bool isClass;
 	if (object.tag == ANY_T_POINT || object.tag == ANY_T_RECT || object.tag == ANY_T_RAW) {
 		Number *m = struct_member(object, name);
+		int edge = m == NULL ? rect_edge(object, name) : -1;
+		if (edge >= 0) {
+			const Number *r = object.u.p;
+			return any_num(edge < 2 ? r[edge] : r[edge - 2] + r[edge]);
+		}
 		if (m == NULL) {
 			as3_warn("no such member (read) on an engine struct", name);
 		}
@@ -4654,6 +4683,15 @@ Any dyn_set_in(const As3Class *scope, Any object, const char *name, Any value)
 		Number *m = struct_member(object, name);
 		if (m != NULL) {
 			*m = any_to_num(value);
+		} else if (rect_edge(object, name) >= 0) {
+			int edge = rect_edge(object, name);
+			Number *r = object.u.p, v = any_to_num(value);
+			if (edge < 2) { /* the other side stays where it is */
+				r[edge + 2] += r[edge] - v;
+				r[edge] = v;
+			} else {
+				r[edge] = v - r[edge - 2];
+			}
 		} else {
 			as3_warn("no such member (write) on an engine struct", name);
 		}
