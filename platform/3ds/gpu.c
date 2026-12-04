@@ -2866,6 +2866,15 @@ void Gpu3ds_render(const GpuList *list, bool game, const BitmapData *bottomView)
 	inRender = false;
 }
 
+/* the first pixel of something `size` wide in the middle of `room`: a WHOLE pixel. 1:1 the picture is copied with the
+   nearest texel: half a pixel off (a picture of 137 rows), every pixel lies exactly between two texels and the 3DS takes
+   the one or the other as it likes, pixel by pixel: ragged lines and text nobody could read (Canabalt, Save Demo on a
+   New 3DS, 2026-12-04; the emulator always takes the same one). The PC's picture rounds down too */
+static float middle(float room, float size)
+{
+	return floorf((room - size) / 2);
+}
+
 /* the whole scene (or a part of it) as one quad on a screen */
 static void show(int eye, float sx, float sy, float sw, float sh, float x, float y, float scale)
 {
@@ -2900,12 +2909,12 @@ void Gpu3ds_present(C3D_RenderTarget *top, C3D_RenderTarget *topRight, C3D_Rende
 			continue; /* not drawn yet (play() clears it): the black screen, not what video memory held (code scan KS-64) */
 		}
 		if (Port_tall) { /* the part above the lower screen's (which shows the same picture, 240 rows further up) */
-			show(eye, 0, 0, w, h, (400 - w) / 2, 480 - h, 1);
+			show(eye, 0, 0, w, h, middle(400, w), 480 - h, 1);
 		} else if (Port_windowed) {
 			/* a sharp 1:1 window of a picture that is larger than the screen (Flash_game.focus), or the part a game
 			   wants to be seen (PortHooks_view), drawn at the size it has on the screen */
 			float ww = (float)Port_windowW, wh = (float)Port_windowH;
-			show(eye, (float)Port_windowX, (float)Port_windowY, ww, wh, (400 - ww) / 2, (240 - wh) / 2, 1);
+			show(eye, (float)Port_windowX, (float)Port_windowY, ww, wh, middle(400, ww), middle(240, wh), 1);
 		} else {
 			float sx = 400.0f / w, sy = 240.0f / h;
 			if (!stretch) {
@@ -2914,7 +2923,7 @@ void Gpu3ds_present(C3D_RenderTarget *top, C3D_RenderTarget *topRight, C3D_Rende
 				if (sx > 1.0f && sx < 2.0f) {
 					sx = 1.0f;
 				}
-				show(eye, 0, 0, w, h, (400 - w * sx) / 2, (240 - h * sx) / 2, sx);
+				show(eye, 0, 0, w, h, middle(400, w * sx), middle(240, h * sx), sx);
 			} else {
 				/* fill the screen: the two axes may be scaled differently */
 				static const Place plain = {0, 0, 1, {1, 1, 1, 1}};

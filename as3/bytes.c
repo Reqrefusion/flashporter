@@ -19,7 +19,7 @@ static void eof_error(void)
 void As3Bytes_init(As3Bytes *b)
 {
 	if (b->data == NULL) {
-		b->data = as3_alloc(1);
+		b->data = as3_alloc_atomic(1); /* bytes hold no pointers: the collector does not read them */
 		b->data[0] = 0;
 		/* AMF3 once, when the ByteArray is made: a 0 set later is the program's AMF0 (F3DS-06), not "unset"
 		   (every write calls this: it turned the 0 back into 3) */
@@ -50,7 +50,11 @@ static void too_big(void)
 	as3_throw(as3_make_error("Error", "Error #1000: The system is out of memory.", 1000));
 }
 
-/* room for n bytes in all; the byte after the last stays 0 (toString / Embed text) */
+/* room for n bytes in all; the byte after the last stays 0 (toString / Embed text). Doubled while small, then
+   a quarter more: a song of 3 000 000 bytes asked for 4 MB in one piece beside the 2 MB it had (LevelUp on the
+   3DS, OUT OF MEMORY with 17 MB free in holes, 2026-12-04). The block is made bigger where it lies if malloc
+   can, else the old one is given back at once (as3_gc_grow: nobody else holds b->data) */
+#define DOUBLE_MAX 65536u
 static void reserve(As3Bytes *b, uint32_t n)
 {
 	As3Bytes_init(b);
@@ -61,12 +65,14 @@ static void reserve(As3Bytes *b, uint32_t n)
 		return;
 	}
 	uint32_t cap = b->capacity ? b->capacity : 16;
-	while (cap < n + 1)
+	while (cap < n + 1 && cap < DOUBLE_MAX)
 		cap *= 2;
-	char *d = as3_alloc(cap);
-	memcpy(d, b->data, b->length);
-	memset(d + b->length, 0, cap - b->length);
-	b->data = d;
+	if (cap < n + 1) {
+		cap = n + 1 > cap + cap / 4u ? n + 1 : cap + cap / 4u;
+		cap = (cap + 4095u) & ~4095u;
+	}
+	b->data = as3_gc_grow(b->data, cap);
+	memset(b->data + b->length, 0, cap - b->length);
 	b->capacity = cap;
 }
 
@@ -329,6 +335,10 @@ void As3Bytes_clear(As3Bytes *b)
 	As3Bytes_init(b);
 	b->length = 0;
 	b->position = 0;
+	if (b->capacity > DOUBLE_MAX) { /* the memory goes back, as Flash's clear() does */
+		b->data = NULL, b->capacity = 0;
+		As3Bytes_init(b);
+	}
 	b->data[0] = 0;
 	b->refs = NULL;
 }

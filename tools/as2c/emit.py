@@ -2840,9 +2840,73 @@ class Emitter:
             c = "(void)" + c  # a value alone as a statement (`Reed;` in Kingdom): no "statement with no effect"
         return self.with_pre(ind, ind + c + ";")
 
+    def type_null_locals(self, node):
+        """`var x:* = null as T`: how a decompiler writes a local whose type (T) the bytecode knows (a Haxe
+        program's locals are typed, their first value is a null of that type). With T a class of the game and
+        every value given to it one that can be a T, the variable is a T: its members are read as fields,
+        not looked up by name (LevelUp's MOD player, 60 look-ups for each sound sample: two frames of more
+        than 6 s on the 3DS, 2026-12-04; T_NullAsLocal)"""
+        found, other = {}, set()
+
+        def can_be(v):
+            """an expression that can be an object of the class (not a number, a text, a sum, another class's new)"""
+            return v.kind in ("Index", "Member", "Call", "Name", "Null", "This")
+
+        def walk(n, own):
+            if isinstance(n, Node):
+                if n.kind in ("FunctionExpr", "LocalFunction", "Function"):
+                    own = False
+                if n.kind == "VarDecl":
+                    for name, typ, init in n.decls:
+                        if own and typ == "*" and init is not None and init.kind == "TypeOp" and init.op == "as" \
+                                and init.value.kind == "Null" and init.type.kind == "Name" and name not in found:
+                            found[name] = init.type.name
+                        elif not (init is None and typ == "*" and own):
+                            other.add(name)
+                if n.kind == "Assign" and n.target.kind == "Name":
+                    v = n.value
+                    while v.kind == "Assign" and v.op == "=":  # a = b = value
+                        v = v.value
+                    same = v.kind == "New" and getattr(v.type, "kind", "") == "Name" and v.type.name == found.get(n.target.name)
+                    if n.op != "=" or not (can_be(v) or same):
+                        other.add(n.target.name)
+                if n.kind in ("Postfix", "Unary") and getattr(n, "op", "") in ("++", "--", "delete"):
+                    v = getattr(n, "value", None)
+                    if v is not None and v.kind == "Name":
+                        other.add(v.name)
+                if n.kind == "ForIn" and n.target is not None and n.target.kind == "Name":
+                    other.add(n.target.name)
+                for v in n.__dict__.values():
+                    walk(v, own)
+            elif isinstance(n, (list, tuple)):
+                for v in n:
+                    walk(v, own)
+        walk(node, True)
+        types = {}
+        for name, t in found.items():
+            ci = self.w.classes.get(t)
+            if name not in other and ci is not None and not ci.builtin and not ci.engine and not ci.interface:
+                types[name] = t
+        if not types:
+            return
+
+        def retype(n):
+            if isinstance(n, Node):
+                if n.kind in ("FunctionExpr", "LocalFunction", "Function"):
+                    return
+                if n.kind == "VarDecl":
+                    n.decls = [(name, types.get(name, typ), init) for name, typ, init in n.decls]
+                for v in n.__dict__.values():
+                    retype(v)
+            elif isinstance(n, (list, tuple)):
+                for v in n:
+                    retype(v)
+        retype(node)
+
     def hoist_vars(self, node):
         """AS3 `var` belongs to the whole function, wherever it is written: a variable can be used
         above its declaration (it is 0 / null / NaN there). Declare all of them first."""
+        self.type_null_locals(node)
         def walk(n):
             if isinstance(n, Node):
                 if n.kind in ("FunctionExpr", "LocalFunction"):

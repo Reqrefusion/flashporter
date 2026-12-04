@@ -556,8 +556,13 @@ static u64 end_frame(u32 begunAt)
 {
 	(void)begunAt;
 	u64 t = osGetTime();
-	for (int i = 0; i < 2 && (gspIsPresentPending(GFX_TOP) || gspIsPresentPending(GFX_BOTTOM)); i++)
-		gspWaitForVBlank();
+	/* LOOKED AT every quarter of a ms, not with gspWaitForVBlank: on a real console the flag is still there when the
+	   screen picture's event wakes the program (and the lower screen's picture comes at another time than the upper
+	   one's), so a second picture was waited for in every frame: all 23 games ran at 30 fps on a New 3DS, the simplest
+	   ones too (wait 31-33 ms a frame; in Azahar 60 fps, 2026-12-04) */
+	u64 until = svcGetSystemTick() + (u64)(SYSCLOCK_ARM11 / 1000) * 34u;
+	while ((gspIsPresentPending(GFX_TOP) || gspIsPresentPending(GFX_BOTTOM)) && svcGetSystemTick() < until)
+		svcSleepThread(250000);
 	t = osGetTime() - t;
 	C3D_FrameEnd(0);
 	return t; /* ms waited for the screen */
@@ -1019,7 +1024,7 @@ int main(void)
 				if (frames % STAT_FRAMES == 0) {
 					slowLines = 0;
 				}
-				u64 took = lastStart != 0 ? tSafe - lastStart : 0;
+				u64 took = lastStart != 0 && tSafe > lastStart ? tSafe - lastStart : 0; /* (the clock can go back) */
 				if (took >= 34 && lastFrame > 2) {
 					slowFrames++;
 					if (took > slowLongest) {

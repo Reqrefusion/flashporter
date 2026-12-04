@@ -88,6 +88,17 @@ static const BitmapData *screen_now(void)
 	return current_view != NULL ? current_view : Gpu_screen;
 }
 
+/* The right eye's shift of a draw into this target (NULL: the picture itself). Into a helper surface, a bitmap that is not
+   on the stage itself, nothing is shifted: the helper is drawn into the canvas with its shift. Flixel 2.0-2.5 paint a
+   tile map into a buffer of its own, and only when the map has scrolled on by a tile. With a shift in there too, the 3DS
+   filled the buffer again for the right eye (shifted twice) and left it so: the LEFT eye had that picture until the
+   next tile. The layers jumped to and fro while the camera moved, and a gap opened between two maps that belong
+   together (Snailiad, New 3DS, 2026-12-04; @stereo_helper) */
+static int shift_of(const BitmapData *target)
+{
+	return target != NULL && !target->stageCanvas ? 0 : (int)Stereo_dx;
+}
+
 /* the pixels the game wrote into a surface are read by a command now: the next write is another picture (canvas_now) */
 static void canvas_used(BitmapData *bd)
 {
@@ -178,7 +189,7 @@ static GpuCmd *push(void)
 	}
 	GpuCmd *c = &Gpu_list.cmds[Gpu_list.count++];
 	memset(c, 0, sizeof *c);
-	c->dx = (int16_t)Stereo_dx;
+	c->dx = (int16_t)shift_of(current_target);
 	c->target = current_target;
 	c->view = current_view;
 	c->tint[0] = c->tint[1] = c->tint[2] = c->tint[3] = 1;
@@ -567,6 +578,52 @@ static void reflection_after(const BitmapData *drawn, const BitmapData *alias, c
    pixels beside the rectangle when the bitmap has them, otherwise (a layer that is exactly screen
    sized, like the sky or the haze) its edge column stretched over the gap. The extension lies
    outside the screen for the left eye (no shift), so it is invisible there. */
+/* A TILE at the edge: what lies beside it in the sheet is another tile, not what lies beside it in the world (a stripe of
+   yellow and green item tiles at the left edge of the right eye: Robot Wants Kitty, New 3DS, 2026-12-04). Beside it comes
+   the same tile again. A copy is a tile when the copy before or after it is one of the same size from the same sheet, on the
+   same grid; a sprite at the edge has nothing beside it. (Gpu_copyJoins does not see copies at the edge: they come here) */
+static struct {
+	const BitmapData *target, *view, *source;
+	Rectangle r;
+	Point p;
+	int dx;
+	uint32_t epoch;
+	bool wait; /* it was at the edge, and no tile yet */
+} lastCopy;
+
+static void tile_extend(const BitmapData *source, Rectangle r, Point p, int dx, int W)
+{
+	int need = dx > 0 ? (int)ceil(p.x + dx) : (int)ceil(W - (p.x + r.width + dx));
+	if (need <= 0) {
+		return;
+	}
+	if (need > r.width) {
+		need = (int)r.width;
+	}
+	GpuCmd *c = push();
+	c->op = GPUCMD_IMAGE;
+	use_src(c, (BitmapData *)source);
+	c->sx = (float)(dx > 0 ? r.x + r.width - need : r.x), c->sy = (float)r.y, c->sw = (float)need, c->sh = (float)r.height;
+	c->a = c->d = 1;
+	c->tx = (float)(dx > 0 ? p.x - need : p.x + r.width) - c->sx;
+	c->ty = (float)(p.y - r.y);
+}
+
+static bool same_grid(const BitmapData *source, Rectangle r, Point p)
+{
+	Number x = p.x - lastCopy.p.x, y = p.y - lastCopy.p.y;
+	return lastCopy.source == source && lastCopy.epoch == Gpu_epoch && lastCopy.target == current_target && lastCopy.view == current_view &&
+		lastCopy.dx == Stereo_dx && lastCopy.r.width == r.width && lastCopy.r.height == r.height && (x != 0 || y != 0) &&
+		fmod(x, r.width) == 0 && fmod(y, r.height) == 0;
+}
+
+/* every copy with a shift, in order (copy_record, and the pieces: only their place) */
+static void copy_seen(const BitmapData *source, Rectangle r, Point p, bool wait)
+{
+	lastCopy.target = current_target, lastCopy.view = current_view, lastCopy.source = source;
+	lastCopy.r = r, lastCopy.p = p, lastCopy.dx = Stereo_dx, lastCopy.epoch = Gpu_epoch, lastCopy.wait = wait;
+}
+
 static void stereo_extend(const BitmapData *source, Rectangle r, Point p)
 {
 	int dx = Stereo_dx;
@@ -575,6 +632,18 @@ static void stereo_extend(const BitmapData *source, Rectangle r, Point p)
 		return;
 	}
 	bool full = r.width >= W - 2; /* a screen-sized layer: nothing exists beside it */
+	if (r.width < W / 2) { /* a tile or a sprite */
+		bool edge = dx > 0 ? p.x <= 0 && p.x + r.width > 0 : p.x < W && p.x + r.width >= W;
+		bool tile = same_grid(source, r, p);
+		if (tile && lastCopy.wait) {
+			tile_extend(source, lastCopy.r, lastCopy.p, dx, W);
+		}
+		if (tile && edge) {
+			tile_extend(source, r, p, dx, W);
+		}
+		copy_seen(source, r, p, edge && !tile);
+		return;
+	}
 	int need = 0;
 	bool left = false;
 	if (dx > 0 && p.x <= 0 && p.x + r.width > 0) {
@@ -1128,7 +1197,7 @@ static bool ripple_strips(const BitmapData *sheet, Rectangle r, Matrix m, const 
 				e->cx == rp->cx && e->cy == rp->cy && e->scaleX == rp->scaleX && e->scaleY == rp->scaleY &&
 				!memcmp(&e->r, &r, sizeof r) && !memcmp(&e->m, &m, sizeof m) && !memcmp(e->tint, tint, sizeof tint) &&
 				e->blend == blendMode && e->seg == seg && e->rowStep == rowStep && e->tw == tw && e->th == th && e->sw == W && e->sh == H &&
-				e->base.dx == (int16_t)Stereo_dx)) {
+				e->base.dx == (int16_t)shift_of(current_target))) {
 			continue;
 		}
 		int at = seg_reserve(e->count);
@@ -1465,7 +1534,7 @@ bool Gpu_copyJoins(BitmapData *self, const BitmapData *source, const Rectangle *
 	}
 	GpuCmd *c = &Gpu_list.cmds[tail.at];
 	if (c->src != source || source->gen != tail.gen || source->gpuReadFrame != Gpu_frameNo || source->gpuSurface || source->gpuView ||
-		source->ctPending || source->gpuAlias != NULL || source->solid || c->deferred || c->dx != Stereo_dx || !active(self) ||
+		source->ctPending || source->gpuAlias != NULL || source->solid || c->deferred || c->dx != shift_of(c->target) || !active(self) ||
 		self->gpuLost || self->cpuState != 0 || c->target != (self->gpuView || self == Gpu_screen ? NULL : self) ||
 		(c->target == NULL && c->view != (self->gpuView ? self : NULL)) || pending.target != NULL) {
 		return false;
@@ -1476,6 +1545,9 @@ bool Gpu_copyJoins(BitmapData *self, const BitmapData *source, const Rectangle *
 		return true;
 	}
 	if (Stereo_dx != 0 && !Gpu_noExtend) { /* at the edge of the picture it goes on beside it (stereo_extend): the long way */
+		if (lastCopy.wait) {
+			return false;
+		}
 		int w = c->target != NULL ? (self->stageCanvas ? (int)self->width : 0) : (int)self->width;
 		if (w != 0 && (Stereo_dx > 0 ? p.x <= 0 && p.x + r.width > 0 : p.x < w && p.x + r.width >= w)) {
 			return false;
@@ -1485,6 +1557,10 @@ bool Gpu_copyJoins(BitmapData *self, const BitmapData *source, const Rectangle *
 	int at = seg_reserve(first ? 2 : 1);
 	if (at < 0 || (!first && c->seg0 + c->segN != at)) {
 		return false;
+	}
+	if (Stereo_dx != 0) {
+		current_target = c->target, current_view = (BitmapData *)c->view;
+		copy_seen(source, r, p, false);
 	}
 	if (first) {
 		GpuSeg *one = &Gpu_list.segs[at++];
@@ -1894,7 +1970,7 @@ bool Gpu_drawSprite(BitmapData *screen, BitmapData *sheet, BitmapData *frame, Nu
 			}
 			GpuCmd *band = push();
 			*band = base;
-			band->dx = (int16_t)(Stereo_dx - k);
+			band->dx = (int16_t)(shift_of(current_target) - k);
 			band->sy = (float)(sy + r0);
 			band->sh = (float)(r1 - r0);
 		}
@@ -2144,9 +2220,11 @@ static void play_image(const GpuCmd *c, BitmapData *dst, const BitmapData *src, 
 	   box cut FlxBloom's spinning squares and FlxTeroids' shots out of the PC's pictures (2026-12-03) */
 	bool upright = c->b == 0 && c->c == 0;
 	Number x0 = c->a * c->sx + c->c * c->sy + c->tx + dx, y0 = c->b * c->sx + c->d * c->sy + c->ty;
-	/* both edges rounded, not an edge and the size: two strips that meet left a column empty between them */
-	Number cx0 = floor(fmin(x0, x0 + c->a * c->sw) + 0.5), cy0 = floor(fmin(y0, y0 + c->d * c->sh) + 0.5);
-	Rectangle clipTo = Rectangle_new(cx0, cy0, floor(fmax(x0, x0 + c->a * c->sw) + 0.5) - cx0, floor(fmax(y0, y0 + c->d * c->sh) + 0.5) - cy0);
+	/* both edges rounded, not an edge and the size: two strips that meet left a column empty between them. A pixel whose
+	   centre is right on the edge belongs to the piece that begins there, as the draw below and the GPU have it: rounded up
+	   to the one before it, nobody drew it (strips of 3 rows at 1.5x: a black row in every 9, 2026-12-04) */
+	Number cx0 = ceil(fmin(x0, x0 + c->a * c->sw) - 0.5), cy0 = ceil(fmin(y0, y0 + c->d * c->sh) - 0.5);
+	Rectangle clipTo = Rectangle_new(cx0, cy0, ceil(fmax(x0, x0 + c->a * c->sw) - 0.5) - cx0, ceil(fmax(y0, y0 + c->d * c->sh) - 0.5) - cy0);
 	/* not a plain copy: starts between pixels, or scaled (a strip of a DisplacementMapFilter stretched between
 	   the moves at its ends: copied 1:1, its own move only, the PC pictures showed the steps the GPU has not) */
 	bool stretched = c->sx != fsx || c->sy != fsy || c->sw != floor(c->sw) || c->a != 1 || c->b != 0 || c->c != 0 || c->d != 1;

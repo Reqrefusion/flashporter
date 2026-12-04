@@ -1176,11 +1176,8 @@ static char *big_calloc(size_t bytes)
    little at a time otherwise), every chunk left empty back to its superblock and every empty superblock
    back to malloc. Without this the pool's dead stayed in 31 MB of superblocks scattered over the heap,
    20 MB free in holes and no room for 4 MB (Snailiad entering the game on the 3DS, 2026-11-22). */
-static void give_back_all(void)
+static void sweep_all_back(void)
 {
-	if (as3_gc_squeeze_hook != NULL) {
-		as3_gc_squeeze_hook(); /* the engine's caches (decoded embedded images) */
-	}
 	give_back_dead(UINT32_MAX);
 #ifdef GC_POOL
 	sweepAllBack = true;
@@ -1188,6 +1185,14 @@ static void give_back_all(void)
 	sweepAllBack = false;
 	release_empty_supers(0);
 #endif
+}
+
+static void give_back_all(void)
+{
+	if (as3_gc_squeeze_hook != NULL) {
+		as3_gc_squeeze_hook(); /* the engine's caches (decoded embedded images) */
+	}
+	sweep_all_back();
 }
 
 static void mark(GcHeader *h);
@@ -1366,6 +1371,33 @@ static size_t in_frame_limit(void)
 	size_t twice = (size_t)as3_gc_lastLiveKB * 1024u * 2u;
 	return twice > IN_FRAME_LIMIT ? twice : IN_FRAME_LIMIT;
 }
+/* ... and one more, for a frame that makes very much (a level, a song): before the pool of small blocks grows
+   into the last of the memory that is in one piece, what the frame has made since its last collection is looked
+   at first. Counted are the bytes between malloc's end and the region and the region's free superblocks, not
+   the holes inside malloc's memory: LevelUp's two frames of music made 900 000 small blocks, the pool grew from
+   34 to 54 MB of dead ones, and no 4 MB were left in one piece with 17 MB free (3DS, 2026-12-04) */
+#define FRAME_BURST ((size_t)8u << 20)
+#define ROOM_LEFT_MIN ((size_t)6u << 20)
+static size_t sinceSafePoint; /* as3_gc_sinceLast at the last safe point, 0 after a collection inside a frame */
+#ifdef GC_POOL
+static bool burst_without_room(void)
+{
+	if (as3_gc_sinceLast < sinceSafePoint) {
+		sinceSafePoint = 0; /* a collection since */
+	}
+	if (regionTop == NULL || regionMallocTop == NULL || as3_gc_sinceLast - sinceSafePoint < FRAME_BURST) {
+		return false;
+	}
+	char *end = regionMallocTop();
+	size_t room = end < regionFloor ? (size_t)(regionFloor - end) : 0;
+	return room + as3_gc_region_free_bytes() < ROOM_LEFT_MIN;
+}
+#else
+static bool burst_without_room(void)
+{
+	return false;
+}
+#endif
 /* the cause written to runtime.log: which limit it was (PF-22: it always said "24 MB") */
 static char inFrameCause[64];
 
@@ -1447,6 +1479,10 @@ void *as3_gc_alloc(size_t size, unsigned flags)
 		as3_gc_cause = inFrameCause;
 		as3_gc_collect();
 		give_back_dead(UINT32_MAX);
+	} else if (as3_gc_enabled && as3_gc_sinceLast >= FRAME_BURST && burst_without_room()) {
+		as3_gc_cause = "in a frame: much made, little room in one piece";
+		as3_gc_collect();
+		sweep_all_back();
 	} else if (as3_gc_enabled && as3_gc_free_kb != NULL && as3_gc_sinceLast >= (1u << 20)) {
 		static uint32_t count;
 		if (++count % FREE_CHECK_EVERY == 0 && free_kb() < LOW_FREE_IN_FRAME_KB) {
@@ -4072,6 +4108,7 @@ void as3_gc_safe_point(void)
 #endif
 	return;
 #endif
+	sinceSafePoint = as3_gc_sinceLast;
 	as3_gc_remembering = as3_gc_nursery && as3_gc_enabled; /* minor collections go on during a major marking too */
 	if (as3_gc_remembering && (youngBytes >= as3_gc_nurseryBytes || minor_work() >= MINOR_WORK_MAX)) {
 		minor_collect(true); /* the young blocks first: what they free is not counted for the major collection below */
