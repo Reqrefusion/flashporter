@@ -1774,6 +1774,56 @@ void Stereo_leave(int32_t was)
 	Stereo_dx = was;
 }
 
+static struct { bool on; Number ground, rise; float nearest; } standing;
+
+void Stereo_stand(Number ground, Number rise, float nearest)
+{
+	standing.on = Stereo_maxShift > 0;
+	standing.ground = ground, standing.rise = rise, standing.nearest = nearest;
+}
+
+void Stereo_lie(void)
+{
+	standing.on = false;
+}
+
+/* the shift of a row of the picture; feet: the shift at the ground */
+static int32_t stand_dx(int32_t feet, Number row)
+{
+	Number up = standing.ground - row;
+	int32_t dx = feet - (up > 0 ? (int32_t)floor(up * standing.rise * Stereo_maxShift / 8 + 0.5) : 0);
+	int32_t nearest = (int32_t)floorf(standing.nearest * (float)Stereo_maxShift + 0.5f);
+	return dx < nearest ? (nearest < feet ? nearest : feet) : dx;
+}
+
+/* is this the picture the player sees (not a bitmap on the way there)? */
+static bool stand_into(const BitmapData *self)
+{
+	return standing.on && (self->stageCanvas || self->gpuView || self == Gpu_screen || (Stereo_twins && self->stereoTwin != NULL));
+}
+
+/* copyPixels of something that stands: bands of rows that share one shift */
+static bool stand_copy(BitmapData *self, const BitmapData *source, Rectangle r, Point p, bool mergeAlpha)
+{
+	if (!stand_into(self) || !mergeAlpha || r.height < 1) {
+		return false;
+	}
+	int32_t feet = Stereo_dx, h = (int32_t)r.height;
+	Number top = trunc(p.y);
+	standing.on = false;
+	for (int32_t y0 = 0; y0 < h;) {
+		int32_t dx = stand_dx(feet, top + y0 + 0.5), y1 = y0 + 1;
+		while (y1 < h && stand_dx(feet, top + y1 + 0.5) == dx)
+			y1++;
+		Stereo_dx = dx;
+		BitmapData_copyPixels(self, source, Rectangle_new(r.x, r.y + y0, r.width, y1 == h ? r.height - y0 : y1 - y0), Point_new(p.x, p.y + y0), mergeAlpha);
+		y0 = y1;
+	}
+	Stereo_dx = feet;
+	standing.on = true;
+	return true;
+}
+
 /* the right-eye bitmap that mirrors writes into `self` (NULL = none) */
 /* Speed diagnosis on the PC: FLASH_CPU_CALLS=1 prints every drawing call that the GPU did not take
    (it runs on the CPU, pixel by pixel, on the 3DS too): kind, source size -> target size, and whether
@@ -1981,6 +2031,9 @@ static bool view_copy_gpu(BitmapData *self, const BitmapData *source, Rectangle 
 
 void BitmapData_copyPixels(BitmapData *self, const BitmapData *source, Rectangle sourceRect, Point destPoint, bool mergeAlpha)
 {
+	if (standing.on && stand_copy(self, source, sourceRect, destPoint, mergeAlpha)) {
+		return;
+	}
 	if (Gpu_copyOutside(self, &sourceRect, &destPoint)) {
 		return;
 	}
@@ -2322,6 +2375,16 @@ void BitmapData_colorTransform(BitmapData *self, Rectangle rect, const ColorTran
 void BitmapData_draw(BitmapData *self, const BitmapData *source, const Matrix *matrix,
 	const ColorTransform *colorTransform, const char *blendMode, const Rectangle *clipRect, bool smoothing)
 {
+	if (standing.on && stand_into(self)) {
+		int32_t feet = Stereo_dx;
+		Number w = source->width / 2.0, h = source->height / 2.0;
+		Stereo_dx = stand_dx(feet, matrix != NULL ? matrix->b * w + matrix->d * h + matrix->ty : h);
+		standing.on = false;
+		BitmapData_draw(self, source, matrix, colorTransform, blendMode, clipRect, smoothing);
+		standing.on = true;
+		Stereo_dx = feet;
+		return;
+	}
 	FLASH_PROF(FLASH_PROF_DRAW, self, source);
 	/* the GPU's own pictures (the stage picture, a camera view, a GPU surface): their CPU pixels are not
 	   the picture, a recorded draw needs none (Snailiad: 800x480 and 400x240 made for nothing, 2026-11-22) */

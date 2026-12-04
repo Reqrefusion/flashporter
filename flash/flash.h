@@ -335,6 +335,13 @@ extern int32_t Stereo_maxShift;
    (docs/PORTING_GUIDE.md 7.2): ADAPTATION, Flash has no stereo picture. */
 int32_t Stereo_enter(float depth);
 void Stereo_leave(int32_t was);
+/* A game seen from above: what is drawn until Stereo_lie() stands upright on the ground at row `ground` of the picture. Its
+   feet have the depth that Stereo_enter gave; every row above them is nearer, `rise` pixels of shift (at a Stereo_maxShift of
+   8) for one pixel of height, never nearer than `nearest` (a depth as Stereo_enter's). What jumps or flies is drawn above
+   its ground row and so comes nearer as a whole; a shadow drawn at the ground stays there. A turned or scaled picture gets one
+   shift, its middle's. */
+void Stereo_stand(Number ground, Number rise, float nearest);
+void Stereo_lie(void);
 /* a Stereo_enter was made: the game has depth (the platform shows the right eye only then) */
 extern bool Stereo_wanted;
 

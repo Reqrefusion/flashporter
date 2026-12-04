@@ -17,6 +17,7 @@
 #define PORT_HOOKS_H
 #include "game/game.h"
 #include "../common/mapview.h"
+#include "../common/relief.h"
 
 bool PortHooks_drawBottom(BitmapData *dst);
 
