@@ -336,7 +336,7 @@ function in the game's `port/` (`fearless-3ds/port/common/FlxSprite.c`). Check b
 `<name>-tr_host_port.exe --assets romfs --out DIR --frames 1001 --png-every 100 --stereo 8 --script play.txt` writes
 `frame_N_top.png`, `frame_N_right.png` and `frame_N_bottom.png`.
 
-### 7.3 3D for a game seen from above
+### 7.3 3D for a game seen from above, and for one picture
 
 Layers are enough for a game seen from the side. Seen from above, floor, walls, trees and people are in one map or one layer:
 with one depth for each layer a tree is a sticker on the floor. Two general parts of the engine, `anodyne-3ds/port` is the example:
@@ -350,11 +350,27 @@ with one depth for each layer a tree is a sticker on the floor. Two general part
   feet have the depth of the ground, the head is nearer. `ground` is the row of the GROUND under the sprite, not of its
   feet: who jumps or flies comes nearer as a whole, the shadow stays on the floor. What lies flat needs nothing.
 
+**One picture in relief** (`Relief_picture` in `platform/common/relief.h`, any kind of game): a large painted picture, or the
+frames of an animation, has a depth 0 (far) .. 7 (near) for every pixel. Examples: `snailiad-3ds/port` (the story, the endings),
+`fearless-3ds/port` (the title's forest and house, the good end).
+
+1. `port/make_depth.py` gives iw3 the picture as the game shows it, with what lies behind it, and makes the table:
+   `relief.picture_levels(frames, depths)` cuts the soft depth map along the lines of the drawing. Look at
+   `relief.show_levels(...)` before you go on: a wrong step is easier to see there than in the game.
+2. In `port/common`, around the sprite's own draw: `Relief_picture(table, name, frame, w, h, shift)`, the draw, `Stereo_lie()`.
+   `shift[8]` is the shift of each step in pixels with the slider at its end, the farthest first, at most 8.
+3. The left eye is the game's own draw. The right eye gets a picture of its own, made once for each frame and kept (eight of
+   them): fades, colours and scale work. The sprite's frame must have the size w x h; another size is drawn flat.
+4. What is drawn over the picture must be nearer than its nearest step, what is drawn under it farther than its farthest.
+
+It is for large pictures with painted depth. A sprite of 30 pixels has none that the model can see; flat silhouettes neither
+(the strips of forest in Fear Less!'s run): their layers are enough.
+
 Where the depth maps do not help (tried 2026-12-04 with two pictures of 12 games): seen from the side the model finds the layers
 that `port/` has already (KingdomGen, LevelUp, Snailiad, Canabalt); flat colours and thin bricks on black give it nothing
-(Mode, EZPlatformer, Pathfinding, Robot Wants Kitty). It sees large painted pictures well: Snailiad's story, Fear Less!'s title.
+(Mode, EZPlatformer, Pathfinding, Robot Wants Kitty). It sees large painted pictures well: Snailiad's story, Fear Less!'s title (one picture in relief).
 
-Proof for both: the LEFT eye is the picture without 3D, pixel for pixel (compare `frame_N_top.png` with and without `--stereo 8`).
+Proof for all: the LEFT eye is the picture without 3D, pixel for pixel (compare `frame_N_top.png` with and without `--stereo 8`).
 
 ---
 
