@@ -411,6 +411,16 @@ static bool give_texture(uint32_t idle)
 
 static bool linear_give(void)
 {
+	/* the program's huge blocks (as3.h as3_gc_spare_alloc), the dead ones first. One may be dead that no collection has
+	   found yet: one collection is asked for after each that was made, not one at every shortage */
+	if (as3_gc_spare_give()) {
+		return true;
+	}
+	static uint32_t asked;
+	if (asked != as3_gc_spareMade) {
+		asked = as3_gc_spareMade;
+		Gpu_wantCollect = true;
+	}
 	if (give_texture(ROOM_IDLE)) {
 		return true;
 	}

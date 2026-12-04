@@ -1151,10 +1151,61 @@ static void finish_sweep(void)
 }
 #endif
 
+void *(*as3_gc_spare_alloc)(size_t bytes, size_t back, bool last); /* as3.h */
+void (*as3_gc_spare_free)(void *p);
+bool (*as3_gc_spare_has)(const void *p);
+static bool spare_has(const void *p)
+{
+	return as3_gc_spare_has != NULL && as3_gc_spare_has(p);
+}
+
+/* (not in the check builds: their quarantine gives memory back with free) */
+uint32_t as3_gc_spareMade;
+static uint32_t spareHeld; /* blocks there now, the dead ones not given back yet too */
+static char *spare_take(size_t bytes, size_t back, bool last)
+{
+#ifdef AS3_GC_CHECK
+	(void)bytes, (void)back, (void)last;
+	return NULL;
+#else
+	if (as3_gc_spare_alloc == NULL || bytes < (last ? AS3_GC_SPARE_MIN : AS3_GC_HUGE)) {
+		return NULL;
+	}
+	char *p = as3_gc_spare_alloc(bytes, back, last);
+	if (p != NULL) {
+		spareHeld++;
+		as3_gc_spareMade++;
+	}
+	return p;
+#endif
+}
+
+/* as3.h */
+bool as3_gc_spare_give(void)
+{
+	bool any = false;
+	for (uint32_t i = 0; spareHeld > 0 && i < deadCount;) {
+		GcHeader *h = dead[i];
+		if (!spare_has(big_of(h))) {
+			i++;
+			continue;
+		}
+		dead[i] = dead[--deadCount]; /* the last one is at this place now: looked at next */
+		GIVE_BACK(h);
+		any = true;
+	}
+	return any;
+}
+
 #ifndef AS3_GC_CHECK
 static void big_give_back(GcHeader *h)
 {
 	char *base = (char *)big_of(h);
+	if (spare_has(base)) {
+		spareHeld--;
+		as3_gc_spare_free(base);
+		return;
+	}
 #ifdef GC_POOL
 	if (region_has(base)) {
 		for (uint32_t n = supers_for(BIGX + HDR + h->size + TAIL); n > 0; n--)
@@ -1576,7 +1627,12 @@ void *as3_gc_alloc(size_t size, unsigned flags)
 	}
 #endif
 	size_t bytes = BIGX + HDR + size + TAIL;
-	char *base = big_calloc(bytes);
+	char *base = spare_take(bytes, 0, false);
+	if (base != NULL) {
+		memset(base, 0, bytes);
+	} else {
+		base = big_calloc(bytes);
+	}
 	if (base == NULL) {
 		/* out of memory: free what is dead and try once more */
 		give_back_dead(UINT32_MAX);
@@ -1603,6 +1659,9 @@ void *as3_gc_alloc(size_t size, unsigned flags)
 			memset(base, 0, bytes);
 		}
 #endif
+		if (base == NULL && (base = spare_take(bytes, 0, true)) != NULL) {
+			memset(base, 0, bytes);
+		}
 		if (base == NULL) {
 			out_of_memory(size);
 		}
@@ -1718,7 +1777,13 @@ void *as3_realloc(void *p, size_t size)
    world map (4 lists of 262 144 tiles) ended with 19 MB free in holes and no room for 4 MB (3DS OUT
    OF MEMORY entering the game, 2026-11-22). Small (pool) blocks and the check builds use the usual way. */
 #define POOL_MAX_BIG_GROW 4096u
+#ifdef GC_POOL
+#define GC_SMALL_FLAG GC_SMALL
+#else
+#define GC_SMALL_FLAG 0u
+#endif
 static void nursery_moved(GcHeader *from, GcHeader *to);
+static void nursery_forget(GcHeader *h);
 void *as3_gc_grow(void *p, size_t size)
 {
 	if (p == NULL) {
@@ -1734,14 +1799,22 @@ void *as3_gc_grow(void *p, size_t size)
 	}
 #if !defined(AS3_GC_CHECK)
 #ifdef GC_POOL
-	bool small = (h->flags & GC_SMALL) != 0 || region_has(big_of(h)); /* (in the region: not malloc's to grow) */
+	bool small = (h->flags & GC_SMALL) != 0 || region_has(big_of(h)) || spare_has(big_of(h)); /* (not malloc's to grow) */
 #else
-	bool small = false;
+	bool small = spare_has(big_of(h));
 #endif
 	/* not while an incremental marking goes on: the block would move under the marking's address index */
-	if (!small && HDR + size > POOL_MAX_BIG_GROW && !as3_gc_marking) {
-		char *base = realloc(big_of(h), BIGX + HDR + size + TAIL);
-		if (base == NULL) {
+	if ((h->flags & GC_SMALL_FLAG) == 0 && HDR + size > POOL_MAX_BIG_GROW && !as3_gc_marking) {
+		/* into the huge blocks' place, or on in it: the old memory goes back at once */
+		size_t back = spare_has(big_of(h)) ? BIGX + HDR + old + TAIL : 0;
+		char *base = spare_take(BIGX + HDR + size + TAIL, back, false);
+		if (base != NULL) {
+			memcpy(base, big_of(h), BIGX + HDR + old);
+			big_give_back(h);
+		} else if (!small) {
+			base = realloc(big_of(h), BIGX + HDR + size + TAIL);
+		}
+		if (base == NULL && !small) {
 			give_back_dead(UINT32_MAX);
 			base = realloc(big_of(h), BIGX + HDR + size + TAIL);
 		}
@@ -1769,7 +1842,29 @@ void *as3_gc_grow(void *p, size_t size)
 #endif
 	void *q = as3_gc_alloc(size, h->flags & (AS3_GC_ATOMIC | AS3_GC_ANYS | AS3_GC_WEAK));
 	memcpy(q, p, old);
+	as3_gc_drop(p); /* (while a marking goes on: the collection) */
 	return q;
+}
+
+/* as3.h */
+void as3_gc_drop(void *p)
+{
+	if (p == NULL) {
+		return;
+	}
+	GcHeader *h = header_of(p);
+	if (!is_live(h)) {
+		bad_pointer("as3_gc_drop", p, CALLER());
+	}
+	if ((h->flags & (GC_SMALL_FLAG | AS3_GC_WEAK)) != 0 || as3_gc_marking || big_of(h)->finalize != NULL) {
+		return;
+	}
+	nursery_forget(h);
+	as3_gc_sinceLast = as3_gc_sinceLast > h->size ? as3_gc_sinceLast - h->size : 0;
+	as3_str_epoch++;
+	big_of(h)->magic = GC_DEAD;
+	unlist(h);
+	GIVE_BACK(h);
 }
 
 size_t as3_gc_size(const void *p)
@@ -1870,6 +1965,10 @@ void as3_gc_set_stack_base(const void *base)
 
 static GcHeader **sorted;     /* blocks by address, for the lookup of a candidate pointer */
 static uint32_t sortedCount;  /* ... how many (blockCount grows while a marking goes on, the index does not) */
+/* the blocks in the third place (as3.h as3_gc_spare_alloc) are after them in `sorted`, by address too. That memory is
+   hundreds of MB away from the heap: in one index with the others, its pages would hold many blocks each */
+static uint32_t spareCount;
+static uintptr_t spareLo, spareHi;
 static uintptr_t lowest, highest;
 #ifdef GC_POOL
 /* the pool grew while a major marking goes on: the new chunks are in its range (a young block in one is not
@@ -1956,27 +2055,9 @@ static void sort_by_address(GcHeader **a, uint32_t n)
 	free(tmp);
 }
 
-/* the block that contains address v (its payload, from the first byte to one past the end), or NULL */
-static GcHeader *find(uintptr_t v)
+/* ... among sorted[lo..hi), and the one before lo (a block that begins on an earlier page) */
+static inline GcHeader *find_among(uintptr_t v, uint32_t lo, uint32_t hi)
 {
-#ifdef GC_POOL
-	GcHeader *small = pool_find(v);
-	if (small != NULL) {
-		return small;
-	}
-	if (blockCount == 0 || v < largeLo || v >= largeHi) {
-		return NULL;
-	}
-#endif
-	/* the index's own count: blockCount changes while a marking goes on (new blocks, a minor collection
-	   freeing young ones), and without the page index (its malloc failed) the search read past `sorted`
-	   or missed its last blocks (code scan KS-01, pool check @find_nopage) */
-	uint32_t lo = 0, hi = sortedCount;
-	if (pageFirst != NULL) {
-		uint32_t k = (uint32_t)((v - largeLo) >> pageShift);
-		lo = pageFirst[k];
-		hi = pageFirst[k + 1]; /* every block before lo starts below v, none from hi on does */
-	}
 	while (lo < hi) { /* the last block that starts at or before v */
 		uint32_t mid = (lo + hi) / 2;
 		if ((uintptr_t)payload(sorted[mid]) <= v) {
@@ -1990,7 +2071,38 @@ static GcHeader *find(uintptr_t v)
 	}
 	GcHeader *h = sorted[lo - 1];
 	uintptr_t start = (uintptr_t)payload(h);
-	return v < start + h->size + (h->size == 0) ? h : NULL;
+	return v >= start && v < start + h->size + (h->size == 0) ? h : NULL;
+}
+
+/* the block that contains address v (its payload, from the first byte to one past the end), or NULL */
+static GcHeader *find(uintptr_t v)
+{
+#ifdef GC_POOL
+	GcHeader *small = pool_find(v);
+	if (small != NULL) {
+		return small;
+	}
+#endif
+	if (spareCount > 0 && v >= spareLo && v < spareHi) {
+		GcHeader *h = find_among(v, sortedCount, sortedCount + spareCount); /* few: no page index */
+		if (h != NULL) {
+			return h;
+		}
+		/* on: elsewhere than on the 3DS the two memories may lie between each other (@gc_huge: pieces of malloc's) */
+	}
+	if (v < largeLo || v >= largeHi) {
+		return NULL;
+	}
+	/* the index's own count: blockCount changes while a marking goes on (new blocks, a minor collection
+	   freeing young ones), and without the page index (its malloc failed) the search read past `sorted`
+	   or missed its last blocks (code scan KS-01, pool check @find_nopage) */
+	uint32_t lo = 0, hi = sortedCount;
+	if (pageFirst != NULL) {
+		uint32_t k = (uint32_t)((v - largeLo) >> pageShift);
+		lo = pageFirst[k];
+		hi = pageFirst[k + 1]; /* every block before lo starts below v, none from hi on does */
+	}
+	return find_among(v, lo, hi);
 }
 
 static size_t markedBytes; /* the live bytes of this collection (mark) */
@@ -2667,34 +2779,55 @@ static bool build_index(void)
 	}
 	memcpy(sorted, blocks, blockCount * sizeof *sorted);
 	sortedCount = blockCount;
-	sort_by_address(sorted, blockCount);
+	spareCount = 0;
+	if (spareHeld > 0) { /* (none in most games) */
+		for (uint32_t i = 0; i < sortedCount;) {
+			GcHeader *h = sorted[i];
+			if (spare_has(big_of(h))) {
+				sorted[i] = sorted[--sortedCount];
+				sorted[sortedCount] = h;
+				spareCount++;
+			} else {
+				i++;
+			}
+		}
+		sort_by_address(sorted + sortedCount, spareCount);
+	}
+	sort_by_address(sorted, sortedCount);
 	as3_gc_lastBlocks = blockCount;
 #ifdef GC_POOL
 	as3_gc_lastBlocks += poolLive;
 #endif
 	cycleSortedMs = now_ms();
-	if (blockCount > 0) {
+	if (sortedCount > 0) {
 		lowest = (uintptr_t)sorted[0]; /* its header, not its payload: these are globals, and the collector scans those: the block at the lowest
 		                                  address, and all it points to, was never freed (@heap_region, 2026-12-03) */
-		highest = (uintptr_t)payload(sorted[blockCount - 1]) + sorted[blockCount - 1]->size + 1;
+		highest = (uintptr_t)payload(sorted[sortedCount - 1]) + sorted[sortedCount - 1]->size + 1;
 	} else {
 		lowest = UINTPTR_MAX, highest = 0;
 	}
 	largeLo = lowest, largeHi = highest;
 	/* at most about 2 pages per block, so the index stays small whatever the address range */
 	pageShift = 12;
-	while (blockCount > 0 && ((highest - lowest) >> pageShift) > (uintptr_t)blockCount * 2u + 1024u)
+	while (sortedCount > 0 && ((highest - lowest) >> pageShift) > (uintptr_t)sortedCount * 2u + 1024u)
 		pageShift++;
-	pageCount = blockCount > 0 ? (uint32_t)((highest - lowest) >> pageShift) + 1 : 0;
-	pageFirst = blockCount > 0 && !as3_gc_noPageIndex ? malloc(((size_t)pageCount + 1) * sizeof *pageFirst) : NULL;
+	pageCount = sortedCount > 0 ? (uint32_t)((highest - lowest) >> pageShift) + 1 : 0;
+	pageFirst = sortedCount > 0 && !as3_gc_noPageIndex ? malloc(((size_t)pageCount + 1) * sizeof *pageFirst) : NULL;
 	if (pageFirst != NULL) { /* without it find() searches all blocks: slower, same result */
 		uint32_t j = 0;
 		for (uint32_t k = 0; k <= pageCount; k++) {
 			uintptr_t pageStart = largeLo + ((uintptr_t)k << pageShift);
-			while (j < blockCount && (uintptr_t)payload(sorted[j]) < pageStart)
+			while (j < sortedCount && (uintptr_t)payload(sorted[j]) < pageStart)
 				j++;
 			pageFirst[k] = j;
 		}
+	}
+	if (spareCount > 0) {
+		GcHeader *first = sorted[sortedCount], *last = sorted[sortedCount + spareCount - 1];
+		spareLo = (uintptr_t)first; /* (its header: see lowest) */
+		spareHi = (uintptr_t)payload(last) + last->size + 1;
+		lowest = spareLo < lowest ? spareLo : lowest;
+		highest = spareHi > highest ? spareHi : highest;
 	}
 #ifdef GC_POOL
 	if (poolHi > poolLo) {
@@ -2763,7 +2896,7 @@ static void mark_end(bool rescan)
 	}
 	free(sorted);
 	sorted = NULL;
-	sortedCount = 0;
+	sortedCount = spareCount = 0;
 	free(pageFirst);
 	pageFirst = NULL;
 	/* the big blocks minor collections freed during the marking: no index lists them now */
@@ -3058,6 +3191,26 @@ static void nursery_moved(GcHeader *from, GcHeader *to)
 		}
 	if (!found && !(to->flags & AS3_GC_ATOMIC) && as3_gc_remembering) {
 		list_push(&freshOld, &freshOldCount, &freshOldCap, to);
+	}
+}
+
+/* as3_gc_drop gives a big block back: out of the lists (a place noted in it is found in no block any more) */
+static void nursery_forget(GcHeader *h)
+{
+	uint32_t n = 0;
+	for (uint32_t i = 0; i < youngCount; i++)
+		if (young[i] != h) {
+			young[n++] = young[i];
+		}
+	youngCount = n;
+	n = 0;
+	for (uint32_t i = 0; i < freshOldCount; i++)
+		if (freshOld[i] != h) {
+			freshOld[n++] = freshOld[i];
+		}
+	freshOldCount = n;
+	if (as3_gc_newStart == (uintptr_t)payload(h)) {
+		as3_gc_newSize = 0; /* another block may be made at this address */
 	}
 }
 
@@ -3543,7 +3696,7 @@ static void minor_collect(bool safePoint)
 	if (!marking) {
 		free(sorted);
 		sorted = NULL;
-		sortedCount = 0;
+		sortedCount = spareCount = 0;
 		free(pageFirst);
 		pageFirst = NULL;
 	}

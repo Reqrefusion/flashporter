@@ -74,6 +74,31 @@ int FlashMediaBackend_load(const char *embedName, Number *lengthMs)
 	return count++;
 }
 
+int FlashMediaBackend_fromPcm(const int16_t *pcm, uint32_t samples, int channels, uint32_t rate, Number *lengthMs)
+{
+	(void)pcm;
+	*lengthMs = samples * 1000.0 / rate;
+	int id = 0; /* a made sound that plays no more is this one (on the 3DS its memory too) */
+	for (; id < count; id++) {
+		bool playing = strcmp(names[id], "(made)") != 0;
+		for (int v = 0; v < MAX_VOICES && !playing; v++)
+			playing = voices[v].used && voices[v].sound == id;
+		if (!playing) {
+			break;
+		}
+	}
+	if (id >= MAX_HOST_SOUNDS) {
+		return -1;
+	}
+	if (id == count) {
+		count++;
+	}
+	snprintf(names[id], sizeof names[id], "(made)");
+	lengths[id] = *lengthMs;
+	channelsOf[id] = channels;
+	return id;
+}
+
 int FlashMediaBackend_play(int soundId, Number startTimeMs, int32_t loops, Number volume, Number pan)
 {
 	(void)volume; (void)pan;

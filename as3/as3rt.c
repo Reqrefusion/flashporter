@@ -382,6 +382,7 @@ const char *as3_obj_str(const void *object)
 		return Xml_toString(object);
 	}
 	if (as3_is_bytes_class(o->klass)) { /* String(new EmbeddedTextFile()): the text of the file */
+		((As3Bytes *)(uintptr_t)object)->textGiven = true; /* not a copy: bytes.c must not give this memory back */
 		return ((const As3Bytes *)object)->data;
 	}
 	if (o->klass == &As3Dict_class && Dict_has((const As3Dict *)object, "toString")) { /* {toString: function ...} */
@@ -4958,10 +4959,22 @@ Any dyn_index(Any object, Any key)
 	return dyn_index_in(AS3_SCOPE_ALL, object, key);
 }
 
+/* a number that is a byte's place. An untyped ByteArray's [i] went by the NAME of the place ("1234567"): a text
+   made and read for every byte, 13 s for 500 000 sound samples on the 3DS (Level Up!'s song, 2026-12-04) */
+static bool byte_index(const As3Class *k, Any key, int32_t *index)
+{
+	if (key.tag != ANY_T_NUM || !(key.u.n >= 0 && key.u.n < 2147483647.0) || !as3_is_bytes_class(k)) {
+		return false;
+	}
+	*index = (int32_t)key.u.n;
+	return *index == key.u.n;
+}
+
 Any dyn_index_in(const As3Class *scope, Any object, Any key)
 {
 	if (object.tag == ANY_T_OBJ) {
 		const As3Class *k = ((As3Object *)object.u.p)->klass;
+		int32_t at;
 		if (as3_is_list_class(k) && key.tag == ANY_T_NUM) {
 			return List_get(object.u.p, AS3_INT(key.u.n));
 		}
@@ -4976,6 +4989,9 @@ Any dyn_index_in(const As3Class *scope, Any object, Any key)
 		}
 		if (k == &As3Xml_class && key.tag == ANY_T_NUM) {
 			return key.u.n == 0 ? object : ANY_UNDEF;
+		}
+		if (byte_index(k, key, &at)) { /* after the lists and the Dictionary: they are far more often here */
+			return any_num(As3Bytes_get(object.u.p, at));
 		}
 	}
 	if (object.tag == ANY_T_STR && key.tag == ANY_T_NUM) {
@@ -5002,6 +5018,7 @@ Any dyn_index_set_in(const As3Class *scope, Any object, Any key, Any value)
 {
 	if (object.tag == ANY_T_OBJ) {
 		const As3Class *k = ((As3Object *)object.u.p)->klass;
+		int32_t at;
 		if (as3_is_list_class(k)) {
 			Number n = any_to_num(key);
 			if (!isnan(n)) {
@@ -5010,6 +5027,10 @@ Any dyn_index_set_in(const As3Class *scope, Any object, Any key, Any value)
 		}
 		if (k == &As3Dict_class) {
 			return Dict_set(object.u.p, key, value);
+		}
+		if (byte_index(k, key, &at)) {
+			As3Bytes_set(object.u.p, at, AS3_INT(any_to_num(value)));
+			return value;
 		}
 	}
 	const char *name = any_to_str(key);

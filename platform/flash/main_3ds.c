@@ -377,6 +377,27 @@ static char *malloc_end(void)
 	return sbrk(0);
 }
 
+/* the linear memory as the huge blocks' place (as3.h). What textures and sounds may still want stays free */
+#define LINEAR_LEFT_MIN ((size_t)8 << 20)
+static void *huge_alloc(size_t bytes, size_t back, bool last)
+{
+	if (!last) {
+		return linearSpaceFree() + back >= bytes + LINEAR_LEFT_MIN ? linearAlloc(bytes) : NULL;
+	}
+	void *p = Gpu3ds_linearAlloc(bytes);
+	char line[120];
+	snprintf(line, sizeof line, "a block of %lu KB found no room in the heap: %s", (unsigned long)(bytes / 1024),
+		p != NULL ? "in linear memory" : "nor in linear memory");
+	note(line);
+	return p;
+}
+
+static bool in_linear(const void *p)
+{
+	extern u32 __ctru_linear_heap, __ctru_linear_heap_size;
+	return (u32)(uintptr_t)p - __ctru_linear_heap < __ctru_linear_heap_size;
+}
+
 static uint32_t free_memory_kb(void)
 {
 	struct mallinfo mi = mallinfo();
@@ -619,6 +640,9 @@ int main(void)
 	as3_gc_now_us = clock_us;
 	as3_gc_free_kb = free_memory_kb;
 	as3_gc_oom_hook = heap_report;
+	as3_gc_spare_alloc = huge_alloc; /* as3.h: the place of the huge blocks */
+	as3_gc_spare_free = linearFree;
+	as3_gc_spare_has = in_linear;
 	/* the two-ended heap (as3.h): the pool's superblocks from the top of the heap down, malloc below them;
 	   newlib's sbrk reads fake_heap_end at every call, so the line moves with the pool */
 	as3_gc_heap_region(fake_heap_end, &fake_heap_end, malloc_end);

@@ -1,0 +1,17 @@
+16 bit 1 sound of 500 ms, again 0 true
+loops 1 sound of 500 ms, again 2 true
+for ever 1 sound of 500 ms, again 65534 true
+8 bit stereo 11025 1 sound of 2000 ms, again 0 true
+count too large 1 sound of 500 ms, again 0 true
+packed 1 sound of 500 ms, again 0 true
+mp3 0 - true
+stopped 0 - true
+not a swf 0 - true
+cut 0 - true
+44 255 0 7 44
+7 3000000
+0 0
+5 1
+pcm 100 true true
+sampled true 0,4096,8192
+endless null

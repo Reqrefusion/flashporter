@@ -171,6 +171,10 @@ void as3_free(void *p);                  /* a block given back at once (never fr
 void *as3_realloc(void *p, size_t size); /* a bigger copy; the old block is given back */
 void *as3_gc_grow(void *p, size_t size); /* a bigger Any block (a list's items) grown in place when it can; the
                                             old pointer is invalid at once: only for a block with ONE owner */
+/* a large block whose ONE owner has let go of it: its memory goes back now, not at the next collection (a song's
+   5 MB that the next 5 MB could not wait for). Does nothing for a small block, or while a marking goes on (its
+   index lists the block): the collection frees those. No weak cell may point to p */
+void as3_gc_drop(void *p);
 void as3_gc_set_finalizer(void *p, void (*finalize)(void *)); /* called before the collector frees it */
 void as3_gc_add_root(const void *start, size_t bytes);         /* platform: global variables */
 void as3_gc_skip_root(const void *start, size_t bytes);        /* a global table with no pointer to a block: not scanned */
@@ -205,6 +209,23 @@ size_t as3_gc_region_free_bytes(void); /* of them, superblocks nothing is in (a 
 /* the platform's heap map (that hook): what malloc'd memory [p, p + n) holds, 'P' the collector's pool, 'B' one
    of its large blocks, '?' other C memory */
 char as3_gc_memory_kind(const void *p, size_t n);
+/* THE THIRD PLACE, for huge blocks (platform; may stay NULL). The heap's free memory is never in one piece for long:
+   Level Up!'s song asked for 6 MB with 46 MB free in holes, the largest of 2 MB (3DS, 2026-12-04). The 3DS has a second
+   memory, the linear one (pictures, sounds), with 11-25 MB of it free in nearly every game. A block of AS3_GC_HUGE or
+   more is made there first, so that it neither looks for room between the others nor leaves a hole of its size;
+   a smaller one (AS3_GC_SPARE_MIN) only when nothing else is left, even after a collection.
+   alloc: aligned to 8 bytes, NULL when there is none; back: so many bytes of that memory go back right after (a block
+   that grows on in it); last: false = only when much stays free, true = the program ends without it. has: is p in
+   that memory */
+#define AS3_GC_HUGE ((size_t)1 << 20)
+#define AS3_GC_SPARE_MIN ((size_t)64 << 10)
+extern void *(*as3_gc_spare_alloc)(size_t bytes, size_t back, bool last);
+extern void (*as3_gc_spare_free)(void *p);
+extern bool (*as3_gc_spare_has)(const void *p);
+/* the platform, when that memory runs short for its own things: the dead blocks that wait to be given back, at once;
+   false: there was none */
+bool as3_gc_spare_give(void);
+extern uint32_t as3_gc_spareMade; /* blocks made there so far */
 /* engine: give back what can be made again (caches), called when memory ran out, before the last try */
 extern void (*as3_gc_squeeze_hook)(void);
 /* where the memory is, one line (as3gc.c): big blocks, dead ones waiting, the pool, the collector's tables */

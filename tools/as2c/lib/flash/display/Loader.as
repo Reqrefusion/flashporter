@@ -2,12 +2,15 @@
 // .jpg / .gif) becomes a Bitmap; anything else (a SWF: loadBytes of an embedded movie, a sponsor
 // intro; a URL on the network) cannot run on the console: ADAPTATION, the load completes with an empty
 // one-frame MovieClip as content (a network URL: IOErrorEvent #2035 "URL Not Found", as offline Flash).
+// The sounds such a SWF starts in its first frame are played when they are plain samples (SwfSound.as: programs
+// made a SWF around samples they computed, the way to play them before Flash Player 10).
 // Events on contentLoaderInfo between frames: OPEN, PROGRESS, INIT, COMPLETE (Flash's order).
 package flash.display
 {
 	import flash.events.Event;
 	import flash.events.IOErrorEvent;
 	import flash.events.ProgressEvent;
+	import flash.media.SwfSound;
 	import flash.net.URLRequest;
 	import flash.utils.ByteArray;
 	import flash.utils.TimerQueue;
@@ -102,7 +105,7 @@ package flash.display
 			}
 			var mc:MovieClip = new MovieClip();
 			mc.setTimeline(swfFrames(bytes as ByteArray));
-			finish(mc);
+			finish(mc, SwfSound.read(bytes as ByteArray));
 		}
 
 		// A PNG file -> BitmapData (null: not a PNG, or one this cannot read). Bit depths 1, 2, 4, 8, 16;
@@ -262,7 +265,7 @@ package flash.display
 					return 1;
 				}
 			} else if (sig == "FWS") {
-				body.writeBytes(b, 8);
+				body.writeBytes(b, 8, Math.min(64, b.length - 8)); // the header alone (a SWF around a song: 5 MB)
 			} else {
 				return 1;
 			}
@@ -276,7 +279,7 @@ package flash.display
 			return n > 0 ? n : 1;
 		}
 
-		private function finish(c:DisplayObject):void
+		private function finish(c:DisplayObject, sounds:Array = null):void
 		{
 			var self:Loader = this;
 			var gen:uint = _gen;
@@ -291,6 +294,8 @@ package flash.display
 				self._info.height = bm != null && bm.bitmapData != null ? bm.bitmapData.height : 0;
 				c.loadedBy = self._info; // content.loaderInfo == contentLoaderInfo (OT-03)
 				self.addChild(c);
+				for each (var s:SwfSound in sounds)
+					s.start();
 				self._info.dispatchEvent(new Event(Event.OPEN));
 				if (self._gen != gen)
 					return;

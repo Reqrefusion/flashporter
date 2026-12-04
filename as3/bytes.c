@@ -55,6 +55,8 @@ static void too_big(void)
    3DS, OUT OF MEMORY with 17 MB free in holes, 2026-12-04). The block is made bigger where it lies if malloc
    can, else the old one is given back at once (as3_gc_grow: nobody else holds b->data) */
 #define DOUBLE_MAX 65536u
+#define QUARTER_MAX (1u << 20) /* from here on a sixteenth more: five bytes after a song of 5 MB asked for 6.2 MB */
+#define GIVE_BACK_MIN (1u << 20)
 static void reserve(As3Bytes *b, uint32_t n)
 {
 	As3Bytes_init(b);
@@ -68,16 +70,28 @@ static void reserve(As3Bytes *b, uint32_t n)
 	while (cap < n + 1 && cap < DOUBLE_MAX)
 		cap *= 2;
 	if (cap < n + 1) {
-		cap = n + 1 > cap + cap / 4u ? n + 1 : cap + cap / 4u;
+		uint32_t more = cap < QUARTER_MAX ? cap / 4u : cap / 16u;
+		cap = n + 1 > cap + more ? n + 1 : cap + more;
 		cap = (cap + 4095u) & ~4095u;
 	}
-	b->data = as3_gc_grow(b->data, cap);
+	if (b->textGiven) { /* a String has the old block: it stays */
+		char *data = as3_alloc_atomic(cap);
+		memcpy(data, b->data, b->length);
+		b->data = data;
+		b->textGiven = false;
+	} else {
+		b->data = as3_gc_grow(b->data, cap);
+	}
 	memset(b->data + b->length, 0, cap - b->length);
 	b->capacity = cap;
 }
 
 void As3Bytes_set_length(As3Bytes *b, uint32_t length)
 {
+	if (length == 0 && b->capacity >= GIVE_BACK_MIN) { /* `wave.length = 0`: a large array's memory goes back */
+		As3Bytes_clear(b);
+		return;
+	}
 	reserve(b, length);
 	if (length > b->length) {
 		memset(b->data + b->length, 0, length - b->length);
@@ -171,6 +185,10 @@ static void put(As3Bytes *b, const void *src, uint32_t n)
 	}
 	uint32_t end = b->position + n;
 	if (end > b->length) {
+		if (end >= b->capacity && end >= QUARTER_MAX && end < BYTES_MAX / 2) {
+			reserve(b, end + end / 16u); /* what is written on the end often goes on: five more bytes after a song of
+			                                5 MB written at once asked for a second block of 5.3 MB */
+		}
 		As3Bytes_set_length(b, end);
 	}
 	memcpy(b->data + b->position, src, n);
@@ -336,7 +354,12 @@ void As3Bytes_clear(As3Bytes *b)
 	b->length = 0;
 	b->position = 0;
 	if (b->capacity > DOUBLE_MAX) { /* the memory goes back, as Flash's clear() does */
+		char *old = b->data;
 		b->data = NULL, b->capacity = 0;
+		if (!b->textGiven) {
+			as3_gc_drop(old);
+		}
+		b->textGiven = false;
 		As3Bytes_init(b);
 	}
 	b->data[0] = 0;

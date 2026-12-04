@@ -39,6 +39,7 @@ typedef struct LoadedSound {
 	char path[256];
 	bool adpcm;
 	bool music; /* under /assets/music/: silenced by the Music setting */
+	bool made;  /* FlashMediaBackend_fromPcm: no file; its place is free once data is NULL */
 	uint32_t rate, samples, channels;
 	/* .dsp */
 	uint32_t ctxStep, ctxCount, dataBytes, dataOffset;
@@ -258,6 +259,85 @@ int FlashMediaBackend_load(const char *embedName, Number *lengthMs)
 	return soundCount++;
 }
 
+/* Media3ds_giveOne gives a made sound's memory back like any other's; its entry is then used again */
+static bool sound_playing(int sound)
+{
+	for (int v = 0; v < MAX_VOICES; v++)
+		if (voices[v].used && voices[v].sound == sound) {
+			return true;
+		}
+	return false;
+}
+
+#define GIVE_AFTER_MS 500 /* after a sound's end the DSP has read its last sample for sure */
+#define MADE_IS_MUSIC_MS 10000
+int FlashMediaBackend_fromPcm(const int16_t *pcm, uint32_t samples, int channels, uint32_t rate, Number *lengthMs)
+{
+	*lengthMs = 0;
+	if (soundCount == 0) {
+		as3_gc_skip_root(sounds, sizeof sounds);
+	}
+	int id = -1;
+	u64 now = osGetTime();
+	for (int i = 0; i < soundCount; i++) {
+		if (!sounds[i].made || sound_playing(i)) {
+			continue;
+		}
+		if (sounds[i].data != NULL && now - sounds[i].usedMs >= GIVE_AFTER_MS) {
+			linearFree(sounds[i].data);
+			sounds[i].data = NULL;
+		}
+		if (sounds[i].data == NULL) {
+			id = i;
+		}
+	}
+	if (id < 0) {
+		if (soundCount >= MAX_SOUNDS) {
+			return -1;
+		}
+		id = soundCount++;
+	}
+	LoadedSound *s = &sounds[id];
+	memset(s, 0, sizeof *s);
+	s->made = true;
+	snprintf(s->name, sizeof s->name, "(made)");
+	/* all of it in linear memory, a channel after the other; with no room for it half the rate, or a quarter */
+	uint32_t step = 1;
+	for (; step <= 4; step *= 2) {
+		s->samples = samples / step;
+		s->dataBytes = s->samples * 2;
+		s->dataSize = (size_t)s->dataBytes * (size_t)channels;
+		if (s->samples == 0 || (s->data = Gpu3ds_linearAlloc(s->dataSize)) != NULL) {
+			break;
+		}
+	}
+	if (s->data == NULL) {
+		Media_loadFailed++;
+		s->samples = 0, s->dataSize = 0;
+		return -1;
+	}
+	s->rate = rate / step;
+	s->channels = (uint32_t)channels;
+	for (int c = 0; c < channels; c++) {
+		int16_t *to = (int16_t *)(void *)(s->data + (size_t)c * s->dataBytes);
+		if (step == 1 && channels == 1) {
+			memcpy(to, pcm, s->dataBytes);
+			continue;
+		}
+		for (uint32_t i = 0; i < s->samples; i++) {
+			int32_t sum = 0;
+			for (uint32_t k = 0; k < step; k++)
+				sum += pcm[(i * step + k) * (uint32_t)channels + (uint32_t)c];
+			to[i] = (int16_t)(sum / (int32_t)step);
+		}
+	}
+	DSP_FlushDataCache(s->data, (u32)s->dataSize);
+	s->usedMs = now;
+	*lengthMs = s->samples * 1000.0 / s->rate;
+	s->music = *lengthMs >= MADE_IS_MUSIC_MS;
+	return id;
+}
+
 static void apply_mix(int voice)
 {
 	Voice *vo = &voices[voice];
@@ -335,10 +415,13 @@ static void queue_slot(Voice *vo, int i)
 			vo->wbuf[i][c].adpcm_data = &vo->adp[i][c];
 		}
 	} else {
-		const void *data = vo->streamed ? (const void *)vo->buf[i][0] : (const void *)(s->data + (size_t)vo->ioFirst[i] * 2);
-		memset(&vo->wbuf[i][0], 0, sizeof vo->wbuf[i][0]);
-		vo->wbuf[i][0].data_vaddr = data;
-		vo->wbuf[i][0].nsamples = count;
+		for (int c = 0; c < vo->nch; c++) { /* (a .pcm file has one channel) */
+			const void *data = vo->streamed ? (const void *)vo->buf[i][c]
+				: (const void *)(s->data + (size_t)c * s->dataBytes + (size_t)vo->ioFirst[i] * 2);
+			memset(&vo->wbuf[i][c], 0, sizeof vo->wbuf[i][c]);
+			vo->wbuf[i][c].data_vaddr = data;
+			vo->wbuf[i][c].nsamples = count;
+		}
 	}
 	for (int c = 0; c < vo->nch; c++)
 		ndspChnWaveBufAdd(vo->chn[c], &vo->wbuf[i][c]);
@@ -406,8 +489,7 @@ static void release_channels(Voice *vo)
 }
 
 /* linear memory is short (gpu.c linear_give): the memory of the sound played longest ago, or the stream buffers of a
-   voice that plays nothing. GIVE_AFTER_MS after its end the DSP has read its last sample for sure. */
-#define GIVE_AFTER_MS 500
+   voice that plays nothing (GIVE_AFTER_MS after its end) */
 bool Media3ds_giveOne(void)
 {
 	u64 now = osGetTime();
@@ -417,10 +499,7 @@ bool Media3ds_giveOne(void)
 		if (s->data == NULL || now - s->usedMs < GIVE_AFTER_MS || (oldest != NULL && s->usedMs >= oldest->usedMs)) {
 			continue;
 		}
-		bool playing = false;
-		for (int v = 0; v < MAX_VOICES && !playing; v++)
-			playing = voices[v].used && voices[v].sound == i;
-		if (!playing) {
+		if (!sound_playing(i)) {
 			oldest = s;
 		}
 	}
@@ -453,7 +532,7 @@ bool Media3ds_giveOne(void)
    the stream buffers it would need otherwise; a longer one is streamed */
 static void sound_back(LoadedSound *s)
 {
-	if (s->data != NULL || s->dataSize == 0 || s->dataSize > 2 * BUF_BYTES * (size_t)s->channels) {
+	if (s->data != NULL || s->made || s->dataSize == 0 || s->dataSize > 2 * BUF_BYTES * (size_t)s->channels) {
 		return;
 	}
 	FILE *f = fopen(s->path, "rb");
@@ -494,6 +573,11 @@ int FlashMediaBackend_play(int soundId, Number startTimeMs, int32_t loops, Numbe
 	Voice *vo = &voices[v];
 	s->usedMs = osGetTime();
 	sound_back(s);
+	if (s->made && s->data == NULL) {
+		Media_playFailed++; /* given back before it was played */
+		Media_lastFail = soundId;
+		return -1;
+	}
 	vo->streamed = s->data == NULL;
 	if (vo->streamed) {
 		for (int i = 0; i < 2; i++)

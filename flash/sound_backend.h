@@ -9,6 +9,8 @@
 /* an embedded sound file (its embed path); -1 when it cannot be read */
 int32_t SoundBackend_load(const char *embedName);
 bool SoundBackend_exists(const char *embedName); /* the file (or its .dsp / .pcm) is there */
+/* samples of a ByteArray (bits 8: unsigned, 16: signed, little-endian) as a sound that is played once (media.h fromPcm) */
+int32_t SoundBackend_fromBytes(struct As3Bytes *b, uint32_t at, uint32_t bytes, int32_t bits, int32_t channels, int32_t rate);
 Number SoundBackend_length(int32_t sound); /* milliseconds */
 /* a voice playing the sound, or -1 when none is free */
 int32_t SoundBackend_play(int32_t sound, Number startTimeMs, int32_t loops, Number volume, Number pan);

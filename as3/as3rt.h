@@ -661,9 +661,11 @@ static inline void Xml_setName(As3Xml *x, const char *name) { if (x) { x->name =
 /* ---- ByteArray (embedded files) --------------------------------------------------------------------- */
 extern const As3Class As3Bytes_class;
 /* flash.utils.ByteArray (as3/bytes.c): bytes, a read / write position, the byte order. A class that
-   extends ByteArray (an [Embed] of binary data in a SWF: ByteArrayAsset) has the same fields first. */
+   extends ByteArray (an [Embed] of binary data in a SWF: ByteArrayAsset) has the same fields first.
+   textGiven: String(bytes) gave out `data` itself (as3rt.c as3_obj_str), so it has more than one owner. */
 #define BYTEARRAY_FIELDS AS3_OBJECT_FIELDS char *data; uint32_t length; uint32_t position; uint32_t capacity; \
-	const char *endian; uint32_t objectEncoding; struct As3List *refs;
+	const char *endian; uint32_t objectEncoding; struct As3List *refs; \
+	bool textGiven;
 typedef struct As3Bytes {
 	BYTEARRAY_FIELDS
 } As3Bytes;

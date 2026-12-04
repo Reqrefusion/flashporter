@@ -6,7 +6,9 @@
 // ADAPTATION, dynamic sound: a Sound without data of its own that has a SampleDataEvent.SAMPLE_DATA
 // listener (Anodyne's FlxSound: seamless looping music) is asked for samples once when it is played;
 // the embedded sound its listener reads with extract() is then played instead, looped. The loop point
-// the listener would choose is not kept.
+// the listener would choose is not kept. A listener that writes samples itself: all of them are asked for when the
+// sound is played, and it is played when it ends within SAMPLED_MAX (a made effect); one that goes on (a synthesizer)
+// stays silent.
 package flash.media
 {
 	import flash.events.Event;
@@ -19,7 +21,13 @@ package flash.media
 
 	public class Sound extends EventDispatcher
 	{
+		private static const SAMPLED_MAX:int = 44100 * 3;
 		private var _id:int = -1;
+		// samples the program gave (loadPCMFromByteArray): 16 bits, little-endian. The backend's copy lasts for one
+		// play, so each play makes it again from here
+		private var _pcm:ByteArray;
+		private var _pcmRate:int;
+		private var _pcmChannels:int;
 		public var url:String;
 		public var isBuffering:Boolean = false;
 		public var isURLInaccessible:Boolean = false;
@@ -53,8 +61,31 @@ package flash.media
 			}, 0, [], false);
 		}
 
+		public function loadPCMFromByteArray(bytes:ByteArray, samples:uint, format:String = "float", stereo:Boolean = true, sampleRate:Number = 44100):void
+		{
+			_pcm = new ByteArray();
+			_pcm.endian = "littleEndian";
+			_pcmRate = int(sampleRate);
+			_pcmChannels = stereo ? 2 : 1;
+			toPcm(bytes, samples * _pcmChannels, format == "short", _pcm);
+		}
+
+		private static function toPcm(from:ByteArray, values:uint, short16:Boolean, to:ByteArray):void
+		{
+			for (var i:uint = 0; i < values && from.bytesAvailable >= (short16 ? 2 : 4); i++) {
+				if (short16) {
+					to.writeShort(from.readShort());
+				} else {
+					var v:Number = from.readFloat() * 32767;
+					to.writeShort(v > 32767 ? 32767 : v > -32768 ? int(v) : v <= -32768 ? -32768 : 0);
+				}
+			}
+		}
+
 		public function get length():Number
 		{
+			if (_pcm != null)
+				return _pcm.length / (2 * _pcmChannels) * 1000 / _pcmRate;
 			return SoundBackend.length(_id);
 		}
 
@@ -68,17 +99,47 @@ package flash.media
 		{
 			if (_id < 0 && hasEventListener(SampleDataEvent.SAMPLE_DATA)) {
 				extracted = null;
-				dispatchEvent(new SampleDataEvent(SampleDataEvent.SAMPLE_DATA, false, false, 0, new ByteArray()));
+				var data:ByteArray = new ByteArray();
+				dispatchEvent(new SampleDataEvent(SampleDataEvent.SAMPLE_DATA, false, false, 0, data));
 				var source:Sound = extracted;
 				extracted = null;
-				if (source == null || source._id < 0)
-					return null;
-				return source.play(0, 0x7fffffff, sndTransform);
+				if (source != null && source._id >= 0)
+					return source.play(0, 0x7fffffff, sndTransform);
+				return playSampled(data, sndTransform);
 			}
+			if (_pcm != null)
+				return begin(SoundBackend.fromBytes(_pcm, 0, _pcm.length, 16, _pcmChannels, _pcmRate), startTime, loops, sndTransform);
 			if (_id < 0)
 				return null;
+			return begin(_id, startTime, loops, sndTransform);
+		}
+
+		// the samples its listener writes (44100 Hz, stereo, floats), to its end: fewer than 2048 in one event
+		private function playSampled(data:ByteArray, sndTransform:SoundTransform):SoundChannel
+		{
+			var all:ByteArray = new ByteArray();
+			all.endian = "littleEndian";
+			for (;;) {
+				var got:uint = data.length >> 3;
+				data.position = 0;
+				toPcm(data, got * 2, false, all);
+				if (got < 2048)
+					break;
+				var at:uint = all.length >> 2;
+				if (at > SAMPLED_MAX)
+					return null;
+				data = new ByteArray();
+				dispatchEvent(new SampleDataEvent(SampleDataEvent.SAMPLE_DATA, false, false, at, data));
+			}
+			return begin(SoundBackend.fromBytes(all, 0, all.length, 16, 2, 44100), 0, 0, sndTransform);
+		}
+
+		private static function begin(id:int, startTime:Number, loops:int, sndTransform:SoundTransform):SoundChannel
+		{
+			if (id < 0)
+				return null;
 			var t:SoundTransform = sndTransform != null ? sndTransform : new SoundTransform();
-			var voice:int = SoundBackend.play(_id, startTime, loops, t.volume * SoundMixer.soundTransform.volume, t.pan);
+			var voice:int = SoundBackend.play(id, startTime, loops, t.volume * SoundMixer.soundTransform.volume, t.pan);
 			if (voice < 0)
 				return null; // Flash: null when the sound card has no free channel
 			return SoundChannel.start(voice, t);
