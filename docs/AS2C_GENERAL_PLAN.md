@@ -92,7 +92,7 @@ images were the first)
     Japanese dialogue checked on the PC), and no other game's code or data has non-ASCII text.
     A future game with accents in a TextField would draw nothing for them.
 19. DONE 2026-11-23 (history: "Picture files deflated"): palette files 23.7 -> 1.4 MB.
-21. Snailiad: one frame of ~14.6 s in the recorded play (frame ~860, the world is set up: MiniMap, the
+21. MOSTLY DONE 2026-12-04 (PORTING_GUIDE 8, 56; what is left is spread over many things): Snailiad: one frame of ~14.6 s in the recorded play (frame ~860, the world is set up: MiniMap, the
     tile maps); not picture loading (the same with deflated pictures). Profile it with
     tools/azahar_profile.py.
 20. Smaller texel forms (LA8 for grey / white pictures) save GPU memory, but do not raise fps here:

@@ -786,6 +786,7 @@ def assets_translated():
             shutil.copy2(ROOT / lic, ROMFS / "LICENSE.txt")
             break
     make_songs(songs)
+    sounds_index()
     print("assets: %(images)d images, %(sounds)d sounds, %(text)d other files -> translated/romfs/" % counts)
 
 
@@ -815,6 +816,25 @@ def module_songs(src, made_files):
             if newer(f, dst) or newer(src / source, dst) or newer(ENG / "tools/dspadpcm/dspenc.c", dst):
                 todo.append((cls, method, f, dst))
     return todo
+
+
+def sounds_index():
+    """romfs/_made/sounds.idx: the header and the coefficients (32 + 2 x 32 bytes) and the name of every .dsp, so that a
+    game that makes all its sounds at the start opens none of them (platform/3ds/media.c index_find)"""
+    dst = ROMFS / "_made/sounds.idx"
+    got = b""
+    files = sorted(ROMFS.rglob("*.dsp"))
+    for f in files:
+        with open(f, "rb") as fh:
+            head = fh.read(96)
+        got += head.ljust(96, b"\0") + str(f.relative_to(ROMFS)).replace("\\", "/")[:-4].encode("utf-8") + b"\0"
+    if not files:
+        dst.unlink(missing_ok=True)
+        return
+    got = b"DSPX" + len(files).to_bytes(4, "little") + got
+    if not dst.exists() or dst.read_bytes() != got:
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_bytes(got)
 
 
 def make_songs(todo):

@@ -30,6 +30,9 @@ extern uint32_t Gpu3ds_gaveTextures, Gpu3ds_gaveSounds, Gpu3ds_compactions; /* g
 extern uint32_t Gpu3ds_parks, Gpu3ds_unparks; /* surfaces moved to linear memory and back (gpu.c surfaces_prepare) */
 /* media.c: the memory of one sound (or stream buffer) that is not playing given back; false: none left */
 bool Media3ds_giveOne(void);
+/* media.c, once a frame: the short sounds not played yet are read one after the other, by the reader thread */
+void Media3ds_frame(void);
+void Media3ds_settle(void); /* the reader thread reads nothing ahead any more (the end) */
 void Gpu3ds_textureReport(char *out, size_t size); /* the live textures (linear memory) by size, the 8 largest */
 #ifndef GPU3DS_MAX_OBJECTS /* PORT_CFLAGS=-DGPU3DS_MAX_OBJECTS=3000: frames ended in the middle (gpu.c restart_queue), to test that */
 #define GPU3DS_MAX_OBJECTS 6144 /* C2D_Init: quads a frame (128 bytes of linear memory each, and 12 of indices) */

@@ -1534,6 +1534,61 @@ class Emitter:
         return decls, [self.bool_sites(line) for line in out]
 
     @staticmethod
+    def closing(text, j):
+        """the index behind the `)` that closes the `(` before text[j]; -1: none in the line"""
+        depth, quote = 1, None
+        while j < len(text):
+            ch = text[j]
+            if quote:
+                if ch == "\\":
+                    j += 1
+                elif ch == quote:
+                    quote = None
+            elif ch in "\"'":
+                quote = ch
+            else:
+                depth += (ch == "(") - (ch == ")")
+                if depth == 0:
+                    return j + 1
+            j += 1
+        return -1
+
+    def xml_lists(self, line):
+        """`x.child(n)[i]`, `x.children().length()`, and an XMLList used as its one element: the list is made for one look
+        at it, so the element or the number is asked for at once (as3rt.h Xml_childAt, Xml_childCount; T_XmlLists).
+        Anodyne's patch_some_tree asks so for every object of a room, for each one of them (2026-12-04)"""
+        k = 0
+        while True:
+            m = re.compile(r"Xml_(child|children)\(").search(line, k)
+            if m is None:
+                return line
+            k = m.end()
+            end = self.closing(line, k)
+            if end < 0:
+                return line
+            args = line[k:end - 1] + (', "*"' if m.group(1) == "children" else "")
+            before, after = line[:m.start()], line[end:]
+            new = None
+            head = "(int32_t)AS3_NN(As3List *, "
+            if before.endswith(head) and after.startswith(")->length"):
+                new = (before[:-len(head)], "Xml_childCount(%s)" % args, after[len(")->length"):])
+            elif before.endswith("Xml_first(") and after.startswith(")"):
+                new = (before[:-len("Xml_first(")], "Xml_childAt(%s, 0)" % args, after[1:])
+            head = "((As3Xml *)any_to_obj(List_get("
+            if new is None and before.endswith(head):
+                i = re.match(r", (\w+)\)\)\)", after)
+                if i is not None:
+                    new = (before[:-len(head)], "Xml_childAt(%s, %s)" % (args, i.group(1)), after[i.end():])
+            if new is None:  # the same, its operands in temporaries (ordered)
+                a = re.search(r"\((_t\d+) = $", before)
+                i = a and re.match(r", (_t\d+) = (\w+), \(\(As3Xml \*\)any_to_obj\(List_get\(%s, (_t\d+)\)\)\)\)" % a.group(1), after)
+                if i and i.group(1) == i.group(3) and not re.search(r"\b%s\b\s*(=[^=]|\+\+|--)|(\+\+|--)\s*%s\b" % (i.group(2), i.group(2)), args):
+                    new = (before[:a.start()], "Xml_childAt(%s, %s)" % (args, i.group(2)), after[i.end():])
+            if new is not None:
+                line = "".join(new)
+                k = len(new[0]) + len("Xml_child")
+
+    @staticmethod
     def bool_sites(line):
         """any_to_bool(dyn_get_site(...)) -> dyn_bool_site(...) (as3/as3rt.h), when the read is the whole argument"""
         head = "any_to_bool(dyn_get_site("
@@ -4139,6 +4194,10 @@ class Emitter:
         self.tracing = False
         if m.name == "$ctor":
             body += self.class_embed_lines(ci)
+        if any("Xml_child" in line for line in body):
+            body = [self.xml_lists(line) for line in body]
+            text = "\n".join(body)
+            self.hoisted = [h for h in self.hoisted if not (g := re.search(r"\b(_t\d+);$", h)) or re.search(r"\b%s\b" % g.group(1), text)]
         siteDecls, body = self.site_caches(body)
         decls = list(siteDecls)
         # setjmp/longjmp (s_Try): a local changed in the try body and read after the jump must not live

@@ -624,6 +624,9 @@ As3Xml *any_to_xml(Any v);
 const char *Xml_attr(const As3Xml *x, const char *name); /* "" when there is no such attribute */
 const char *Xml_setAttr(As3Xml *x, const char *name, const char *value);
 As3List *Xml_child(const As3Xml *x, const char *name);
+/* as2c (Emitter.xml_lists): Xml_child(x, name)'s length and its item i (NULL: there is none), without the list */
+int32_t Xml_childCount(const As3Xml *x, const char *name);
+As3Xml *Xml_childAt(const As3Xml *x, const char *name, int32_t i);
 /* E4X xml.name = value: the children called name are replaced by value (an XML, an XMLList, or text:
    one <name> element with that text); "@attr" sets an attribute. Returns value. */
 Any Xml_setChild(As3Xml *x, const char *name, Any value);

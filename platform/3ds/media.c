@@ -12,7 +12,12 @@
  * of the sound in it. Short sounds are kept in linear memory (a slot points into them; a loop queues the
  * sound again in the other slot, so it repeats without a gap); long ones are streamed from the SD card
  * through two small buffers. An ADPCM buffer starts at one of the decoder states saved in the file
- * (ndspAdpcmData), so it never depends on what the DSP kept from the previous buffer. */
+ * (ndspAdpcmData), so it never depends on what the DSP kept from the previous buffer.
+ *
+ * Loading a .dsp reads nothing: its header and coefficients are in one list (romfs/_made/sounds.idx, tools/port.py
+ * sounds_index). The rest of the file comes before the sound is played first: a short sound is read by the reader
+ * thread, one after the other while the game goes on (Media3ds_frame), any other when it is played (dsp_ready). Anodyne
+ * makes its 147 sounds at the start: reading 5 MB of them took a third of that wait (2026-12-04). */
 #include <3ds.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -44,7 +49,8 @@ typedef struct LoadedSound {
 	/* .dsp */
 	uint32_t ctxStep, ctxCount, dataBytes, dataOffset;
 	u16 coefs[2][16];
-	uint16_t *ctx[2]; /* ctxCount x {index, history0, history1, 0} (malloc) */
+	uint16_t *ctx[2]; /* ctxCount x {index, history0, history1, 0} (malloc, one block at ctx[0]); NULL: not read yet */
+	bool asked;       /* Media3ds_frame had its turn with it */
 	/* in linear memory (channel c at data + c * dataBytes for .dsp), NULL when streamed */
 	uint8_t *data;
 	size_t dataSize;   /* the bytes of data (also after they were given back: Media3ds_giveOne), 0 = always streamed */
@@ -86,6 +92,17 @@ static LightLock readerLock;
 static volatile bool readerStop;
 static void read_slot(Voice *vo, int i);
 
+/* the one sound the reader thread reads ahead (Media3ds_frame): all its memory and its file are the game thread's */
+static struct {
+	volatile int io; /* READ_* */
+	int sound;
+	FILE *file;
+	uint16_t *ctx;
+	uint8_t *data;
+	size_t ctxBytes, dataBytes;
+	bool ok;
+} ahead;
+
 static void reader_main(void *arg)
 {
 	(void)arg;
@@ -109,6 +126,15 @@ static void reader_main(void *arg)
 					vo->io[i] = READ_DONE;
 					any = true;
 				}
+			if (!any && ahead.io == READ_ASKED) { /* only when no playing sound waits */
+				__dmb();
+				ahead.io = READ_BUSY;
+				ahead.ok = fread(ahead.ctx, 1, ahead.ctxBytes, ahead.file) == ahead.ctxBytes &&
+					fread(ahead.data, 1, ahead.dataBytes, ahead.file) == ahead.dataBytes;
+				__dmb(); /* what was read before that it was */
+				ahead.io = READ_DONE;
+				any = true;
+			}
 		}
 	}
 }
@@ -142,7 +168,7 @@ static void reader_forget(Voice *vo)
 }
 
 /* diagnostics for runtime.log */
-uint32_t Media_playCalls, Media_playFailed, Media_loadFailed;
+uint32_t Media_playCalls, Media_playFailed, Media_loadFailed, Media_readAhead;
 int Media_lastFail;
 static LoadedSound sounds[MAX_SOUNDS];
 static int soundCount;
@@ -154,11 +180,50 @@ static uint32_t rd32(const uint8_t *p)
 	return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
 }
 
-/* <path>.dsp: its header, coefficients and saved states; its data into linear memory when small */
-static bool load_dsp(LoadedSound *s, FILE *f)
+#define DSP_HEAD (32 + 2 * 32) /* a .dsp's header and the coefficients of up to 2 channels */
+static const uint8_t *soundsIndex; /* sounds.idx: "DSPX", the number of sounds, then for each the DSP_HEAD, the name, 0 */
+static const uint8_t *index_find(const char *name)
 {
-	uint8_t h[32];
-	if (fread(h, 1, 32, f) != 32 || memcmp(h, "DSPA", 4) != 0 || rd32(h + 4) != 1) {
+	static bool looked;
+	static size_t size;
+	if (!looked) {
+		looked = true;
+		char path[256];
+		snprintf(path, sizeof path, "%s/_made/sounds.idx", Embed_root);
+		FILE *f = fopen(path, "rb");
+		if (f != NULL) {
+			fseek(f, 0, SEEK_END);
+			long n = ftell(f);
+			fseek(f, 0, SEEK_SET);
+			uint8_t *all = n > 8 ? malloc((size_t)n + 1) : NULL;
+			if (all != NULL && fread(all, 1, (size_t)n, f) == (size_t)n && memcmp(all, "DSPX", 4) == 0) {
+				all[n] = 0;
+				soundsIndex = all, size = (size_t)n;
+			} else {
+				free(all);
+			}
+			fclose(f);
+		}
+	}
+	const uint8_t *p = soundsIndex, *end = p + size;
+	for (uint32_t i = 0, n = p != NULL ? rd32(p + 4) : 0; i < n; i++) {
+		const uint8_t *h = i == 0 ? p += 8 : p;
+		if ((size_t)(end - h) <= DSP_HEAD) {
+			break;
+		}
+		const char *is = (const char *)h + DSP_HEAD;
+		if (strcmp(is, name) == 0) {
+			return h;
+		}
+		p = h + DSP_HEAD + strlen(is) + 1;
+	}
+	return NULL;
+}
+
+/* a .dsp's header and coefficients (the rest: dsp_ready) */
+static bool load_dsp(LoadedSound *s, const uint8_t *h, size_t size)
+{
+	if (size < 32 || memcmp(h, "DSPA", 4) != 0 || rd32(h + 4) != 1) {
 		return false;
 	}
 	s->rate = rd32(h + 8);
@@ -170,29 +235,122 @@ static bool load_dsp(LoadedSound *s, FILE *f)
 	if (s->channels < 1 || s->channels > 2 || s->rate == 0 || s->ctxStep == 0) {
 		return false;
 	}
-	for (uint32_t c = 0; c < s->channels; c++)
-		if (fread(s->coefs[c], 2, 16, f) != 16) {
-			return false;
-		}
-	for (uint32_t c = 0; c < s->channels; c++) {
-		s->ctx[c] = malloc((size_t)s->ctxCount * 8 + 8);
-		if (s->ctx[c] == NULL || fread(s->ctx[c], 8, s->ctxCount, f) != s->ctxCount) {
-			return false;
-		}
+	if (size < 32 + 32 * (size_t)s->channels) {
+		return false;
 	}
+	for (uint32_t c = 0; c < s->channels; c++)
+		memcpy(s->coefs[c], h + 32 + 32 * c, 32);
 	s->dataOffset = 32 + 32 * s->channels + 8 * s->ctxCount * s->channels;
 	size_t total = (size_t)s->dataBytes * s->channels;
 	if (total > 0 && total <= ADPCM_IN_MEMORY) {
 		s->dataSize = total;
-		s->data = linearAlloc(total); /* (no room made here: a sound that may never be played) */
-		if (s->data && fread(s->data, 1, total, f) == total) {
-			DSP_FlushDataCache(s->data, (u32)total);
-		} else if (s->data) {
-			linearFree(s->data);
-			s->data = NULL; /* streamed instead */
-		}
 	}
 	s->adpcm = true;
+	return true;
+}
+
+static size_t ctx_bytes(const LoadedSound *s)
+{
+	return (size_t)s->ctxCount * 8 * s->channels;
+}
+
+static void ctx_put(LoadedSound *s, uint16_t *ctx)
+{
+	s->ctx[0] = ctx;
+	s->ctx[1] = ctx + (size_t)s->ctxCount * 4;
+}
+
+/* the sound read ahead is there: `wait` for it, or only look */
+static void ahead_take(bool wait)
+{
+	while (wait && (ahead.io == READ_ASKED || ahead.io == READ_BUSY))
+		svcSleepThread(100000); /* 0.1 ms */
+	if (ahead.io != READ_DONE) {
+		return;
+	}
+	__dmb();
+	LoadedSound *s = &sounds[ahead.sound];
+	if (ahead.ok) {
+		DSP_FlushDataCache(ahead.data, (u32)ahead.dataBytes);
+		s->data = ahead.data;
+		ctx_put(s, ahead.ctx);
+		Media_readAhead++;
+	} else { /* as if never asked: dsp_ready */
+		linearFree(ahead.data);
+		free(ahead.ctx);
+	}
+	fclose(ahead.file);
+	ahead.file = NULL;
+	ahead.io = READ_NONE;
+}
+
+void Media3ds_settle(void)
+{
+	ahead_take(true);
+}
+
+static int aheadNext; /* every sound before it had its turn */
+void Media3ds_frame(void)
+{
+	ahead_take(false);
+	if (ahead.io != READ_NONE) {
+		return;
+	}
+	while (aheadNext < soundCount) {
+		LoadedSound *s = &sounds[aheadNext];
+		if (!s->adpcm || s->asked || s->ctx[0] != NULL || s->dataSize == 0) {
+			aheadNext++;
+			continue;
+		}
+		if (!reader_start()) {
+			return;
+		}
+		s->asked = true;
+		ahead.sound = aheadNext++;
+		ahead.ctxBytes = ctx_bytes(s);
+		ahead.dataBytes = s->dataSize;
+		ahead.ctx = malloc(ahead.ctxBytes + 8);
+		ahead.data = linearAlloc(s->dataSize); /* (no room made here: a sound that may never be played) */
+		ahead.file = ahead.ctx != NULL && ahead.data != NULL ? fopen(s->path, "rb") : NULL;
+		if (ahead.file == NULL || fseek(ahead.file, (long)(32 + 32 * s->channels), SEEK_SET) != 0) {
+			if (ahead.file != NULL) {
+				fclose(ahead.file);
+				ahead.file = NULL;
+			}
+			if (ahead.data != NULL) {
+				linearFree(ahead.data);
+			}
+			free(ahead.ctx);
+			return;
+		}
+		__dmb();
+		ahead.io = READ_ASKED;
+		LightEvent_Signal(&readerWake);
+		return;
+	}
+}
+
+/* before a .dsp plays: its decoder states (its data: sound_back, or streamed). false: they cannot be read */
+static bool dsp_ready(LoadedSound *s)
+{
+	if (ahead.io != READ_NONE && &sounds[ahead.sound] == s) {
+		ahead_take(true);
+	}
+	if (!s->adpcm || s->ctx[0] != NULL) {
+		return true;
+	}
+	size_t bytes = ctx_bytes(s);
+	uint16_t *ctx = malloc(bytes + 8);
+	FILE *f = ctx != NULL ? fopen(s->path, "rb") : NULL;
+	bool ok = f != NULL && fseek(f, (long)(32 + 32 * s->channels), SEEK_SET) == 0 && fread(ctx, 1, bytes, f) == bytes;
+	if (f != NULL) {
+		fclose(f);
+	}
+	if (!ok) {
+		free(ctx);
+		return false;
+	}
+	ctx_put(s, ctx);
 	return true;
 }
 
@@ -216,11 +374,16 @@ int FlashMediaBackend_load(const char *embedName, Number *lengthMs)
 	const char *rel = embedName[0] == '/' ? embedName + 1 : embedName;
 	/* "/assets/sound/hit.mp3" -> <root>/assets/sound/hit.mp3.dsp, else .pcm */
 	snprintf(s->path, sizeof s->path, "%s/%s.dsp", Embed_root, rel);
-	FILE *f = fopen(s->path, "rb");
-	if (f != NULL && !load_dsp(s, f)) {
+	const uint8_t *head = index_find(rel);
+	FILE *f = NULL;
+	if (head != NULL && load_dsp(s, head, DSP_HEAD)) {
+		*lengthMs = s->samples * 1000.0 / s->rate;
+		return soundCount++;
+	}
+	f = fopen(s->path, "rb"); /* not in the list */
+	uint8_t h[DSP_HEAD];
+	if (f != NULL && !load_dsp(s, h, fread(h, 1, sizeof h, f))) {
 		fclose(f);
-		for (int c = 0; c < 2; c++)
-			free(s->ctx[c]);
 		memset(s, 0, sizeof *s);
 		snprintf(s->name, sizeof s->name, "%s", embedName);
 		s->music = strstr(embedName, "/music/") != NULL;
@@ -575,6 +738,11 @@ int FlashMediaBackend_play(int soundId, Number startTimeMs, int32_t loops, Numbe
 	}
 	Voice *vo = &voices[v];
 	s->usedMs = osGetTime();
+	if (!dsp_ready(s)) {
+		Media_playFailed++;
+		Media_lastFail = soundId;
+		return -1;
+	}
 	sound_back(s);
 	if (s->made && s->data == NULL) {
 		Media_playFailed++; /* given back before it was played */
@@ -709,8 +877,8 @@ bool FlashMediaBackend_finished(int voice)
    between two reports: the DSP decodes it) */
 void Media3ds_report(char *out, size_t size)
 {
-	int n = snprintf(out, size, "sound: %lu plays, %lu failed, %lu files missing; playing:", (unsigned long)Media_playCalls,
-		(unsigned long)Media_playFailed, (unsigned long)Media_loadFailed);
+	int n = snprintf(out, size, "sound: %lu plays, %lu failed, %lu files missing, %lu of %d read ahead; playing:", (unsigned long)Media_playCalls,
+		(unsigned long)Media_playFailed, (unsigned long)Media_loadFailed, (unsigned long)Media_readAhead, soundCount);
 	for (int v = 0; v < MAX_VOICES && n > 0 && (size_t)n < size; v++) {
 		Voice *vo = &voices[v];
 		if (!vo->used || vo->nch == 0) {

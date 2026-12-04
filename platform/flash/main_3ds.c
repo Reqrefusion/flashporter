@@ -1195,6 +1195,7 @@ int main(void)
 			recorded = false;
 			u64 p3 = osGetTime();
 			Gpu3ds_present(top, Port_stereo ? topRight : top, bottom, false, Flash_bottomView() == NULL && !Gpu3ds_showSurfaces);
+			Media3ds_frame();
 			u64 vsync = end_frame(begunAt);
 			u64 p4 = osGetTime();
 			lastPlayMs = p4 - p0;
@@ -1271,6 +1272,7 @@ int main(void)
 	if (rlog != NULL) {
 		fclose(rlog);
 	}
+	Media3ds_settle();
 	for (int v = 0; v < 64; v++) { /* (a number that is no voice does nothing) */
 		FlashMediaBackend_stop(v);
 	}

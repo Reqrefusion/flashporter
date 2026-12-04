@@ -614,3 +614,8 @@ Proof for all: the LEFT eye is the picture without 3D, pixel for pixel (compare 
 55. **An untyped local costs a look-up at each use.** as2c gives it a type when all its values show one (`emit.py
     type_null_locals`, `type_value_locals`). A hot loop in `translated/game/gen` that still has `dyn_...` or `Any` in it is work for
     the translator, not for a hand edit.
+56. **A tile map's CSV is read as numbers, not as a million pieces.** `row.split(",")` whose pieces the program only reads as
+    `uint(a[i])` (int, Number) gives the numbers at once (`emit.py split_numbers`, `as3rt.c as3_split_nums`), and the loop that pushes
+    them onto `_data` is one copy (`push_numbers`, `List_pushShorts`): every Flixel's `loadMap`. A pattern that does not fit exactly
+    stays as it was. Snailiad's world setup 11.1 -> 5.0 s (Azahar 2026-12-04, with the save: `azahar --keep-saves`; without one
+    the new game does not set the world up in that script).

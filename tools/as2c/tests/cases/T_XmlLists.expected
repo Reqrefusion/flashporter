@@ -1,0 +1,21 @@
+3 2 2 0 3 0
+1 3 none 3 none none 2 2 none
+2 two 2 3 1
+new 3 4
+<r>
+  <a id="n0"/>
+  <b id="2">two</b>
+  <a id="n1">
+    <c/>
+  </a>
+  <a id="n2"/>
+  <a id="n3"/>
+</r>
+1 0 <q/> <p>
+  <k/>
+</p>
+0 0 1 1
+0 <p/>
+again 0
+[  first <  second<&>] 1 a & b 2 "
+0 1 open 1
