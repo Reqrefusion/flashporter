@@ -83,6 +83,15 @@ def embed_files():
     # Flixel's font (nokiafc22) as the engine reads it: TextField tests measure and draw with it
     for size in (8, 16):
         convert_font(FLIXEL / "data" / "nokiafc22.ttf", "system", size, FILES / "fonts")
+    # T_PreparedSong: the ready song of a module (port.py make_songs): 100 ms of silence, one frame after another
+    import struct
+    import zlib
+    song = FILES / "_made/music" / ("%08x.dsp" % zlib.crc32(b"a ready song"))
+    song.parent.mkdir(parents=True)
+    raw = WORK / "silence.raw"
+    raw.write_bytes(struct.pack("<h", 0) * 3272)
+    from port import dspenc_tool
+    subprocess.run([str(dspenc_tool()), str(raw), "1", "32728", str(song)], check=True, capture_output=True)
 
 
 def translate():
@@ -197,15 +206,23 @@ def write_main(tests):
              "	if (hugeHeld != 0) { printf(\"a dropped block was not given back\\n\"); return 1; }",
              "	hugeLeft = 32u << 20;",
              "	As3Bytes *song = As3Bytes_new(); hugeSong = song;",
-             "	As3Bytes_set_length(song, 2 * MB);",
-             "	if (hugeHeld != 1) { printf(\"a ByteArray of 2 MB is not in the huge ones' place\\n\"); return 1; }",
+             "	As3Bytes_set_length(song, 3 * MB); /* in pages, made when they are written */",
+             "	if (hugeHeld != 0 || song->data != NULL || As3Bytes_get(song, 2 * MB) != 0) { printf(\"a ByteArray of 3 MB is not in pages\\n\"); return 1; }",
+             "	as3_gc_failBig = true; /* the heap is full: its pages are in the other memory */",
+             "	for (int i = 0; i < 3 * MB; i++) As3Bytes_set(song, i, i * 7 + (i >> 12));",
+             "	as3_gc_failBig = false;",
+             "	if (hugeHeld != 13) { printf(\"%d pages in the other memory\\n\", hugeHeld); return 1; }",
+             "	as3_gc_collect();",
+             "	for (int i = 0; i < 3 * MB; i++) if (As3Bytes_get(song, i) != ((i * 7 + (i >> 12)) & 255)) { printf(\"the pages are wrong at %d\\n\", i); return 1; }",
+             "	As3Bytes_set_length(song, MB);",
+             "	if (hugeHeld != 5) { printf(\"%d pages for 1 MB\\n\", hugeHeld); return 1; }",
              "	As3Bytes_set_length(song, 0);",
              "	if (hugeHeld != 0) { printf(\"length = 0 kept the memory\\n\"); return 1; }",
-             "	song->position = 0; As3Bytes_set_length(song, 2 * MB); memset(song->data, 'x', 2 * MB);",
+             "	As3Bytes_set_length(song, 300000); memset(song->data, 'x', 300000);",
              "	const char *text = as3_obj_str(song); /* the same memory: it must outlive the array's */",
              "	hugeText = text;",
              "	As3Bytes_clear(song);",
-             "	if (hugeHeld != 1 || text[0] != 'x' || text[2 * MB - 1] != 'x') { printf(\"the text of a cleared ByteArray is gone\\n\"); return 1; }",
+             "	if (!as3_gc_is_live(text) || text[0] != 'x' || text[299999] != 'x') { printf(\"the text of a cleared ByteArray is gone\\n\"); return 1; }",
              "	hugeText = NULL; hugeSong = NULL;",
              "	hugeBlock = as3_alloc_atomic(6 * MB); memset(hugeBlock, 0xA5, 6 * MB);",
              "	hugeLeft = 9u << 20; /* too little stays free: the heap again */",
@@ -2059,7 +2076,7 @@ def gcc_check():
     def one(f):
         r = subprocess.run([str(cc), *flags, str(f)], capture_output=True, text=True, errors="replace")
         return [l for l in (r.stdout + r.stderr).splitlines() if "error" in l][:5] if r.returncode != 0 else []
-    with concurrent.futures.ThreadPoolExecutor(max_workers=os.cpu_count() or 4) as pool:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=int(os.environ.get("PORT_JOBS") or os.cpu_count() or 4)) as pool:
         return [l for out in pool.map(one, files) for l in out]
 
 

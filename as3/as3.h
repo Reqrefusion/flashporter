@@ -213,7 +213,8 @@ char as3_gc_memory_kind(const void *p, size_t n);
    Level Up!'s song asked for 6 MB with 46 MB free in holes, the largest of 2 MB (3DS, 2026-12-04). The 3DS has a second
    memory, the linear one (pictures, sounds), with 11-25 MB of it free in nearly every game. A block of AS3_GC_HUGE or
    more is made there first, so that it neither looks for room between the others nor leaves a hole of its size;
-   a smaller one (AS3_GC_SPARE_MIN) only when nothing else is left, even after a collection.
+   a smaller one (AS3_GC_SPARE_MIN) only when the heap has no place for it (a ByteArray from 512 KB on is in pages of
+   256 KB: bytes.c).
    alloc: aligned to 8 bytes, NULL when there is none; back: so many bytes of that memory go back right after (a block
    that grows on in it); last: false = only when much stays free, true = the program ends without it. has: is p in
    that memory */

@@ -11,9 +11,11 @@ extern bool FlashMediaBackend_musicEnabled;
 extern Number FlashMediaBackend_masterVolume;
 void FlashMediaBackend_refreshMix(void);
 int FlashMediaBackend_load(const char *embedName, Number *lengthMs);
-/* a sound the program made (16-bit samples, the channels' taken in turn, this machine's byte order): copied. It is
-   given back some time after it has played (a program that plays it again makes it again). -1: no room */
-int FlashMediaBackend_fromPcm(const int16_t *pcm, uint32_t samples, int channels, uint32_t rate, Number *lengthMs);
+/* a sound the program made: `read` gives its 16-bit samples (the channels' taken in turn) a part at a time, from
+   `first` on; a sample is one value of each channel. Copied. It is given back some time after it has played (a program
+   that plays it again makes it again). -1: no room */
+typedef void (*FlashPcmRead)(void *from, uint32_t first, int16_t *out, uint32_t samples);
+int FlashMediaBackend_fromPcm(FlashPcmRead read, void *from, uint32_t samples, int channels, uint32_t rate, Number *lengthMs);
 int FlashMediaBackend_play(int soundId, Number startTimeMs, int32_t loops, Number volume, Number pan);
 void FlashMediaBackend_stop(int voice);
 void FlashMediaBackend_setTransform(int voice, Number volume, Number pan);

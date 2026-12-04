@@ -4,6 +4,8 @@
  *   game_flash.exe --assets romfs --frames 600 --png-every 60 --out out --script tests/play.txt
  *                  [--document Preloader --stage 864x480 --color 000000 --fps 30]  (default: Flash_game)
  *
+ * --songs <list>: no test run; makes the songs of the game's module player (port.py assets, tools/as2c/players.py).
+ *
  * Output: frame_00060_top.png (400 x 240, what the console shows), frame_00060_stage.png, trace.csv
  */
 #include "flash_port.h"
@@ -106,6 +108,106 @@ static void save_wake(void)
 {
 }
 
+/* --songs <list>: each line "class method module output.wav". The game's own player computes the module and what it
+   then plays is written as a WAV. The game runs meanwhile (its timers drive the player), but another module than the
+   one of the line counts as ready: the first sound made is this one's */
+extern bool (*SoundBackend_skipSong)(uint32_t crc);
+extern void (*HostMedia_made)(void (*read)(void *from, uint32_t first, int16_t *out, uint32_t samples), void *from, uint32_t samples,
+	int channels, uint32_t rate);
+static Any songPlayer;
+static bool songWanted, songMade;
+static const char *songOut;
+
+static bool skip_song(uint32_t crc)
+{
+	(void)crc;
+	if (songWanted) { /* asked by the call below, before anything else can */
+		songWanted = false;
+		return false;
+	}
+	return true;
+}
+
+static void put32(FILE *f, uint32_t v)
+{
+	fputc((int)(v & 255), f), fputc((int)(v >> 8 & 255), f), fputc((int)(v >> 16 & 255), f), fputc((int)(v >> 24), f);
+}
+
+static void song_made(void (*read)(void *from, uint32_t first, int16_t *out, uint32_t samples), void *from, uint32_t samples, int channels,
+	uint32_t rate)
+{
+	FILE *f = songOut != NULL && !songMade ? fopen(songOut, "wb") : NULL;
+	if (f == NULL) {
+		return;
+	}
+	const uint32_t step = (uint32_t)channels * 2, bytes = samples * step;
+	fwrite("RIFF", 1, 4, f), put32(f, 36 + bytes), fwrite("WAVEfmt ", 1, 8, f), put32(f, 16);
+	put32(f, 1u | (uint32_t)channels << 16), put32(f, rate), put32(f, rate * step), put32(f, step | 16u << 16);
+	fwrite("data", 1, 4, f), put32(f, bytes);
+	static int16_t part[2 * 2048];
+	for (uint32_t i = 0, n; i < samples; i += n) {
+		n = samples - i < 2048 ? samples - i : 2048;
+		read(from, i, part, n);
+		fwrite(part, step, n, f);
+	}
+	songMade = fclose(f) == 0;
+}
+
+static int make_songs(const char *list)
+{
+	enum { LONGEST = 20000 }; /* frames */
+	FILE *f = fopen(list, "r");
+	if (f == NULL) {
+		fprintf(stderr, "cannot open %s\n", list);
+		return 2;
+	}
+	SoundBackend_skipSong = skip_song;
+	HostMedia_made = song_made;
+	int failed = 0;
+	double clockMs = 0;
+	char line[2048], *part[4];
+	while (fgets(line, sizeof line, f) != NULL) {
+		int parts = 0;
+		for (char *p = strtok(line, "\t\r\n"); p != NULL && parts < 4; p = strtok(NULL, "\t\r\n"))
+			part[parts++] = p;
+		if (parts < 4) {
+			continue;
+		}
+		const As3Class *player = as3_class_named(part[0]);
+		FILE *in = fopen(part[2], "rb");
+		songMade = false, songOut = part[3];
+		if (player != NULL && in != NULL) {
+			As3Bytes *b = As3Bytes_new();
+			for (int c; (c = fgetc(in)) != EOF;)
+				As3Bytes_writeByte(b, c);
+			b->position = 0;
+			songPlayer = any_obj(b); /* both kept alive: a static is a root */
+			Any made = as3_newv(player, 0, NULL);
+			songWanted = true;
+			Any bytes = songPlayer;
+			songPlayer = made;
+			dyn_callv(made, part[1], 1, &bytes);
+			songWanted = false;
+			for (int frame = 0; frame < LONGEST && !songMade; frame++) {
+				As3_fixedClockMs = (int32_t)clockMs;
+				clockMs += 1000.0 / Flash_frameRate();
+				Flash_input(0, false, 0, 0);
+				Flash_frame();
+				as3_gc_safe_point();
+			}
+		}
+		if (in != NULL) {
+			fclose(in);
+		}
+		if (!songMade) {
+			failed++;
+			fprintf(stderr, "no song from %s\n", part[2]);
+		}
+	}
+	fclose(f);
+	return failed > 0 ? 1 : 0;
+}
+
 int main(int argc, char **argv)
 {
 	volatile char stackBase = 0;
@@ -134,13 +236,14 @@ int main(int argc, char **argv)
 	uint32_t frames = 600, pngEvery = 0, color = Flash_game.color;
 	int w = Flash_game.width, h = Flash_game.height;
 	Number fps = Flash_game.frameRate;
-	const char *script = NULL, *out = "out", *doc = Flash_game.document;
+	const char *script = NULL, *songs = NULL, *out = "out", *doc = Flash_game.document;
 	int treeAt = -1;
 	bool profile = false, cpu = false;
 	for (int i = 1; i + 1 < argc; i += 2) {
 		if (!strcmp(argv[i], "--frames")) { frames = (uint32_t)atoi(argv[i + 1]); }
 		else if (!strcmp(argv[i], "--script")) { script = argv[i + 1]; }
 		else if (!strcmp(argv[i], "--png-every")) { pngEvery = (uint32_t)atoi(argv[i + 1]); }
+		else if (!strcmp(argv[i], "--songs")) { songs = argv[i + 1]; }
 		else if (!strcmp(argv[i], "--out")) { out = argv[i + 1]; }
 		else if (!strcmp(argv[i], "--assets")) { Embed_root = argv[i + 1]; }
 		else if (!strcmp(argv[i], "--document")) { doc = argv[i + 1]; }
@@ -194,6 +297,9 @@ int main(int argc, char **argv)
 	if (!Flash_init(doc, w, h, color, fps)) {
 		fprintf(stderr, "could not start %s\n", doc);
 		return 1;
+	}
+	if (songs != NULL) {
+		return make_songs(songs);
 	}
 	char path[600];
 	snprintf(path, sizeof path, "%s/trace.csv", out);

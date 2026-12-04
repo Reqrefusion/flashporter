@@ -1162,13 +1162,13 @@ static bool spare_has(const void *p)
 /* (not in the check builds: their quarantine gives memory back with free) */
 uint32_t as3_gc_spareMade;
 static uint32_t spareHeld; /* blocks there now, the dead ones not given back yet too */
-static char *spare_take(size_t bytes, size_t back, bool last)
+static char *spare_take(size_t bytes, size_t back, bool last, size_t least)
 {
 #ifdef AS3_GC_CHECK
-	(void)bytes, (void)back, (void)last;
+	(void)bytes, (void)back, (void)last, (void)least;
 	return NULL;
 #else
-	if (as3_gc_spare_alloc == NULL || bytes < (last ? AS3_GC_SPARE_MIN : AS3_GC_HUGE)) {
+	if (as3_gc_spare_alloc == NULL || bytes < least) {
 		return NULL;
 	}
 	char *p = as3_gc_spare_alloc(bytes, back, last);
@@ -1627,7 +1627,7 @@ void *as3_gc_alloc(size_t size, unsigned flags)
 	}
 #endif
 	size_t bytes = BIGX + HDR + size + TAIL;
-	char *base = spare_take(bytes, 0, false);
+	char *base = spare_take(bytes, 0, false, AS3_GC_HUGE);
 	if (base != NULL) {
 		memset(base, 0, bytes);
 	} else {
@@ -1643,6 +1643,11 @@ void *as3_gc_alloc(size_t size, unsigned flags)
 		memset(base, 0, bytes);
 	}
 #endif
+	/* a large one there too before a collection at once, while much stays free: the pages of a large ByteArray
+	   (bytes.c) would stop the game for one each */
+	if (base == NULL && (base = spare_take(bytes, 0, false, AS3_GC_SPARE_MIN)) != NULL) {
+		memset(base, 0, bytes);
+	}
 	if (base == NULL && rush()) {
 		base = big_calloc(bytes);
 	}
@@ -1659,7 +1664,7 @@ void *as3_gc_alloc(size_t size, unsigned flags)
 			memset(base, 0, bytes);
 		}
 #endif
-		if (base == NULL && (base = spare_take(bytes, 0, true)) != NULL) {
+		if (base == NULL && (base = spare_take(bytes, 0, true, AS3_GC_SPARE_MIN)) != NULL) {
 			memset(base, 0, bytes);
 		}
 		if (base == NULL) {
@@ -1807,7 +1812,7 @@ void *as3_gc_grow(void *p, size_t size)
 	if ((h->flags & GC_SMALL_FLAG) == 0 && HDR + size > POOL_MAX_BIG_GROW && !as3_gc_marking) {
 		/* into the huge blocks' place, or on in it: the old memory goes back at once */
 		size_t back = spare_has(big_of(h)) ? BIGX + HDR + old + TAIL : 0;
-		char *base = spare_take(BIGX + HDR + size + TAIL, back, false);
+		char *base = spare_take(BIGX + HDR + size + TAIL, back, false, AS3_GC_HUGE);
 		if (base != NULL) {
 			memcpy(base, big_of(h), BIGX + HDR + old);
 			big_give_back(h);

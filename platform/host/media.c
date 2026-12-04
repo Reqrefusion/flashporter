@@ -74,9 +74,14 @@ int FlashMediaBackend_load(const char *embedName, Number *lengthMs)
 	return count++;
 }
 
-int FlashMediaBackend_fromPcm(const int16_t *pcm, uint32_t samples, int channels, uint32_t rate, Number *lengthMs)
+/* every sound the program makes goes here too (platform/flash/host_main.c --songs) */
+void (*HostMedia_made)(FlashPcmRead read, void *from, uint32_t samples, int channels, uint32_t rate);
+
+int FlashMediaBackend_fromPcm(FlashPcmRead read, void *from, uint32_t samples, int channels, uint32_t rate, Number *lengthMs)
 {
-	(void)pcm;
+	if (HostMedia_made != NULL) {
+		HostMedia_made(read, from, samples, channels, rate);
+	}
 	*lengthMs = samples * 1000.0 / rate;
 	int id = 0; /* a made sound that plays no more is this one (on the 3DS its memory too) */
 	for (; id < count; id++) {

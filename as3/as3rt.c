@@ -382,8 +382,7 @@ const char *as3_obj_str(const void *object)
 		return Xml_toString(object);
 	}
 	if (as3_is_bytes_class(o->klass)) { /* String(new EmbeddedTextFile()): the text of the file */
-		((As3Bytes *)(uintptr_t)object)->textGiven = true; /* not a copy: bytes.c must not give this memory back */
-		return ((const As3Bytes *)object)->data;
+		return As3Bytes_text((As3Bytes *)(uintptr_t)object);
 	}
 	if (o->klass == &As3Dict_class && Dict_has((const As3Dict *)object, "toString")) { /* {toString: function ...} */
 		Any f = Dict_gets((As3Dict *)object, "toString");
@@ -2683,7 +2682,7 @@ const char *NativeFile_hexOf(Any bytes)
 	}
 	char *out = as3_alloc_atomic((size_t)b->length * 2 + 1);
 	for (uint32_t i = 0; i < b->length; i++) {
-		unsigned char c = (unsigned char)b->data[i];
+		unsigned char c = (unsigned char)As3Bytes_get(b, (int32_t)i);
 		out[i * 2] = digits[c >> 4];
 		out[i * 2 + 1] = digits[c & 15];
 	}
@@ -2717,7 +2716,7 @@ Any NativeFile_bytesOfHex(const char *s, int32_t at, int32_t count)
 	As3Bytes *out = As3Bytes_new();
 	As3Bytes_set_length(out, (uint32_t)count);
 	for (int32_t i = 0; i < count; i++)
-		out->data[i] = (char)(hex_digit(p[i * 2]) << 4 | hex_digit(p[i * 2 + 1]));
+		As3Bytes_set(out, i, hex_digit(p[i * 2]) << 4 | hex_digit(p[i * 2 + 1]));
 	out->position = 0;
 	return any_obj(out);
 }

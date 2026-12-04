@@ -2903,16 +2903,161 @@ class Emitter:
                     retype(v)
         retype(node)
 
+    NUMBER_CALLS = ("int", "uint", "Number", "parseInt", "parseFloat")
+
+    def type_value_locals(self, node):
+        """Untyped locals whose type their values show (T_ValueLocals):
+        `var x:* = 0` with a number in every later value is a Number: its sums are plain C, not Any values;
+        `var t:* = wave` with no other value, used only as `t[i]` (FFDec's copies of the operand stack), has the
+        type of the value when that is a ByteArray, an Array or a Vector (s_VarDecl): `t[i] = v` is a store, not a
+        look-up (two of them for each sound sample of LevelUp's MOD player, 2026-12-04).
+        Only a variable that is never read before its declaration ran (it is undefined there, a Number NaN) and
+        that no inner function uses."""
+        FN = ("FunctionExpr", "LocalFunction", "Function")
+        decls, values, mentions, bad, indexed, first = {}, {}, {}, set(), {}, {}
+
+        def see(name, place):
+            mentions.setdefault(name, []).append(place)
+
+        def walk(n, place, inner):
+            """place: the statement lists around the node, each with the number of its statement"""
+            if isinstance(n, (list, tuple)):
+                for v in n:
+                    walk(v, place, inner)
+                return
+            if not isinstance(n, Node):
+                return
+            if n.kind in FN:
+                inner = True
+            if n.kind == "Name":
+                see(n.name, place)
+                if inner:
+                    bad.add(n.name)
+            elif n.kind == "VarDecl":
+                for name, typ, init in n.decls:
+                    if inner:
+                        bad.add(name)
+                        walk(init, place, inner)
+                        continue
+                    walk(init, place, inner)  # `var x = x`: read before it has a value
+                    if name not in first:
+                        first[name] = (place, init is not None and not mentions.get(name))
+                    see(name, place)
+                    decls.setdefault(name, []).append((n, typ, init))
+                    if init is not None:
+                        values.setdefault(name, []).append(init)
+                return
+            elif n.kind == "Assign" and n.target.kind == "Name":
+                values.setdefault(n.target.name, []).append(n)
+            elif n.kind == "Index" and n.object.kind == "Name":
+                indexed[n.object.name] = indexed.get(n.object.name, 0) + 1
+            elif n.kind == "Unary" and n.op == "delete" and n.value.kind == "Name":
+                bad.add(n.value.name)
+            elif n.kind in ("Unary", "Postfix") and n.op in ("++", "--") and n.value.kind == "Name":
+                values.setdefault(n.value.name, []).append(n)
+            elif n.kind == "ForIn":
+                for name in [n.target.name] if n.target is not None and n.target.kind == "Name" else \
+                        [d[0] for d in n.decl.decls] if n.decl is not None else []:
+                    bad.add(name)
+            elif n.kind == "Try":
+                for c in n.catches:
+                    bad.update(x for x in (c if isinstance(c, (list, tuple)) else c.__dict__.values()) if isinstance(x, str))
+            for v in n.__dict__.values():
+                if n.kind == "Block" and isinstance(v, list):
+                    in_list(v, place, inner)
+                elif n.kind == "Switch" and isinstance(v, list):
+                    for e, body in v:
+                        walk(e, place, inner)
+                        in_list(body, place, inner)
+                elif v is not getattr(n, "init", None) and isinstance(v, Node) and v.kind in ("VarDecl", "Expr") \
+                        and n.kind in ("If", "While", "DoWhile", "For", "ForIn", "Labelled"):
+                    in_list([v], place, inner)  # `if (c) var x = 1;` without braces
+                else:
+                    walk(v, place, inner)
+
+        def in_list(body, place, inner):
+            for i, x in enumerate(body):
+                walk(x, place + ((id(body) if len(body) > 1 else id(x), i),), inner)
+        walk(node, (), False)
+
+        def runs_first(name):
+            """the first mention is the declaration, and every other one is in or after its statement, in the same list"""
+            place, starts = first[name]
+            if not starts or not place:
+                return False
+            depth, (which, at) = len(place) - 1, place[-1]
+            return all(len(m) > depth and m[:depth] == place[:depth] and m[depth][0] == which and m[depth][1] >= at
+                       for m in mentions[name])
+
+        free = {name for name, d in decls.items()
+                if name not in bad and self.lookup_local(name) is None and all(x[1] == "*" for x in d) and runs_first(name)}
+        numbers = {name for name in free if values.get(name)}
+
+        def number(v):
+            """a value that is a number whatever the program does"""
+            k = v.kind
+            if k == "Num":
+                return True
+            if k == "Paren":
+                return number(v.value)
+            if k == "Name":
+                if v.name in numbers:
+                    return True
+                if v.name in decls:
+                    return all(d[1] in NUMERIC for d in decls[v.name])
+                loc = self.lookup_local(v.name)
+                if loc is not None:
+                    return loc[0] in NUMERIC
+                if self.cls is None or self.nested_this:
+                    return False
+                m = self.w.find_static(self.cls.name, v.name) if self.fn_static else self.w.find(self.cls.name, v.name)
+                return m is not None and m.kind == "field" and not m.embed and m.type in NUMERIC
+            if k == "Unary":
+                return v.op in ("-", "+", "~", "++", "--")
+            if k == "Postfix":
+                return v.op in ("++", "--")
+            if k == "Binary":
+                return v.op in ("-", "*", "/", "%", "&", "|", "^", "<<", ">>", ">>>") or v.op == "+" and number(v.a) and number(v.b)
+            if k == "Cond":
+                return number(v.a) and number(v.b)
+            if k == "Assign":
+                if v.op == "=":
+                    return number(v.value)
+                if v.op == "+=":
+                    return number(v.target) and number(v.value)
+                return v.op not in ("&&=", "||=")
+            if k == "Call":
+                c = v.callee
+                if c.kind == "Name":
+                    return c.name in self.NUMBER_CALLS and c.name not in decls and self.lookup_local(c.name) is None
+                return c.kind == "Member" and c.object.kind == "Name" and c.object.name == "Math" and "Math" not in decls
+            return False
+        while True:
+            wrong = {name for name in numbers if not all(number(v) for v in values[name])}
+            if not wrong:
+                break
+            numbers -= wrong
+        for name in free:
+            if name in numbers:
+                for n, _typ, _init in decls[name]:
+                    n.decls = [(a, "Number" if a == name else b, c) for a, b, c in n.decls]
+            elif len(decls[name]) == 1 and len(values[name]) == 1 and indexed.get(name, 0) == len(mentions[name]) - 1 > 0:
+                n = decls[name][0][0]
+                n.by_value = getattr(n, "by_value", ()) + (name,)
+
     def hoist_vars(self, node):
         """AS3 `var` belongs to the whole function, wherever it is written: a variable can be used
         above its declaration (it is 0 / null / NaN there). Declare all of them first."""
         self.type_null_locals(node)
+        self.type_value_locals(node)
         def walk(n):
             if isinstance(n, Node):
                 if n.kind in ("FunctionExpr", "LocalFunction"):
                     return  # their variables are their own
                 if n.kind == "VarDecl":
                     for name, typ, init in n.decls:
+                        if name in getattr(n, "by_value", ()):
+                            continue  # s_VarDecl declares it with the type of its value
                         if self.lookup_local(name) is None or (name in getattr(self, "outer_names", ()) and name not in self.fn_locals):
                             self.declare(name, typ)
                 for v in n.__dict__.values():
@@ -2951,8 +3096,8 @@ class Emitter:
         for name, typ, init in n.decls:
             if init is not None:
                 e = self.expr(init)
-                if typ == "*" and False:
-                    pass
+                if name in getattr(n, "by_value", ()) and e.kind is None and (e.t in ("ByteArray", "Array") or (e.t or "").startswith("Vector.<")):
+                    typ = e.t
                 cname = self.declare(name, typ)
                 # a variable a closure uses is a field of the function's scope (_env->x): its first value goes
                 # through the barrier too. The scope may be old by then: as3gc.c's nursery lost the young object

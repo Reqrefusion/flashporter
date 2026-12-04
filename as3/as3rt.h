@@ -662,10 +662,12 @@ static inline void Xml_setName(As3Xml *x, const char *name) { if (x) { x->name =
 extern const As3Class As3Bytes_class;
 /* flash.utils.ByteArray (as3/bytes.c): bytes, a read / write position, the byte order. A class that
    extends ByteArray (an [Embed] of binary data in a SWF: ByteArrayAsset) has the same fields first.
-   textGiven: String(bytes) gave out `data` itself (as3rt.c as3_obj_str), so it has more than one owner. */
+   textGiven: String(bytes) gave out `data` itself (as3rt.c as3_obj_str), so it has more than one owner.
+   pages: a large array (bytes.c PAGED_MIN) is in pieces and `data` is NULL: other files read and write it with
+   As3Bytes_get / _set / _copyOut / _text. */
 #define BYTEARRAY_FIELDS AS3_OBJECT_FIELDS char *data; uint32_t length; uint32_t position; uint32_t capacity; \
 	const char *endian; uint32_t objectEncoding; struct As3List *refs; \
-	bool textGiven;
+	bool textGiven; char **pages;
 typedef struct As3Bytes {
 	BYTEARRAY_FIELDS
 } As3Bytes;
@@ -684,6 +686,8 @@ uint32_t As3Bytes_get_bytesAvailable(As3Bytes *b);
 void As3Bytes_set_length(As3Bytes *b, uint32_t length);
 int32_t As3Bytes_get(As3Bytes *b, int32_t index); /* b[i]: 0..255, undefined outside -> 0 */
 void As3Bytes_set(As3Bytes *b, int32_t index, int32_t value);
+void As3Bytes_copyOut(As3Bytes *b, uint32_t at, void *to, uint32_t n); /* n bytes from `at` (they must be there) */
+const char *As3Bytes_text(As3Bytes *b); /* all of it as a C string, not a copy when it can */
 bool As3Bytes_readBoolean(As3Bytes *b);
 int32_t As3Bytes_readByte(As3Bytes *b);
 uint32_t As3Bytes_readUnsignedByte(As3Bytes *b);

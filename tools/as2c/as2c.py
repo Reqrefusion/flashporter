@@ -17,6 +17,7 @@ import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
 from model import World, add_language_builtins  # noqa: E402
+from players import use_prepared  # noqa: E402
 from emit import Emitter  # noqa: E402
 from reflect import emit_reflect, emit_class_table  # noqa: E402
 
@@ -188,6 +189,7 @@ def main():
     w.add_source_tree(lib.parent / "lib_native", engine=True)
     first_game = len(w.files)
     w.add_source_tree(src, engine=False, skip=skip)
+    players = use_prepared(flixel_files + w.files[first_game:])  # players.py
     w.register_sources()
     # the library's classes stand for the Flash Player's native ones: see Emitter.lib_fields_function
     for f in lib_files:
@@ -322,6 +324,10 @@ def main():
         rep += ["", "embedded files written with another letter case than the file has (fixed; the 3DS sees the case): %d" % len(em.case_fixes)]
         rep += ["  " + c for c in sorted(set(em.case_fixes))]
     rep += ["", "member names used on untyped values (dyn_get/dyn_set/dyn_call): %d" % len(em.dyn_names), "  " + " ".join(sorted(em.dyn_names))]
+    linked_files = set(map(id, w.files))
+    play = ["%s %s %s" % (c.name, method, f.rel) for c, method, f in players if id(f) in linked_files]
+    if play:
+        (out / "players.txt").write_text("\n".join(play) + "\n", encoding="utf-8", newline="\n")
     (out / "gen_report.txt").write_text("\n".join(rep) + "\n", encoding="utf-8", newline="\n")
     print("\n".join(rep[:3]))
     print("crashed: %d, todo: %d, missing engine functions: %d, dynamic names: %d" % (len(failed), len(em.todos), len(em.missing_c), len(em.dyn_names)))

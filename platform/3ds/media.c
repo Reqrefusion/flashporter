@@ -271,7 +271,7 @@ static bool sound_playing(int sound)
 
 #define GIVE_AFTER_MS 500 /* after a sound's end the DSP has read its last sample for sure */
 #define MADE_IS_MUSIC_MS 10000
-int FlashMediaBackend_fromPcm(const int16_t *pcm, uint32_t samples, int channels, uint32_t rate, Number *lengthMs)
+int FlashMediaBackend_fromPcm(FlashPcmRead read, void *from, uint32_t samples, int channels, uint32_t rate, Number *lengthMs)
 {
 	*lengthMs = 0;
 	if (soundCount == 0) {
@@ -318,17 +318,20 @@ int FlashMediaBackend_fromPcm(const int16_t *pcm, uint32_t samples, int channels
 	}
 	s->rate = rate / step;
 	s->channels = (uint32_t)channels;
-	for (int c = 0; c < channels; c++) {
-		int16_t *to = (int16_t *)(void *)(s->data + (size_t)c * s->dataBytes);
-		if (step == 1 && channels == 1) {
-			memcpy(to, pcm, s->dataBytes);
-			continue;
-		}
-		for (uint32_t i = 0; i < s->samples; i++) {
-			int32_t sum = 0;
-			for (uint32_t k = 0; k < step; k++)
-				sum += pcm[(i * step + k) * (uint32_t)channels + (uint32_t)c];
-			to[i] = (int16_t)(sum / (int32_t)step);
+	enum { PART = 2048 };
+	static int16_t part[2 * PART];
+	for (uint32_t i = 0, n; i < s->samples; i += n) {
+		n = s->samples - i < PART / step ? s->samples - i : PART / step;
+		read(from, i * step, part, n * step);
+		for (int c = 0; c < channels; c++) {
+			int16_t *to = (int16_t *)(void *)(s->data + (size_t)c * s->dataBytes) + i;
+			const int16_t *in = part + c;
+			for (uint32_t j = 0; j < n; j++) {
+				int32_t sum = 0;
+				for (uint32_t k = 0; k < step; k++, in += channels)
+					sum += *in;
+				to[j] = (int16_t)(sum / (int32_t)step);
+			}
 		}
 	}
 	DSP_FlushDataCache(s->data, (u32)s->dataSize);

@@ -266,6 +266,11 @@ write a level you really reached. Put what is not verified into `status.notes`.
 * Assets are converted at build time (tools/port.py): pictures of up to 256 colours as palette files
   (loaded packed), every picture deflated (as3/bytes.c inflates it), sounds as DSP-ADPCM `.dsp` files at
   the DSP's own 32728 Hz, stereo kept (tools/dspadpcm; the console's DSP decodes them).
+* A game that computes its music from sound modules (.mod data, a player class of its own): `port.py assets` lets that
+  player compute each song once in the PC program (`--songs`) and keeps it as `romfs/_made/music/<CRC-32>.dsp`. as2c
+  knows the players by their shape (`tools/as2c/players.py`; add another library there, never a game). Without a PC
+  compiler or ffmpeg the game computes its songs on the console, which works but stands still meanwhile.
+* `PORT_JOBS=4` limits how many compilers run at once (tests too), for work beside a build.
 
 ### 7.1 Replacing a generated function for one game (port/ overrides)
 
@@ -599,3 +604,13 @@ Proof for all: the LEFT eye is the picture without 3D, pixel for pixel (compare 
 52. **What is enlarged is asked from the target, not from the source.** An enlarged text had one dot for each pixel of its glyphs
     and holes between them (Fear Less!'s "loaded 100%" in a sprite of scale 2; `flash/text.c`, test `T_TextGrown`). Look at the
     loading screen too, not only at the game.
+53. **A large piece of memory is the first thing that is missing.** LevelUp computes a song of 10 MB: the console stopped on
+    "out of memory" with 49 MB free, the largest hole 1 MB. A ByteArray of more than 512 KB is in pages of 256 KB now
+    (`as3/bytes.c reserve_pages`; its `data` is NULL then: read it with `As3Bytes_copyOut` / `As3Bytes_get`), and what finds no
+    place in the heap goes to linear memory before a collection is forced (`as3/as3gc.c`). Free memory says little: look at the
+    largest hole in runtime.log. A measurement on the PC proves nothing here, its memory never has holes.
+54. **What takes the original a second may take the console half a minute.** First ask whether the result is always the same:
+    then it is made on the PC, by the game's own code (the songs above: 88 ms instead of 16 s in eleven frames, Azahar 2026-12-04).
+55. **An untyped local costs a look-up at each use.** as2c gives it a type when all its values show one (`emit.py
+    type_null_locals`, `type_value_locals`). A hot loop in `translated/game/gen` that still has `dyn_...` or `Any` in it is work for
+    the translator, not for a hand edit.

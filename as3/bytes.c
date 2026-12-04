@@ -18,7 +18,7 @@ static void eof_error(void)
 
 void As3Bytes_init(As3Bytes *b)
 {
-	if (b->data == NULL) {
+	if (b->data == NULL && b->pages == NULL) {
 		b->data = as3_alloc_atomic(1); /* bytes hold no pointers: the collector does not read them */
 		b->data[0] = 0;
 		/* AMF3 once, when the ByteArray is made: a 0 set later is the program's AMF0 (F3DS-06), not "unset"
@@ -50,28 +50,159 @@ static void too_big(void)
 	as3_throw(as3_make_error("Error", "Error #1000: The system is out of memory.", 1000));
 }
 
-/* room for n bytes in all; the byte after the last stays 0 (toString / Embed text). Doubled while small, then
-   a quarter more: a song of 3 000 000 bytes asked for 4 MB in one piece beside the 2 MB it had (LevelUp on the
-   3DS, OUT OF MEMORY with 17 MB free in holes, 2026-12-04). The block is made bigger where it lies if malloc
-   can, else the old one is given back at once (as3_gc_grow: nobody else holds b->data) */
-#define DOUBLE_MAX 65536u
-#define QUARTER_MAX (1u << 20) /* from here on a sixteenth more: five bytes after a song of 5 MB asked for 6.2 MB */
-#define GIVE_BACK_MIN (1u << 20)
-static void reserve(As3Bytes *b, uint32_t n)
+/* PAGES. The heap's free memory is in pieces: Level Up!'s song (10 MB made sample by sample, then a SWF around it, as
+   large again) asked for 9.8 MB with 49 MB free, the largest piece of 1 MB (3DS, 2026-12-04). From PAGED_MIN on an
+   array is in pages of PAGE_BYTES: one with the collector's header is a superblock of its pool (256 KB), or fits a
+   hole of malloc's. A page is made when something is written in it; one that is not there is all 0. Growing copies
+   nothing. `data` is NULL then; `pages` has capacity / PAGE_BYTES places.
+   A smaller array, and the file of an [Embed], is one block as before. */
+#define PAGE_BYTES ((uint32_t)(256 * 1024 - 64))
+#define PAGED_MIN (512u * 1024u)
+
+/* where byte i is, and how many of `*n` from it on are in one piece; NULL: they are 0 (only to read) */
+static const char *piece(const As3Bytes *b, uint32_t i, uint32_t *n)
 {
-	As3Bytes_init(b);
-	if (n >= BYTES_MAX) {
-		too_big();
+	if (b->pages == NULL) {
+		return b->data + i;
 	}
-	if (n + 1 <= b->capacity) {
+	uint32_t page = i / PAGE_BYTES, off = i - page * PAGE_BYTES;
+	if (*n > PAGE_BYTES - off) {
+		*n = PAGE_BYTES - off;
+	}
+	return b->pages[page] != NULL ? b->pages[page] + off : NULL;
+}
+
+static char *piece_to_write(As3Bytes *b, uint32_t i, uint32_t *n)
+{
+	if (b->pages != NULL && b->pages[i / PAGE_BYTES] == NULL) {
+		char *page = as3_alloc_atomic(PAGE_BYTES);
+		b->pages[i / PAGE_BYTES] = page;
+	}
+	return (char *)(uintptr_t)piece(b, i, n);
+}
+
+void As3Bytes_copyOut(As3Bytes *b, uint32_t at, void *to, uint32_t n)
+{
+	for (char *out = to; n > 0;) {
+		uint32_t some = n;
+		const char *p = piece(b, at, &some);
+		if (p != NULL) {
+			memcpy(out, p, some);
+		} else {
+			memset(out, 0, some);
+		}
+		out += some, at += some, n -= some;
+	}
+}
+
+static void copy_in(As3Bytes *b, uint32_t at, const void *from, uint32_t n)
+{
+	for (const char *in = from; n > 0;) {
+		uint32_t some = n;
+		char *p = piece_to_write(b, at, &some);
+		memcpy(p, in, some);
+		in += some, at += some, n -= some;
+	}
+}
+
+/* n bytes of one array into another; or within one: as memmove */
+static void copy_between(As3Bytes *to, uint32_t toAt, As3Bytes *from, uint32_t at, uint32_t n)
+{
+	if (to == from && to->pages == NULL) {
+		memmove(to->data + toAt, to->data + at, n);
 		return;
 	}
+	if (to == from) {
+		char some[2048];
+		bool back = toAt > at; /* the last bytes first */
+		for (uint32_t done = 0; done < n;) {
+			uint32_t k = n - done < sizeof some ? n - done : (uint32_t)sizeof some, off = back ? n - done - k : done;
+			As3Bytes_copyOut(from, at + off, some, k);
+			copy_in(to, toAt + off, some, k);
+			done += k;
+		}
+		return;
+	}
+	while (n > 0) {
+		uint32_t some = n;
+		const char *p = piece(from, at, &some);
+		if (p != NULL) {
+			copy_in(to, toAt, p, some);
+		} else {
+			for (uint32_t k = 0; k < some;) {
+				uint32_t z = some - k;
+				char *q = piece_to_write(to, toAt + k, &z);
+				memset(q, 0, z);
+				k += z;
+			}
+		}
+		toAt += some, at += some, n -= some;
+	}
+}
+
+/* all the bytes in one block (a copy when it has pages): for a decompressor, a text */
+static char *flat(As3Bytes *b)
+{
+	As3Bytes_init(b);
+	if (b->pages == NULL) {
+		return b->data;
+	}
+	char *all = as3_alloc_atomic((size_t)b->length + 1);
+	As3Bytes_copyOut(b, 0, all, b->length);
+	return all;
+}
+
+const char *As3Bytes_text(As3Bytes *b)
+{
+	if (b->pages == NULL) {
+		b->textGiven = true; /* not a copy: this memory is not given back by hand */
+		return b->data;
+	}
+	return flat(b);
+}
+
+/* the memory of the one block goes back */
+static void data_gone(As3Bytes *b)
+{
+	char *old = b->data;
+	b->data = NULL;
+	if (!b->textGiven) {
+		as3_gc_drop(old);
+	}
+	b->textGiven = false;
+}
+
+static void reserve_pages(As3Bytes *b, uint32_t n)
+{
+	uint32_t have = b->pages != NULL ? b->capacity / PAGE_BYTES : 0, want = n / PAGE_BYTES + 1; /* (n + 1 bytes) */
+	uint32_t room = have * 2 > want ? have * 2 : want;
+	char **pages = as3_alloc(room * sizeof *pages);
+	if (b->pages != NULL) {
+		memcpy(pages, b->pages, have * sizeof *pages);
+		b->pages = pages;
+		b->capacity = room * PAGE_BYTES;
+		return;
+	}
+	As3Bytes old = *b; /* (on the stack: its block lives) */
+	b->data = NULL;
+	b->pages = pages;
+	b->capacity = room * PAGE_BYTES;
+	copy_in(b, 0, old.data, b->length);
+	b->data = old.data;
+	data_gone(b);
+}
+
+/* room for n bytes in all; the byte after the last stays 0 in one block (toString / Embed text). Doubled while small,
+   then a quarter more. The block is made bigger where it lies if malloc can, else the old one is given back at once
+   (as3_gc_grow: nobody else holds b->data) */
+#define DOUBLE_MAX 65536u
+static void reserve_flat(As3Bytes *b, uint32_t n)
+{
 	uint32_t cap = b->capacity ? b->capacity : 16;
 	while (cap < n + 1 && cap < DOUBLE_MAX)
 		cap *= 2;
 	if (cap < n + 1) {
-		uint32_t more = cap < QUARTER_MAX ? cap / 4u : cap / 16u;
-		cap = n + 1 > cap + more ? n + 1 : cap + more;
+		cap = n + 1 > cap + cap / 4u ? n + 1 : cap + cap / 4u;
 		cap = (cap + 4095u) & ~4095u;
 	}
 	if (b->textGiven) { /* a String has the old block: it stays */
@@ -86,18 +217,48 @@ static void reserve(As3Bytes *b, uint32_t n)
 	b->capacity = cap;
 }
 
+static void reserve(As3Bytes *b, uint32_t n)
+{
+	As3Bytes_init(b);
+	if (n >= BYTES_MAX) {
+		too_big();
+	}
+	if (n + 1 <= b->capacity) {
+		return;
+	}
+	if (b->pages != NULL || n + 1 > PAGED_MIN) {
+		reserve_pages(b, n);
+	} else {
+		reserve_flat(b, n);
+	}
+}
+
 void As3Bytes_set_length(As3Bytes *b, uint32_t length)
 {
-	if (length == 0 && b->capacity >= GIVE_BACK_MIN) { /* `wave.length = 0`: a large array's memory goes back */
+	if (length == 0 && b->pages != NULL) { /* `wave.length = 0`: a large array's memory goes back */
 		As3Bytes_clear(b);
 		return;
 	}
 	reserve(b, length);
-	if (length > b->length) {
-		memset(b->data + b->length, 0, length - b->length);
+	if (b->pages != NULL) {
+		for (uint32_t i = b->length, some; i < length; i += some) { /* what an earlier, longer array left there */
+			some = length - i;
+			char *p = (char *)(uintptr_t)piece(b, i, &some);
+			if (p != NULL) {
+				memset(p, 0, some);
+			}
+		}
+		for (uint32_t k = length / PAGE_BYTES + 1; k < b->capacity / PAGE_BYTES && k <= b->length / PAGE_BYTES; k++) {
+			as3_gc_drop(b->pages[k]); /* the pages past the end */
+			b->pages[k] = NULL;
+		}
+	} else {
+		if (length > b->length) {
+			memset(b->data + b->length, 0, length - b->length);
+		}
+		b->data[length] = 0;
 	}
 	b->length = length;
-	b->data[length] = 0;
 	if (b->position > length) {
 		b->position = length;
 	}
@@ -126,7 +287,12 @@ void As3Bytes_loadEmbedded(As3Bytes *b, const char *embedName)
 		long n = ftell(f);
 		fseek(f, 0, SEEK_SET);
 		if (n > 0) {
-			reserve(b, (uint32_t)n);
+			if (n >= (long)BYTES_MAX) {
+				too_big();
+			}
+			if ((uint32_t)n + 1 > b->capacity) {
+				reserve_flat(b, (uint32_t)n); /* one block, as large as the file is: often it is a text (As3Bytes_text) */
+			}
 			b->length = (uint32_t)fread(b->data, 1, (size_t)n, f);
 			b->data[b->length] = 0;
 		}
@@ -135,10 +301,8 @@ void As3Bytes_loadEmbedded(As3Bytes *b, const char *embedName)
 	}
 	const char *text = Embed_string(embedName); /* the engine's own lookup (letter case, .txt...) */
 	uint32_t n = text ? (uint32_t)strlen(text) : 0;
-	reserve(b, n);
-	memcpy(b->data, text ? text : "", n);
-	b->length = n;
-	b->data[n] = 0;
+	As3Bytes_set_length(b, n);
+	copy_in(b, 0, text ? text : "", n);
 }
 
 uint32_t As3Bytes_get_bytesAvailable(As3Bytes *b)
@@ -148,18 +312,33 @@ uint32_t As3Bytes_get_bytesAvailable(As3Bytes *b)
 
 int32_t As3Bytes_get(As3Bytes *b, int32_t index)
 {
-	return index >= 0 && (uint32_t)index < b->length ? (uint8_t)b->data[index] : 0;
+	AS3_SELF(b); /* Flash: TypeError #1009 */
+	if (index < 0 || (uint32_t)index >= b->length) {
+		return 0;
+	}
+	if (b->pages == NULL) {
+		return (uint8_t)b->data[index];
+	}
+	const char *page = b->pages[(uint32_t)index / PAGE_BYTES];
+	return page != NULL ? (uint8_t)page[(uint32_t)index % PAGE_BYTES] : 0;
 }
 
 void As3Bytes_set(As3Bytes *b, int32_t index, int32_t value)
 {
+	AS3_SELF(b); /* Flash: TypeError #1009 */
 	if (index < 0) {
 		return;
 	}
 	if ((uint32_t)index >= b->length) {
 		As3Bytes_set_length(b, (uint32_t)index + 1);
 	}
-	b->data[index] = (char)(value & 255);
+	if (b->pages == NULL) {
+		b->data[index] = (char)(value & 255);
+		return;
+	}
+	uint32_t one = 1;
+	char *p = piece_to_write(b, (uint32_t)index, &one);
+	*p = (char)(value & 255);
 }
 
 static bool little(const As3Bytes *b)
@@ -167,32 +346,40 @@ static bool little(const As3Bytes *b)
 	return b->endian != NULL && b->endian[0] == 'l';
 }
 
+/* the next n bytes (a copy when they are in two pages) */
 static const uint8_t *take(As3Bytes *b, uint32_t n)
 {
 	if (b->position > b->length || b->length - b->position < n) {
 		eof_error();
 		return NULL;
 	}
-	const uint8_t *p = (const uint8_t *)b->data + b->position;
+	uint32_t at = b->position, some = n;
 	b->position += n;
-	return p;
+	const char *p = n > 0 ? piece(b, at, &some) : "";
+	if (p == NULL || some < n) {
+		char *copy = as3_alloc_atomic(n);
+		As3Bytes_copyOut(b, at, copy, n);
+		p = copy;
+	}
+	return (const uint8_t *)p;
 }
 
-static void put(As3Bytes *b, const void *src, uint32_t n)
+/* room to write n bytes at the position: the array is as long then */
+static void make_room(As3Bytes *b, uint32_t n)
 {
 	if (n > BYTES_MAX || b->position > BYTES_MAX - n) {
 		too_big();
 	}
-	uint32_t end = b->position + n;
-	if (end > b->length) {
-		if (end >= b->capacity && end >= QUARTER_MAX && end < BYTES_MAX / 2) {
-			reserve(b, end + end / 16u); /* what is written on the end often goes on: five more bytes after a song of
-			                                5 MB written at once asked for a second block of 5.3 MB */
-		}
-		As3Bytes_set_length(b, end);
+	if (b->position + n > b->length) {
+		As3Bytes_set_length(b, b->position + n);
 	}
-	memcpy(b->data + b->position, src, n);
-	b->position = end;
+}
+
+static void put(As3Bytes *b, const void *src, uint32_t n)
+{
+	make_room(b, n);
+	copy_in(b, b->position, src, n);
+	b->position += n;
 }
 
 static uint32_t read_uint(As3Bytes *b, int size)
@@ -277,13 +464,16 @@ void As3Bytes_readBytes(As3Bytes *b, As3Bytes *bytes, uint32_t offset, uint32_t 
 	if (length > BYTES_MAX || offset > BYTES_MAX - length) {
 		too_big();
 	}
-	const uint8_t *p = take(b, length);
-	uint32_t from = (uint32_t)(p - (const uint8_t *)b->data); /* the target may be b itself: its block may move below */
+	if (b->position > b->length || b->length - b->position < length) {
+		eof_error();
+		return;
+	}
+	uint32_t from = b->position;
+	b->position += length;
 	if (offset + length > bytes->length) {
 		As3Bytes_set_length(bytes, offset + length);
 	}
-	/* memmove: b.readBytes(b, ...) copies within one block; p read again after the growth (code scan KS-44) */
-	memmove(bytes->data + offset, b->data + from, length);
+	copy_between(bytes, offset, b, from, length); /* (the target may be b itself: code scan KS-44) */
 }
 
 void As3Bytes_writeBoolean(As3Bytes *b, bool value) { uint8_t v = value ? 1 : 0; put(b, &v, 1); }
@@ -343,9 +533,9 @@ void As3Bytes_writeBytes(As3Bytes *b, As3Bytes *bytes, uint32_t offset, uint32_t
 	if (length == 0 || length > bytes->length - offset) { /* (offset + length could wrap around) */
 		length = bytes->length - offset;
 	}
-	char *copy = as3_alloc(length + 1); /* b and bytes may be the same */
-	memcpy(copy, bytes->data + offset, length);
-	put(b, copy, length);
+	make_room(b, length);
+	copy_between(b, b->position, bytes, offset, length); /* (b and bytes may be the same) */
+	b->position += length;
 }
 
 void As3Bytes_clear(As3Bytes *b)
@@ -353,13 +543,14 @@ void As3Bytes_clear(As3Bytes *b)
 	As3Bytes_init(b);
 	b->length = 0;
 	b->position = 0;
-	if (b->capacity > DOUBLE_MAX) { /* the memory goes back, as Flash's clear() does */
-		char *old = b->data;
-		b->data = NULL, b->capacity = 0;
-		if (!b->textGiven) {
-			as3_gc_drop(old);
-		}
-		b->textGiven = false;
+	if (b->pages != NULL) { /* the memory goes back, as Flash's clear() does */
+		for (uint32_t k = 0; k < b->capacity / PAGE_BYTES; k++)
+			as3_gc_drop(b->pages[k]);
+		b->pages = NULL, b->capacity = 0;
+		As3Bytes_init(b);
+	} else if (b->capacity > DOUBLE_MAX) {
+		data_gone(b);
+		b->capacity = 0;
 		As3Bytes_init(b);
 	}
 	b->data[0] = 0;
@@ -368,8 +559,7 @@ void As3Bytes_clear(As3Bytes *b)
 
 const char *As3Bytes_toString(As3Bytes *b)
 {
-	As3Bytes_init(b);
-	const char *s = b->data;
+	const char *s = flat(b);
 	/* a UTF-8 byte order mark is not part of the text (Flash) */
 	if (b->length >= 3 && (uint8_t)s[0] == 0xEF && (uint8_t)s[1] == 0xBB && (uint8_t)s[2] == 0xBF) {
 		s += 3;
@@ -630,9 +820,12 @@ static void amf_value(AmfWriter *w, Any v, int depth)
 		if (amf_object_ref(w, v)) {
 			return;
 		}
-		const As3Bytes *src = v.u.p;
-		amf_u29(b, (src->length << 1) | 1);
-		put(b, src->data, src->length);
+		As3Bytes *src = v.u.p;
+		uint32_t n = src->length;
+		amf_u29(b, (n << 1) | 1);
+		if (n > 0) {
+			As3Bytes_writeBytes(b, src, 0, n);
+		}
 		return;
 	}
 	amf_u8(b, AMF_OBJECT);
@@ -1125,10 +1318,8 @@ bool as3_inflate_into(const uint8_t *in, size_t inLen, uint8_t *out, size_t outL
 static void replace_data(As3Bytes *b, const uint8_t *data, uint32_t n)
 {
 	As3Bytes_set_length(b, 0);
-	reserve(b, n);
-	memcpy(b->data, data, n);
-	b->length = n;
-	b->data[n] = 0;
+	As3Bytes_set_length(b, n);
+	copy_in(b, 0, data, n);
 	b->position = 0;
 }
 
@@ -1136,7 +1327,7 @@ static void decompress(As3Bytes *b, bool zlib)
 {
 	As3Bytes_init(b);
 	Inflate s = {0};
-	s.in = (const uint8_t *)b->data;
+	s.in = (const uint8_t *)flat(b);
 	s.inLen = b->length;
 	if (zlib) {
 		s.inPos = 2; /* CMF, FLG */
@@ -1152,7 +1343,8 @@ static void compress_stored(As3Bytes *b, bool zlib)
 {
 	As3Bytes_init(b);
 	uint32_t n = b->length;
-	uint8_t *out = as3_alloc(n + n / 65535 * 5 + 16);
+	uint8_t *out = as3_alloc_atomic(n + n / 65535 * 5 + 16);
+	const char *in = flat(b);
 	uint32_t o = 0;
 	if (zlib) {
 		out[o++] = 0x78;
@@ -1164,14 +1356,14 @@ static void compress_stored(As3Bytes *b, bool zlib)
 		out[o++] = pos + len >= n ? 1 : 0;
 		out[o++] = (uint8_t)len, out[o++] = (uint8_t)(len >> 8);
 		out[o++] = (uint8_t)~len, out[o++] = (uint8_t)(~len >> 8);
-		memcpy(out + o, b->data + pos, len);
+		memcpy(out + o, in + pos, len);
 		o += len;
 		pos += len;
 	} while (pos < n);
 	if (zlib) {
 		uint32_t a = 1, c = 0;
 		for (uint32_t i = 0; i < n; i++) {
-			a = (a + (uint8_t)b->data[i]) % 65521;
+			a = (a + (uint8_t)in[i]) % 65521;
 			c = (c + a) % 65521;
 		}
 		uint32_t adler = c << 16 | a;

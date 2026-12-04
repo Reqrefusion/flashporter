@@ -32,6 +32,24 @@ int32_t SoundBackend_load(const char *embedName)
 	return id;
 }
 
+typedef struct PcmBytes {
+	As3Bytes *b;
+	uint32_t at;
+	int bits, channels;
+} PcmBytes;
+
+static void pcm_of_bytes(void *from, uint32_t first, int16_t *out, uint32_t samples)
+{
+	const PcmBytes *p = from;
+	uint32_t n = samples * (uint32_t)p->channels, at = first * (uint32_t)p->channels;
+	if (p->bits == 16) { /* little-endian, as the machines this runs on */
+		As3Bytes_copyOut(p->b, p->at + at * 2, out, n * 2);
+		return;
+	}
+	for (uint32_t i = 0; i < n; i++)
+		out[i] = (int16_t)((As3Bytes_get(p->b, (int32_t)(p->at + at + i)) - 128) * 256);
+}
+
 int32_t SoundBackend_fromBytes(As3Bytes *b, uint32_t at, uint32_t bytes, int32_t bits, int32_t channels, int32_t rate)
 {
 	if (b == NULL || at > b->length || (bits != 8 && bits != 16) || channels < 1 || channels > 2 || rate <= 0) {
@@ -44,36 +62,48 @@ int32_t SoundBackend_fromBytes(As3Bytes *b, uint32_t at, uint32_t bytes, int32_t
 	if (samples == 0) {
 		return -1;
 	}
-	const uint8_t *from = (const uint8_t *)b->data + at;
-	int16_t *made = NULL;
-	if (bits == 8 || ((uintptr_t)from & 1u) != 0) { /* (a 16-bit one at an odd place of the file) */
-		size_t n = (size_t)samples * (size_t)channels;
-		if (bits == 16) { /* one byte lower: the array's own memory, put back after the copy */
-			Number length = 0;
-			uint8_t *even = (uint8_t *)b->data + at - 1, keep = even[0];
-			memmove(even, from, n * 2);
-			int id = FlashMediaBackend_fromPcm((const int16_t *)(void *)even, samples, channels, (uint32_t)rate, &length);
-			memmove(even + 1, even, n * 2);
-			even[0] = keep;
-			if (id >= 0 && id < BACKEND_SOUNDS) {
-				backendLength[id] = length;
-			}
-			return id;
-		}
-		made = malloc(n * 2);
-		if (made == NULL) {
-			return -1;
-		}
-		for (size_t i = 0; i < n; i++)
-			made[i] = (int16_t)(((int)from[i] - 128) * 256);
-	}
+	PcmBytes from = {b, at, bits, channels};
 	Number length = 0;
-	int id = FlashMediaBackend_fromPcm(made != NULL ? made : (const int16_t *)(const void *)from, samples, channels, (uint32_t)rate, &length);
-	free(made);
+	int id = FlashMediaBackend_fromPcm(pcm_of_bytes, &from, samples, channels, (uint32_t)rate, &length);
 	if (id >= 0 && id < BACKEND_SOUNDS) {
 		backendLength[id] = length;
 	}
 	return id;
+}
+
+bool (*SoundBackend_skipSong)(uint32_t crc);
+
+static uint32_t crc_of(As3Bytes *b)
+{
+	uint32_t table[256], crc = ~0u;
+	for (uint32_t i = 0; i < 256; i++) {
+		uint32_t c = i;
+		for (int k = 0; k < 8; k++)
+			c = c & 1 ? 0xEDB88320u ^ (c >> 1) : c >> 1;
+		table[i] = c;
+	}
+	uint8_t part[1024];
+	for (uint32_t at = 0, n; at < b->length; at += n) {
+		n = b->length - at < sizeof part ? b->length - at : (uint32_t)sizeof part;
+		As3Bytes_copyOut(b, at, part, n);
+		for (uint32_t i = 0; i < n; i++)
+			crc = table[(crc ^ part[i]) & 255] ^ (crc >> 8);
+	}
+	return ~crc;
+}
+
+int32_t SoundBackend_prepared(As3Bytes *b)
+{
+	if (b == NULL || b->length == 0) {
+		return -1;
+	}
+	uint32_t crc = crc_of(b);
+	char name[40];
+	snprintf(name, sizeof name, "/_made/music/%08lx", (unsigned long)crc); /* "/music/": the Music setting */
+	if (SoundBackend_skipSong != NULL ? !SoundBackend_skipSong(crc) : !SoundBackend_exists(name)) {
+		return -1;
+	}
+	return SoundBackend_load(name);
 }
 
 /* Sound.load(URL): a file the game names that is not there is IOErrorEvent.IO_ERROR, not COMPLETE.

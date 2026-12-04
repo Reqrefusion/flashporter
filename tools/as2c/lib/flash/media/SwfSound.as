@@ -25,6 +25,16 @@ package flash.media
 				SoundChannel.start(voice, t);
 		}
 
+		// a module whose song port.py made ready (tools/as2c/players.py): played, true
+		public static function prepared(b:ByteArray, again:Boolean):Boolean
+		{
+			var id:int = SoundBackend.prepared(b);
+			if (id < 0)
+				return false;
+			new SwfSound(id, again ? 65534 : 0).start();
+			return true;
+		}
+
 		public function toString():String
 		{
 			return "sound of " + int(SoundBackend.length(_id) + 0.5) + " ms, again " + _loops;

@@ -25,6 +25,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -731,7 +732,7 @@ def assets_translated():
                  "files are left as they are)" % len(todo))
         dspenc_tool()  # built once, before the parallel jobs
         from concurrent.futures import ThreadPoolExecutor
-        with ThreadPoolExecutor(max_workers=os.cpu_count() or 4) as pool:
+        with ThreadPoolExecutor(max_workers=int(os.environ.get("PORT_JOBS") or os.cpu_count() or 4)) as pool:
             list(pool.map(lambda job: convert_audio_dsp(*job), todo))
         bad = [str(d.relative_to(ROMFS)) for s_, d in todo if not d.exists() or newer(s_, d)]
         if bad:
@@ -741,6 +742,7 @@ def assets_translated():
     for f, name in sound_jobs:
         if (ROMFS / (name + ".dsp")).exists():
             (ROMFS / (name + ".pcm")).unlink(missing_ok=True)
+    songs = module_songs(src, made_files)
     # a source file that is gone leaves no file in romfs: what the last run made from a source and this
     # run did not is removed (audit EKT-05, 2026-11-25). Only files of the manifest: fonts and the
     # license are made otherwise.
@@ -783,7 +785,63 @@ def assets_translated():
         if (ROOT / lic).exists():
             shutil.copy2(ROOT / lic, ROMFS / "LICENSE.txt")
             break
+    make_songs(songs)
     print("assets: %(images)d images, %(sounds)d sounds, %(text)d other files -> translated/romfs/" % counts)
+
+
+MODULE_MARK = re.compile(rb"M\.K\.|M!K!|FLT[48]|[2468]CHN|[1-3][0-9]C[HN]|CD81|OKTA")  # at byte 1080 of a ProTracker module
+
+
+def module_songs(src, made_files):
+    """The songs of a game that computes them from sound modules (tools/as2c/players.py: gen/players.txt names its
+    player): romfs/_made/music/<CRC-32 of the module>.dsp, which SoundBackend_prepared plays.
+    -> [(class, method, module file, .dsp)]: those not made yet"""
+    import zlib
+    players = TR / "game/gen/players.txt"
+    if not players.exists():
+        return []
+    todo = []
+    for line in players.read_text(encoding="utf-8").splitlines():
+        cls, method, source = line.split(" ", 2)
+        for f in sorted(src.rglob("*")):
+            if not f.is_file() or f.suffix.lower() in (".as", ".png", ".jpg", ".jpeg", ".gif", ".mp3", ".wav") or f.stat().st_size < 1084:
+                continue
+            with open(f, "rb") as fh:
+                head = fh.read(1084)
+            if MODULE_MARK.fullmatch(head[1080:]) is None:
+                continue
+            dst = ROMFS / "_made/music" / ("%08x.dsp" % zlib.crc32(f.read_bytes()))
+            made_files.add(dst)
+            if newer(f, dst) or newer(src / source, dst) or newer(ENG / "tools/dspadpcm/dspenc.c", dst):
+                todo.append((cls, method, f, dst))
+    return todo
+
+
+def make_songs(todo):
+    """module_songs' missing ones, computed by the game's own player in the PC program (host_main.c --songs). Without
+    a PC compiler the game computes them itself, as slowly as the console does"""
+    if not todo:
+        return
+    if host_compiler() is None or shutil.which("ffmpeg") is None:
+        print("  %d songs are not made ready (no PC compiler or no ffmpeg): the game computes them on the console" % len(todo))
+        return
+    print("  %d songs to compute with the game's own player, in the PC program" % len(todo))
+    cmd_host(None, False)
+    work = BUILD / "songs"
+    work.mkdir(parents=True, exist_ok=True)
+    jobs = [(cls, method, f, dst, work / (dst.stem + ".wav")) for cls, method, f, dst in todo]
+    for j in jobs:
+        j[4].unlink(missing_ok=True)
+    names = work / "songs.txt"
+    names.write_text("".join("%s\t%s\t%s\t%s\n" % (cls, method, f, wav) for cls, method, f, _d, wav in jobs), encoding="utf-8")
+    r = subprocess.run([str(host_exe()), "--assets", str(ROMFS), "--out", str(work), "--songs", str(names)], capture_output=True, text=True,
+                       errors="replace")
+    for _c, _m, f, dst, wav in jobs:
+        if wav.exists():
+            convert_audio_dsp(wav, dst)
+            wav.unlink()
+        else:
+            print("  no song from %s: the game computes it on the console. %s" % (f.name, (r.stderr or "").strip()[-300:]))
 
 
 # ---------------------------------------------------------------------------- host build
@@ -891,7 +949,7 @@ def compile_changed(pairs, command, how, book, env=None):
         return subprocess.run(command(*job), cwd=ROOT, env=env, capture_output=True, text=True, errors="replace")
 
     said, bad = [], []
-    with ThreadPoolExecutor(max_workers=os.cpu_count() or 4) as pool:
+    with ThreadPoolExecutor(max_workers=int(os.environ.get("PORT_JOBS") or os.cpu_count() or 4)) as pool:
         for (f, o), r in zip(todo, pool.map(one, todo)):
             said.append((r.stdout or "") + (r.stderr or ""))
             if r.returncode == 0:
