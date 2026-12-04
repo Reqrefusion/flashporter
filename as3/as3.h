@@ -115,7 +115,17 @@ static inline Number Math_atan2(Number y, Number x) { return atan2(y, x); }
 #define Array_NUMERIC 16u
 
 /* AS3 `%` on Number is fmod. */
-static inline Number as3_mod(Number a, Number b) { return fmod(a, b); }
+static inline Number as3_mod(Number a, Number b)
+{
+	/* two whole numbers > 0 (a tile's place in its sheet): no fmod, which the console computes bit by bit. 0 may be -0 */
+	if (a > 0 && a <= 4294967295.0 && b > 0 && b <= 4294967295.0) {
+		uint32_t x = (uint32_t)a, y = (uint32_t)b;
+		if ((Number)x == a && (Number)y == b) {
+			return (Number)(x % y);
+		}
+	}
+	return fmod(a, b);
+}
 /* a / b as a function call: for a constant 0 divisor, which C refuses at compile time */
 static inline Number as3_div(Number a, Number b) { return a / b; }
 

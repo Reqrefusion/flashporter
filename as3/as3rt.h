@@ -214,7 +214,7 @@ const char *any_superclassName(Any a); /* getQualifiedSuperclassName: null for O
 /* ---- numbers and strings ------------------------------------------------------------- */
 static inline bool as3_truthy(Number n) { return n != 0 && !isnan(n); }
 static inline bool as3_str_truthy(const char *s) { return s != NULL && s[0] != 0; }
-static inline int32_t as3_imod(int32_t a, int32_t b) { return b == 0 ? 0 : (int32_t)fmod((double)a, (double)b); }
+static inline int32_t as3_imod(int32_t a, int32_t b) { return b == 0 || b == -1 ? 0 : a % b; } /* INT_MIN % -1 is no C */
 static inline uint32_t as3_umod(uint32_t a, uint32_t b) { return b == 0 ? 0 : a % b; }
 /* String.length: characters (UTF-8 code points), not bytes. A long string's count is kept (as3rt.c
    as3_str_long_length): String positions are counted from the start every time, and a parser that reads
@@ -489,6 +489,8 @@ static inline uint32_t List_push(As3List *l, Any v)
 	}
 	return List_push_slow(l, v);
 }
+/* as2c push_numbers: row[i], row[i + 1]... up to n onto l while they are short numbers >= 0. -> the new i */
+uint32_t List_pushShorts(As3List *l, const As3List *row, uint32_t i, uint32_t n);
 uint32_t List_unshift(As3List *l, Any v);
 uint32_t List_pushAll(As3List *l, uint32_t n, const Any *items);
 uint32_t List_unshiftAll(As3List *l, uint32_t n, const Any *items);
@@ -510,6 +512,8 @@ As3List *List_reverse(As3List *l);
 As3List *List_sort(As3List *l, int argc, ...);   /* no arguments: as strings; Array.NUMERIC (16): as numbers */
 As3List *List_sortOn(As3List *l, int argc, ...); /* sortOn("field", options) */
 As3List *as3_str_split(const char *s, const char *sep, int32_t limit);
+/* as2c split_numbers: the numbers of the pieces of s.split(sep); sep: one character, no digit, sign or space */
+As3List *as3_split_nums(Any s, const char *sep, const As3Class *scope);
 As3List *as3_str_split1(const char *s);
 
 /* LIST_INTS(list): `const int32_t *, uint32_t` for engine functions that take an int array */

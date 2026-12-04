@@ -2244,6 +2244,8 @@ class Emitter:
     def x_Call_inner(self, n):
         callee = n.callee
         w = self.w
+        if getattr(n, "numbers", False):  # split_numbers
+            return E("as3_split_nums(%s, %s, %s)" % (self.conv(self.expr(callee.object), "*", "Any"), cstr(n.args[0].value), self.scope_c()), "Array")
         if callee.kind == "Member":
             callee.is_callee = True  # list.appendChild(x) is a method of the list, not its children (x_Member)
         if callee.kind == "Member" and callee.name in self.REGEXP_STRING_METHODS and n.args and self.lib_regexp() \
@@ -3045,11 +3047,77 @@ class Emitter:
                 n = decls[name][0][0]
                 n.by_value = getattr(n, "by_value", ()) + (name,)
 
+    def split_numbers(self, node):
+        """A local Array that only ever is `text.split(",")` (or null) and is only read as `uint(a[i])`, int or
+        Number, and `a.length`: the rows of a tile map's CSV in every Flixel. The program never sees the pieces, so
+        split gives their numbers at once (as3rt.h as3_split_nums; T_MapNumbers). Snailiad's four maps, 2.5 MB,
+        were most of its 11 s world setup on the 3DS (2026-12-04)."""
+        calls, bad = {}, set()
+        declared = set()
+
+        def value(name, v):
+            if v.kind == "Call" and v.callee.kind == "Member" and v.callee.name == "split" and len(v.args) == 1 \
+                    and v.args[0].kind == "Str" and v.args[0].value in (",", ";", "|", ":", "\t"):
+                calls.setdefault(name, []).append(v)
+                walk(v.callee.object, False)
+            else:
+                if v.kind != "Null":
+                    bad.add(name)
+                walk(v, False)
+
+        def walk(n, inner):
+            if isinstance(n, (list, tuple)):
+                for v in n:
+                    walk(v, inner)
+                return
+            if not isinstance(n, Node):
+                return
+            if n.kind in ("FunctionExpr", "LocalFunction", "Function"):
+                inner = True
+            if n.kind == "Name":
+                bad.add(n.name)  # any use but the ones below
+                return
+            if not inner:
+                if n.kind == "VarDecl":
+                    for name, typ, init in n.decls:
+                        declared.add(name)
+                        if typ != "Array":
+                            bad.add(name)
+                            walk(init, inner)
+                        elif init is not None:
+                            value(name, init)
+                    return
+                if n.kind == "ForIn" and n.decl is not None:
+                    bad.update(d[0] for d in n.decl.decls)
+                if n.kind == "Expr" and n.expr.kind == "Assign" and n.expr.op == "=" and n.expr.target.kind == "Name":
+                    value(n.expr.target.name, n.expr.value)
+                    return
+                if n.kind in ("Assign", "Postfix", "Unary"):
+                    t = n.target if n.kind == "Assign" else n.value
+                    if t.kind == "Member" and t.object.kind == "Name":
+                        bad.add(t.object.name)
+                if n.kind == "Call" and n.callee.kind == "Name" and n.callee.name in ("uint", "int", "Number") and len(n.args) == 1 \
+                        and n.args[0].kind == "Index" and n.args[0].object.kind == "Name":
+                    walk(n.callee, inner)
+                    walk(n.args[0].index, inner)
+                    return
+                if n.kind == "Member" and n.name == "length" and n.object.kind == "Name":
+                    return
+            for v in n.__dict__.values():
+                walk(v, inner)
+        walk(node, False)
+        if not {"uint", "int", "Number"} & declared:
+            for name in (set(calls) & declared) - bad:
+                if self.lookup_local(name) is None:
+                    for c in calls[name]:
+                        c.numbers = True
+
     def hoist_vars(self, node):
         """AS3 `var` belongs to the whole function, wherever it is written: a variable can be used
         above its declaration (it is 0 / null / NaN there). Declare all of them first."""
         self.type_null_locals(node)
         self.type_value_locals(node)
+        self.split_numbers(node)
         def walk(n):
             if isinstance(n, Node):
                 if n.kind in ("FunctionExpr", "LocalFunction"):
@@ -3165,7 +3233,7 @@ class Emitter:
         body = self.block_lines(n.body, ind + "\t")
         self.scopes.pop()
         if not cpre:
-            body = self.name_search(c, body, ind + "\t") + body
+            body = self.name_search(c, body, ind + "\t") + self.push_numbers(c, body, ind + "\t") + body
         return self.end_label(out + body, ind, info)
 
     def name_search(self, cond, body, ind):
@@ -3188,6 +3256,28 @@ class Emitter:
         scope, lst, name, key = f.groups()
         return ["%s%s = List_seek_in(%s, %s, %s, %s, %s, %s);" % (ind, i, scope, lst, i, n, name, key),
                 "%sif (!(%s))" % (ind, cond), ind + "\tbreak;"]
+
+    def push_numbers(self, cond, body, ind):
+        """`while (i < n) data.push(uint(row[i++]));`, also with i++ as a statement of its own: the items that are
+        short whole numbers already are copied in one call (as3rt.h List_pushShorts), the loop does the rest.
+        Returns the lines to put before the body, or []."""
+        m = re.match(r"(\w+) < ((?:self->)?\w+)$", cond)
+        if m is None or not 1 <= len(body) <= 2 or not body[0].startswith(ind + "List_push("):
+            return []
+        i, n = m.groups()
+        f = re.match(re.escape(ind) + r"List_push\((AS3_NN\(As3List \*, .*?\)), any_num\(AS3_U?INT\(any_to_num\((.*)\)\)\)\);$", body[0])
+        if f is None:
+            return []
+        to, item = f.groups()
+        if len(body) == 1:
+            g = re.match(r"\((\w+) = (\w+), (\w+) = %s\+\+, List_get\(\1, (?:\(int32_t\)\(\3\)|\3)\)\)$" % i, item)
+            row = g and g.group(2)
+        else:
+            g = re.match(r"List_get\((\w+), (?:\(int32_t\)\(%s\)|%s)\)$" % (i, i), item)
+            row = g and body[1] == "%s%s++;" % (ind, i) and g.group(1)
+        if not row or re.search(r"[^\w\s*>()-]|\w+\(\w", to.replace("AS3_NN(As3List *, ", "", 1)):
+            return []  # only a variable or a field of the object
+        return ["%s%s = List_pushShorts(%s, %s, %s, %s);" % (ind, i, to, row, i, n), "%sif (!(%s)) {" % (ind, cond), ind + "\tbreak;", ind + "}"]
 
     def s_DoWhile(self, n, ind):
         info = self.begin_label(n)

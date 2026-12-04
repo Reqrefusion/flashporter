@@ -2087,6 +2087,81 @@ static const char *split_small_number(const char *p, size_t n)
 	return v < SMALL_NUMS ? small_num_str(v) : NULL;
 }
 
+/* as3rt.h: a row of a tile map's CSV, without a String or an item of 8 bytes for each piece */
+As3List *as3_split_nums(Any s, const char *sep, const As3Class *scope)
+{
+	if (s.tag != ANY_T_STR || s.u.s == NULL) { /* null, or an object with a split of its own */
+		return any_to_obj(dyn_callv_in(scope, s, "split", 1, (Any[]){any_str(sep)}));
+	}
+	static int16_t *row; /* the pieces so far (malloc: no block) */
+	static uint32_t room;
+	uint32_t n = 0;
+	for (const char *p = s.u.s;; p++) {
+		bool minus = *p == '-';
+		const char *q = p + minus, *digits = q;
+		int32_t v = 0;
+		while ((unsigned)(*q - '0') <= 9u && q - digits < 5)
+			v = v * 10 + (*q++ - '0');
+		if (*q == '\r' && (q[1] == 0 || q[1] == *sep)) { /* a line of a Windows file: Number() drops the space */
+			q++;
+		}
+		bool is = (*q == 0 || *q == *sep) && v <= 32767 && !(minus && v == 0); /* a short whole number ("" is 0) */
+		if (is && n == room) {
+			uint32_t more = room ? room * 2 : 1024;
+			int16_t *r = realloc(row, more * sizeof *row);
+			if (r != NULL) {
+				row = r, room = more;
+			} else {
+				is = false;
+			}
+		}
+		if (!is) { /* every piece as the program would read it */
+			As3List *pieces = as3_str_split(s.u.s, sep, INT32_MAX), *out = List_new();
+			for (uint32_t i = 0; i < pieces->length; i++)
+				List_push(out, any_num(any_to_num(List_get(pieces, (int32_t)i))));
+			return out;
+		}
+		row[n++] = (int16_t)(minus ? -v : v);
+		p = q;
+		if (*p == 0) {
+			break;
+		}
+	}
+	As3List *out = List_new();
+	out->compact = 1;
+	list_reserve_to(out, n, true);
+	memcpy(out->items, row, n * sizeof *row);
+	out->length = n;
+	return out;
+}
+
+uint32_t List_pushShorts(As3List *l, const As3List *row, uint32_t i, uint32_t n)
+{
+	if (row == NULL || !row->compact || row->vector || row == l || l->vector || l->source != NULL) {
+		return i;
+	}
+	if (n > row->length) {
+		n = row->length;
+	}
+	const int16_t *from = (const int16_t *)(const void *)row->items;
+	uint32_t end = i;
+	while (end < n && from[end] >= 0)
+		end++;
+	if (end <= i) {
+		return i;
+	}
+	if (l->items == NULL && l->length == 0) {
+		l->compact = 1;
+	}
+	if (!l->compact) {
+		return i;
+	}
+	list_reserve(l, l->length + (end - i));
+	memcpy((int16_t *)(void *)l->items + l->length, from + i, (end - i) * sizeof *from);
+	l->length += end - i;
+	return end;
+}
+
 /* s.split() without a separator: [s] (code scan KS-13) */
 As3List *as3_str_split1(const char *s)
 {
