@@ -352,16 +352,22 @@ with one depth for each layer a tree is a sticker on the floor. Two general part
 
 **One picture in relief** (`Relief_picture` in `platform/common/relief.h`, any kind of game): a large painted picture, or the
 frames of an animation, has a depth 0 (far) .. 7 (near) for every pixel. Examples: `snailiad-3ds/port` (the story, the endings),
-`fearless-3ds/port` (the title's forest and house, the good end).
+`fearless-3ds/port` (the title's forest and house, the good end), and the shortest ones: `blockscometh-3ds/port` (title, credits),
+`levelup-3ds/port` (the story), `robotwantskitty-3ds/port` (the end), `kingdomgen-3ds/port` and `anodyne-3ds/port` (the titles).
 
 1. `port/make_depth.py` gives iw3 the picture as the game shows it, with what lies behind it, and makes the table:
    `relief.picture_levels(frames, depths)` cuts the soft depth map along the lines of the drawing. Look at
-   `relief.show_levels(...)` before you go on: a wrong step is easier to see there than in the game.
+   `relief.show_levels(...)` before you go on: a wrong step is easier to see there than in the game. For pictures that need
+   nothing special `relief.picture_table(...)` does all of it. Its `flat` is for signs and letters: one depth, or the letters
+   bend. A drawing with smooth edges (not pixel art) needs `least=7, rim=2`, or its outlines leave rows of dots behind.
 2. In `port/common`, around the sprite's own draw: `Relief_picture(table, name, frame, w, h, shift)`, the draw, `Stereo_lie()`.
    `shift[8]` is the shift of each step in pixels with the slider at its end, the farthest first, at most 8.
 3. The left eye is the game's own draw. The right eye gets a picture of its own, made once for each frame and kept (eight of
    them): fades, colours and scale work. The sprite's frame must have the size w x h; another size is drawn flat.
 4. What is drawn over the picture must be nearer than its nearest step, what is drawn under it farther than its farthest.
+5. A dark thing in a dark scene sinks into what is behind it (Fear Less!'s monster over the bed: only its head came out).
+   Cut it out, show it to the model `relief.alone(frame, mask, tones)` in lighter greys, and give it steps of its own with
+   `relief.things_levels(frames, [(masks, depths, farthest, nearest), ...])`: walls, monster, bed.
 
 It is for large pictures with painted depth. A sprite of 30 pixels has none that the model can see; flat silhouettes neither
 (the strips of forest in Fear Less!'s run): their layers are enough.

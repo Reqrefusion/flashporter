@@ -18,7 +18,8 @@ The rest is for a game's own script (anodyne-3ds/port/make_heights.py is the exa
 ONE PICTURE (a painted scene, an ending, the frames of an animation) has no rooms that vote: the model sees the scene as the
 player does, with what lies behind and before it, and picture_levels() cuts the depth into 8 steps along the picture's own
 lines (Relief_picture shows it; examples: snailiad-3ds/port/make_depth.py, fearless-3ds/port/make_depth.py). Look at the
-steps (show_levels) before you believe them.
+steps (show_levels) before you believe them. A thing that sinks into what is behind it (a black monster in a dark room) is
+cut out, shown to the model alone() and lit, and gets steps of its own: things_levels().
 
 iw3 is looked for in the variable IW3, then in %LOCALAPPDATA%\\Programs\\iw3."""
 import os
@@ -138,15 +139,17 @@ def whole(L, least=3):
         for _ in range(2):
             cuts = [0, *(np.flatnonzero(np.diff(row)) + 1), len(row)]
             for a, b in zip(cuts, cuts[1:]):
-                if b - a >= least or a == 0 or b == len(row):
+                if b - a >= max(least, 3) or a == 0 or b == len(row):
                     continue
                 l, r = row[a - 1], row[b]
+                if b - a >= 3 and row[a] >= min(l, r):  # (a wider `least` is for gaps, not for the steps of a slope)
+                    continue
                 if row[a] < max(l, r):
                     row[a:b] = min(l, r) if row[a] < min(l, r) else max(l, r)
     return L
 
 
-def sharp(L, colour, steps=8):
+def sharp(L, colour, steps=8, least=3):
     """the model's edges are soft and a few pixels off, pixel art's are not: every pixel takes the step most of the pixels of
     its own colour around it have; a thin dark line between two things belongs to the nearer one"""
     for _ in range(2):
@@ -161,13 +164,57 @@ def sharp(L, colour, steps=8):
         own += ((c == colour).all(-1) & (l <= L))
         near = np.maximum(near, l)
     line = (own <= 10) & (colour[..., :3].astype(int).sum(-1) < 120)
-    return whole(np.where(line, near, L))
+    return whole(np.where(line, near, L), least)
 
 
-def picture_levels(frames, depths, even=0.5):
+def alone(frame, mask, tones=None):
+    """the picture for the model of one thing cut out of its frame (mask), before a light ground. A dark thing in a dark room has
+    no depth for the model; by itself and lit it has: tones {0xRRGGBB: grey 0 .. 255} repaints its colours"""
+    f = np.asarray(frame).astype(int)
+    c, out = f[..., 0] << 16 | f[..., 1] << 8 | f[..., 2], np.where(mask[..., None], f[..., :3], 225)
+    for k, grey in (tones or {}).items():
+        out[mask & (c == k)] = grey
+    return Image.fromarray(out.astype(np.uint8))
+
+
+def picture_levels(frames, depths, even=0.5, least=3, rim=0):
     """the steps of a picture (or of the frames of an animation, all of them one scale): frames RGBA [h][w][4], depths [h][w].
     even: 0 the model's own distances, 1 every step as large an area as the others"""
     frames = [np.asarray(f).astype(int) for f in frames]
+    return things_levels(frames, [([f[..., 3] > 127 for f in frames], depths, 0, 7)], even, least, rim)
+
+
+def things_levels(frames, things, even=0.5, least=3, rim=0):
+    """the same for a picture of several things, each with its own depth maps and its own steps, so that one never sinks into
+    another: things = [(a mask for each frame, a depth map for each frame, the farthest step, the nearest step)]. The masks of
+    a frame do not overlap. A thing's depth maps may come from a picture of it alone(). least: as wide must a gap between two
+    near things be (see whole). Make it the largest shift between two neighbours: a narrower gap closes in the right eye, and
+    the edge of a thing is smeared over the place where it was. rim: for drawings with smooth edges (not pixel art): a thing takes
+    so many pixels around it with it, or the pale half of its outline stays behind as a row of dots"""
+    frames = [np.asarray(f).astype(int) for f in frames]
+    whose, level = [np.zeros(f.shape[:2], int) for f in frames], [np.zeros(f.shape[:2], int) for f in frames]
+    for number, (masks, depths, far, near) in enumerate(things):
+        own = [np.where(m[..., None], f, 0) for f, m in zip(frames, masks)]
+        for L, l, who, m in zip(level, steps_of(own, depths, even, near - far + 1), whose, masks):
+            at = m | (number == 0)  # what is empty has the first thing's
+            L[at], who[at] = l[at] + far, number
+    out = []
+    for L, f, who in zip(level, frames, whose):
+        solid = f[..., 3] > 127
+        for _ in range(12):  # beside the picture its edge goes on (what is empty moves with it)
+            for _y, _x, (l, s) in ((y, x, (q[..., 0], q[..., 1])) for y, x, q in around(np.stack([L, solid], -1), 1)):
+                take = ~solid & (s > 0)
+                L, solid = np.where(take, l, L), solid | take
+        L = sharp(L, np.concatenate([f, who[..., None]], -1), least=least)
+        for _ in range(rim):
+            near = np.max([l for _y, _x, l in around(L, 1)], 0)
+            L = np.where(near >= L + 2, near, L)
+        out.append(whole(L, least) if rim else L)
+    return np.stack(out)
+
+
+def steps_of(frames, depths, even, steps):
+    """the depth maps of one thing as steps 0 .. steps - 1 (what is empty in its frames means nothing)"""
     D = [np.asarray(d).astype(float) for d in depths]
     for i in range(1, len(D)):  # a model gives each picture its own zero and scale: those of the first, where nothing changed
         same = (frames[i] == frames[0]).all(-1) & (frames[0][..., 3] > 127)
@@ -184,14 +231,30 @@ def picture_levels(frames, depths, even=0.5):
     out = []
     for d, f in zip(D, frames):
         t = (1 - even) * np.clip((d - lo) / max(hi - lo, 1e-6), 0, 1) + even * np.interp(d, ranks + np.arange(201) * 1e-9, np.linspace(0, 1, 201))
-        L = np.clip((t * 8).astype(int), 0, 7)
-        solid = f[..., 3] > 127
-        for _ in range(12):  # beside the picture its edge goes on (what is empty moves with it)
-            for _y, _x, (l, s) in ((y, x, (q[..., 0], q[..., 1])) for y, x, q in around(np.stack([L, solid], -1), 1)):
-                take = ~solid & (s > 0)
-                L, solid = np.where(take, l, L), solid | take
-        out.append(sharp(L, f))
-    return np.stack(out)
+        out.append(np.clip((t * steps).astype(int), 0, steps - 1))
+    return out
+
+
+def picture_table(work, pictures, path, name, comment, flat=None, **how):
+    """all of it for pictures that need nothing special: pictures = {name: RGBA picture, or (picture, the scene as the player sees
+    it)}. The depth maps stay in the folder work (delete it to make them again), and the steps to look at. flat: {name: [masks]}, what
+    is flat in itself (a sign, the letters of a name) has one depth, or its letters would bend. how: for picture_levels"""
+    work, scenes = Path(work), {}
+    (work / "pictures").mkdir(parents=True, exist_ok=True)
+    for k, v in pictures.items():
+        pictures[k], scenes[k] = v if isinstance(v, tuple) else (v, v)
+        scenes[k].convert("RGB").save(work / "pictures" / (k + ".png"))
+    if not (work / "maps").exists():
+        depth_maps(work / "pictures", work / "maps")
+    out = []
+    for k, im in pictures.items():
+        depth = np.load(work / "maps" / (k + ".npy"))
+        for mask in (flat or {}).get(k, ()):
+            depth[mask] = np.median(depth[mask])
+        L = picture_levels([im], [depth], **how)
+        show_levels(work / (k + "_steps.png"), [im], L)
+        out.append((k, L))
+    write_c(path, name, out, comment + "\n   GENERATED by port/make_depth.py from iw3's depth maps: do not edit. */")
 
 
 def show_levels(path, frames, L):

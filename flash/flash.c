@@ -1871,10 +1871,12 @@ static void relief_shift(const uint32_t *c, const uint8_t *l, int32_t w, const i
 		}
 		x = end;
 	}
+	/* beyond its sides the ground goes on, mirrored too, but not what stands near the side before it */
+	uint8_t side = (uint8_t)(l[0] | (c[0] >> 24 ? 8 : 0)), other = (uint8_t)(l[w - 1] | (c[w - 1] >> 24 ? 8 : 0));
 	for (int32_t k = 0; k < first; k++)
-		out[first - 1 - k] = left ? out[first + k <= last ? first + k : last] : 0;
+		out[first - 1 - k] = !left ? 0 : first + k <= last && near[first + k] == side ? out[first + k] : c[0];
 	for (int32_t k = 0; last + 1 + k < full; k++)
-		out[last + 1 + k] = right ? out[last - k >= first ? last - k : first] : 0;
+		out[last + 1 + k] = !right ? 0 : last - k >= first && near[last - k] == other ? out[last - k] : c[w - 1];
 }
 
 static bool relief_make(const BitmapData *source, struct ReliefKept *k)

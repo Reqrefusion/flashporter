@@ -3358,6 +3358,14 @@ static As3Xml *xml_element(const char **pp, XmlNames *known)
 			p = e ? e + 3 : p + strlen(p);
 			continue;
 		}
+		/* a comment may be the last thing in its element, or have text after it. Skipped by xml_element, which wants an element
+		   next, the closing tag was read as one and the whole rest stood a level too deep (Level Up!: 4 of 39 scenes) */
+		bool comment = strncmp(p, "<!--", 4) == 0;
+		if (comment || strncmp(p, "<?", 2) == 0) {
+			const char *e = strstr(p, comment ? "-->" : "?>");
+			p = e ? e + (comment ? 3 : 2) : p + strlen(p);
+			continue;
+		}
 		As3Xml *child = xml_element(&p, known);
 		if (child == NULL) {
 			break;

@@ -1443,7 +1443,7 @@ def write_main(tests):
     # game's own draw; the right eye has every step at its shift, the nearer over the farther, and no hole: also while it fades,
     # with the slider half way, with another frame of the sheet, and at the side of the canvas, which it fills to the edge
     lines += ["\tif (strcmp(argv[1], \"@stereo_picture\") == 0) {",
-              "\t\tstatic BitmapData *b[5]; as3_gc_set_stack_base((const char *)&stackBase + 256); host_gc_roots(); as3_gc_add_root(b, sizeof b); as3_gc_enabled = true;",
+              "\t\tstatic BitmapData *b[6]; as3_gc_set_stack_base((const char *)&stackBase + 256); host_gc_roots(); as3_gc_add_root(b, sizeof b); as3_gc_enabled = true;",
               "\t\tconst int W = 160, H = 120; int bad = 0; Matrix one = {1, 0, 0, 1, 0, 0}; Gpu_autoSurfaces = true;",
               "\t\tBitmapData *screen = b[0] = BitmapData_new(W, H, false, 0xFF000000u), *right = b[1] = BitmapData_new(W, H, false, 0xFF000000u), *c = b[2] = BitmapData_new(W, H, true, 0xFF000000u), *small = b[3] = BitmapData_new(60, 20, true, 0xFF0000FFu), *wide = b[4] = BitmapData_new(W, 20, true, 0xFF0000FFu);",
               "\t\tBitmapData_pixelsNow(screen); BitmapData_pixelsNow(right); BitmapData_pixelsNow(small); BitmapData_pixelsNow(wide); Gpu_stageBitmap(c);",
@@ -1453,7 +1453,10 @@ def write_main(tests):
               "\t\tfor (int k = 0; k < 2; k++) { int w = k ? W : 60, from = k ? 80 : 24, n = 2 * w * 20; uint8_t *out = k ? near160 : near60; at = 0;",
               "\t\t\tfor (int i = 0; i < n; i++) L[i] = i >= w * 20 ? (i % w >= 10 ? 7 : 0) : i % w >= from && i % w < from + 12 ? 7 : 0;",
               "\t\t\tfor (int i = 0; i < n;) { int e = i; while (e < n && L[e] == L[i] && e - i < 32) e++; out[at++] = (uint8_t)((e - i - 1) << 3 | L[i]); i = e; } }",
-              "\t\tconst ReliefRuns sheets[] = {{\"small\", 2, near60}, {\"wide\", 2, near160}, {NULL, 0, NULL}};",
+              "\t\t/* near the side of the canvas something stands before the ground (2026-12-04): the ground goes on beyond the side, not the thing */",
+              "\t\tBitmapData *side = b[5] = BitmapData_new(W, 6, true, 0xFF0000FFu); BitmapData_pixelsNow(side); BitmapData_fillRect(side, Rectangle_new(5, 0, 8, 6), 0xFF00FF00u); static uint8_t nearSide[60]; at = 0;",
+              "\t\tfor (int y = 0; y < 6; y++) { nearSide[at++] = 4 << 3 | 0; for (int x = 5; x < W; x += 32) nearSide[at++] = (uint8_t)((W - x < 32 ? W - x - 1 : 31) << 3 | 7); }",
+              "\t\tconst ReliefRuns sheets[] = {{\"small\", 2, near60}, {\"wide\", 2, near160}, {\"side\", 1, nearSide}, {NULL, 0, NULL}};",
               "\t\tStereo_maxShift = 8; if (Relief_picture(sheets, \"no\", 0, 60, 20, shift) || Relief_picture(sheets, \"small\", 2, 60, 20, shift) || Stereo_hasPicture()) return 1;",
               "\t\tfor (int f = 1; f <= 48; f++) {",
               "\t\t\tint way = f / 12; /* 0 plain, 1 fading, 2 the slider half way, 3 the second frame */ int far = way == 2 ? 2 : 4; Stereo_maxShift = way == 2 ? 4 : 8;",
@@ -1461,6 +1464,7 @@ def write_main(tests):
               "\t\t\tColorTransform fade = ColorTransform_new(1, 1, 1, way == 1 ? 0.25 + f % 12 * 0.05 : 1, 0, 0, 0, 0); Matrix to = {1, 0, 0, 1, 20, 30};",
               "\t\t\tRelief_picture(sheets, \"small\", way == 3, 60, 20, shift); BitmapData_draw(c, small, &to, way == 1 ? &fade : NULL, NULL, NULL, false); Stereo_lie();",
               "\t\t\tRelief_picture(sheets, \"wide\", way == 3, W, 20, shift); BitmapData_copyPixels(c, wide, Rectangle_new(0, 0, W, 20), Point_new(0, 60), true); Stereo_lie();",
+              "\t\t\tRelief_picture(sheets, \"side\", 0, W, 6, shift); BitmapData_copyPixels(c, side, Rectangle_new(0, 0, W, 6), Point_new(0, 112), true); Stereo_lie();",
               "\t\t\tBitmapData_copyPixels(c, small, Rectangle_new(0, 0, 60, 20), Point_new(20, 90), true); /* (after Stereo_lie: flat) */",
               "\t\t\tBitmapData_draw(screen, c, &one, NULL, NULL, NULL, false); Gpu_recording = false;",
               "\t\t\tGpu_playSoftwareView(&Gpu_list, screen, NULL, false, true); BitmapData_fillRect(right, Rectangle_new(0, 0, W, H), 0xFF000000u); Gpu_playSoftware(&Gpu_list, right, true);",
@@ -1470,6 +1474,7 @@ def write_main(tests):
               "\t\t\t\tif (y >= 30 && y < 50) want = x >= 44 && x < 56 ? green : x >= 20 + dx && x < 80 + (way == 3 ? 0 : dx) ? blue : want; /* (the green block has the shift 0) */",
               "\t\t\t\tif (y >= 60 && y < 80) want = x >= 80 && x < 92 ? 0xFF00FF00u : 0xFF0000FFu; /* from side to side */",
               "\t\t\t\tif (y >= 90 && y < 110) want = x >= 44 && x < 56 ? 0xFF00FF00u : x >= 20 && x < 80 ? 0xFF0000FFu : want;",
+              "\t\t\t\tif (y >= 112 && y < 118) want = x >= 5 && x < 13 ? 0xFF00FF00u : 0xFF0000FFu;",
               "\t\t\t\tif (is != want && bad++ < 8) printf(\"frame %d, eye %d, %d %d: %08x, not %08x\\n\", f, eye, x, y, (unsigned)is, (unsigned)want); }",
               "\t\t}", "\t\tprintf(\"%d wrong\\n\", bad);", "\t\tif (bad) return 1;", "\t\tprintf(\"ok\\n\");", "\t\treturn 0;", "\t}"]
     # platform/common/relief.c (2026-12-04): a map whose tiles have a height. The left eye is the plain map, pixel for pixel,
@@ -2326,6 +2331,33 @@ def tools_check():
     return problems
 
 
+def depth_test():
+    """tools/relief.py things_levels, alone, whole (2026-12-04, Fear Less!'s monster): a thing as dark as the wall behind it keeps
+    the steps it was given, though the depth map and the colours say the same for both; a gap too narrow for the shift closes"""
+    try:
+        import numpy as np
+        sys.path.insert(0, str(ENGINE / "tools"))
+        import relief
+    except ImportError:
+        return None
+    bad, frame = [], np.zeros((40, 60, 4), int)
+    frame[...] = (48, 48, 60, 255)
+    thing = np.zeros((40, 60), bool)
+    thing[10:30, 20:40] = True
+    slope = np.tile(np.arange(60.0), (40, 1))
+    L = relief.things_levels([frame], [([~thing], [slope], 0, 2), ([thing], [slope], 4, 7)])[0]
+    if L[thing].min() != 4 or L[thing].max() != 7 or L[~thing].min() != 0 or L[~thing].max() != 2:
+        bad.append("the thing has steps %d .. %d, the wall %d .. %d" % (L[thing].min(), L[thing].max(), L[~thing].min(), L[~thing].max()))
+    picture = np.asarray(relief.alone(frame, thing, {0x30303C: 95}))
+    if not (picture[thing] == 95).all() or not (picture[~thing] == 225).all():
+        bad.append("alone() has the wrong colours")
+    rows = np.array([[5] * 8 + [0] * 5 + [6] * 8, [0] * 8 + [3] * 5 + [6] * 8, [5] * 8 + [0] * 6 + [6] * 7])
+    want = np.array([[5] * 13 + [6] * 8, rows[1], rows[2]])
+    if (relief.whole(rows, 6) != want).any() or (relief.whole(rows) != rows).any():
+        bad.append("whole() closes the wrong gaps")
+    return bad
+
+
 def braces_test():
     """tools/braces.py: what it finds, what it writes, and the engine's own files"""
     sys.path.insert(0, str(ENGINE / "tools"))
@@ -2417,6 +2449,17 @@ def main():
                 print("      " + p)
         else:
             print("ok    tools (as2c --strict, translated_check.py and all_games.py --only report failure)")
+    if not on_3ds and (not wanted or "depth" in args):
+        problems = depth_test()
+        if problems is None:
+            print("skip  depth (no numpy)")
+        else:
+            keys.append("depth")
+            if problems:
+                failed += 1
+                print("FAIL  depth (tools/relief.py, the steps of a picture)\n      " + "\n      ".join(problems))
+            else:
+                print("ok    depth (tools/relief.py: things with steps of their own, narrow gaps)")
     if not on_3ds and (not wanted or "override" in args):
         keys.append("override")
         problems = override_check()
