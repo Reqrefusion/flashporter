@@ -2617,7 +2617,7 @@ const char *Embed_string(const char *embedName)
 		fseek(f, 0, SEEK_END);
 		long size = ftell(f);
 		fseek(f, 0, SEEK_SET);
-		e->text = as3_alloc((size_t)size + 1);
+		e->text = as3_alloc_atomic((size_t)size + 1);
 		if (fread(e->text, 1, (size_t)size, f) != (size_t)size) {
 			e->text[0] = 0;
 		}

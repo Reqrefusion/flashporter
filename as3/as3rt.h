@@ -617,6 +617,18 @@ typedef struct As3Xml {
 	bool attribute; /* an item of attributes(): a name and its text, no element */
 } As3Xml;
 
+/* THE SAME AGAIN. A getter that reads an embedded file and makes XML of it is called for every look at it: Level Up!'s start
+   reads its 885 KB level eleven times (2026-12-04). From the second time on the bytes of the file (As3Bytes_loadEmbedded)
+   and the tree of the text (Xml_parse) are kept, and the next times get a copy. Held weakly: the next collection that
+   finds them takes them, so they cost no memory that anyone needs. */
+enum { AS3_AGAIN = 4, AS3_AGAIN_MIN = 4096, AS3_AGAIN_MAX = 1 << 20 }; /* how many of each; from, to this many bytes */
+typedef struct As3Again {
+	const char *text; /* a copy that nobody else has */
+	void *made;
+} As3Again;
+As3Again *as3_again(void **cell);                      /* what the cell holds; NULL: nothing, or it is gone */
+void **as3_again_hold(const char *text, uint32_t bytes, void *made); /* a new cell with a copy of the text */
+
 As3Xml *Xml_parse(const char *text);
 /* a value coerced to XML: an XML object as it is, a String parsed, null / undefined null, anything else
    null with a warning (it is not XML: reading it as XML would crash) */

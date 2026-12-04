@@ -2523,7 +2523,7 @@ static const char *read_whole(const char *path)
 	fseek(f, 0, SEEK_END);
 	long n = ftell(f);
 	fseek(f, 0, SEEK_SET);
-	char *s = as3_alloc((size_t)(n > 0 ? n : 0) + 1);
+	char *s = as3_alloc_atomic((size_t)(n > 0 ? n : 0) + 1);
 	size_t got = n > 0 ? fread(s, 1, (size_t)n, f) : 0;
 	s[got] = 0;
 	fclose(f);
@@ -3314,6 +3314,24 @@ static void xml_skip_ws(const char **p)
 		(*p)++;
 }
 
+As3Again *as3_again(void **cell)
+{
+	return cell != NULL ? AS3_WB(As3Again *, *cell) : NULL;
+}
+
+void **as3_again_hold(const char *text, uint32_t bytes, void *made)
+{
+	char *own = as3_alloc_atomic((size_t)bytes + 1);
+	memcpy(own, text, bytes);
+	own[bytes] = 0;
+	As3Again *a = as3_alloc(sizeof *a);
+	AS3_STORE_WB(const char *, a->text, own);
+	AS3_STORE_WB(void *, a->made, made);
+	void **cell = as3_gc_alloc(sizeof(void *), AS3_GC_WEAK);
+	*cell = a;
+	return cell;
+}
+
 static void xml_add_attr(As3Xml *x, const char *name, const char *value)
 {
 	const char **names = as3_alloc((x->attrCount + 1) * sizeof *names);
@@ -3468,15 +3486,48 @@ static As3Xml *xml_element(const char **pp, XmlNames *known)
 	return x;
 }
 
+static As3Xml *xml_read(const char *text)
+{
+	const char *p = text;
+	XmlNames known = {{NULL}};
+	As3Xml *x = xml_element(&p, &known);
+	return x ? x : xml_new("");
+}
+
 As3Xml *Xml_parse(const char *text)
 {
 	if (text == NULL) {
 		return xml_new("");
 	}
-	const char *p = text;
-	XmlNames known = {{NULL}};
-	As3Xml *x = xml_element(&p, &known);
-	return x ? x : xml_new("");
+	size_t n = strlen(text);
+	if (n < AS3_AGAIN_MIN || n > AS3_AGAIN_MAX) {
+		return xml_read(text);
+	}
+	/* as3rt.h: the same again. A text seen once is only its length and a few of its bytes */
+	static struct {
+		uint32_t bytes, some;
+		void **cell;
+	} seen[AS3_AGAIN];
+	static unsigned next;
+	uint32_t some = 2166136261u;
+	for (size_t i = 0; i < n; i += n / 256)
+		some = (some ^ (uint8_t)text[i]) * 16777619u;
+	unsigned k = 0;
+	while (k < AS3_AGAIN && (seen[k].bytes != n || seen[k].some != some))
+		k++;
+	if (k == AS3_AGAIN) {
+		k = next++ % AS3_AGAIN;
+		seen[k].bytes = (uint32_t)n, seen[k].some = some;
+		seen[k].cell = NULL;
+		return xml_read(text);
+	}
+	As3Again *a = as3_again(seen[k].cell);
+	if (a != NULL && memcmp(a->text, text, n) == 0) {
+		return Xml_copy(a->made);
+	}
+	As3Xml *x = xml_read(text);
+	seen[k].cell = as3_again_hold(text, (uint32_t)n, Xml_copy(x));
+	return x;
 }
 
 const char *Xml_attr(const As3Xml *x, const char *name)
@@ -3777,8 +3828,9 @@ As3Xml *Xml_copy(const As3Xml *x)
 	}
 	As3Xml *c = xml_new(x->name);
 	c->text = x->text;
-	for (uint32_t i = 0; i < x->attrCount; i++)
-		xml_add_attr(c, x->attrNames[i], x->attrValues[i]);
+	if (x->attrCount > 0) {
+		xml_attrs(c, x->attrNames, x->attrValues, x->attrCount);
+	}
 	for (uint32_t i = 0; i < x->childList->length; i++) {
 		As3Xml *k = Xml_copy(LIST_AT(x->childList, i).u.p);
 		k->parentNode = c;

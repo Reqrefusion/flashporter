@@ -280,6 +280,24 @@ void As3Bytes_loadEmbedded(As3Bytes *b, const char *embedName)
 	extern const char *Embed_root;
 	char path[600];
 	const char *name = embedName ? embedName : "";
+	static struct { /* as3rt.h: the same again */
+		const char *name;
+		uint32_t bytes;
+		void **cell;
+	} seen[AS3_AGAIN];
+	static unsigned next;
+	unsigned k = 0;
+	while (k < AS3_AGAIN && (seen[k].name == NULL || strcmp(seen[k].name, name) != 0))
+		k++;
+	As3Again *a = k < AS3_AGAIN ? as3_again(seen[k].cell) : NULL;
+	if (a != NULL) {
+		if (seen[k].bytes + 1 > b->capacity) {
+			reserve_flat(b, seen[k].bytes);
+		}
+		memcpy(b->data, a->text, (size_t)seen[k].bytes + 1);
+		b->length = seen[k].bytes;
+		return;
+	}
 	snprintf(path, sizeof path, "%s/%s", Embed_root, name[0] == '/' ? name + 1 : name);
 	FILE *f = fopen(path, "rb");
 	if (f != NULL) {
@@ -297,6 +315,16 @@ void As3Bytes_loadEmbedded(As3Bytes *b, const char *embedName)
 			b->data[b->length] = 0;
 		}
 		fclose(f);
+		if (b->length >= AS3_AGAIN_MIN && b->length <= AS3_AGAIN_MAX) {
+			if (k < AS3_AGAIN) { /* the second time */
+				seen[k].bytes = b->length;
+				seen[k].cell = as3_again_hold(b->data, b->length, NULL);
+			} else {
+				k = next++ % AS3_AGAIN;
+				seen[k].name = as3_strdup(name);
+				seen[k].cell = NULL;
+			}
+		}
 		return;
 	}
 	const char *text = Embed_string(embedName); /* the engine's own lookup (letter case, .txt...) */
@@ -437,7 +465,7 @@ const char *As3Bytes_readUTFBytes(As3Bytes *b, uint32_t count)
 	if (count >= 3 && p[0] == 0xEF && p[1] == 0xBB && p[2] == 0xBF) {
 		p += 3, count -= 3; /* a UTF-8 byte order mark is not text, as in toString (code scan KS-46) */
 	}
-	char *s = as3_alloc(count + 1);
+	char *s = as3_alloc_atomic(count + 1);
 	memcpy(s, p, count);
 	s[count] = 0;
 	return s;
@@ -564,7 +592,7 @@ const char *As3Bytes_toString(As3Bytes *b)
 	if (b->length >= 3 && (uint8_t)s[0] == 0xEF && (uint8_t)s[1] == 0xBB && (uint8_t)s[2] == 0xBF) {
 		s += 3;
 	}
-	char *out = as3_alloc(b->length + 1);
+	char *out = as3_alloc_atomic(b->length + 1);
 	size_t n = strlen(s); /* up to the first NUL, as Flash's toString */
 	memcpy(out, s, n);
 	out[n] = 0;
