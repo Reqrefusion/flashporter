@@ -45,10 +45,9 @@ flashporter/           THE TRANSLATOR AND ITS RUNTIME. The only place where engi
 The translated program is the game's main and only version since 2026-12-05. The hand ports of 22 games (`game/`, their
 engine copies, their last .3dsx) were taken out of the folders then; they are in `../_native_backup/`. The folders were
 renamed the same day: `<name>` became `<name>`, because another console can follow (a Wii port gets `port/wii`,
-`home/wii`, a "wii" section in port.json and a `platform/wii` here). Only `kingdom` still holds a hand port beside the
-translated program: that one is called `kingdomgen`, the translated one takes its name and title from port.json
-`"translated": {"name", "title"}` (port.py `has_hand_port`). FlashPorter never changes a hand port; it only reads its
-control table and its approved pictures when port.json has none of its own (sections 3 and 4).
+`home/wii`, a "wii" section in port.json and a `platform/wii` here). Kingdom's hand port followed the same day
+(`../_native_backup/kingdom_hand_2026-12-05.zip`): no game folder holds a hand port any more. What is left of them is
+data: the approved pictures in `tests/golden` (section 4); controls and the top-screen window are in port.json.
 
 ---
 
@@ -82,7 +81,6 @@ control table and its approved pictures when port.json has none of its own (sect
 | `keep` | classes reached only by a name made at run time (`gen_report.txt` lists such lookups) |
 | `trace` | C function names that log every top-level statement to runtime.log (a slow or hanging line; take it out afterwards) |
 | `like_native` | the scenario pictures must match `tests/golden` (section 4) |
-| `name`, `title` | only for a game with a hand port beside it: the translated program's own |
 
 Settings of `"3ds"`, what belongs to this console (all optional):
 
@@ -134,7 +132,7 @@ screens at depth 0.
   (`flash.ui.Keyboard`), or 65536 for the mouse button at the pointer. `state` (or null): the line only
   counts while `FlxG.state` is of that class. `label` with 65536: the mouse is put on the middle of the
   Flixel button with that text while the console button is down ("click to start", menu buttons).
-* Without `"keys"`: the hand port's table (`game/port.c`) when there is one, else the default (D-pad ->
+* Without `"keys"`: the default (D-pad ->
   arrows, A -> X, B -> C, X -> Z, Y -> SPACE, L -> SHIFT, R -> CONTROL, SELECT -> ESCAPE, START -> ENTER).
   START always also gives SPACE and ENTER when the table does not use it (a title screen's "press space").
 * `"focus": {"state": "PlayState", "object": "player", "dy": 0}`: a stage larger than 400x240 is shown
@@ -161,7 +159,8 @@ collector stress, and runs every scenario.
   `tests/plays/<name>/play.txt` (the same lines, `random 1` first): `check` plays those with the overrides.
 * Scenarios: `tests/scenarios/<name>.txt`, a test script with `# freeze N` (the frame to check). With an
   approved picture `tests/golden/<name>_top.png` the top picture is compared with it; a difference fails
-  `check` only with `"like_native": true` (a hand port may frame its screen differently).
+  `check` only with `"like_native": true` (the golden pictures were approved on the old hand ports, which may
+  frame the screen differently).
 * Crash or strange behaviour: `python tools/port.py --game ../mygame debug` (address sanitizer: the
   file and line of the bad memory access; read the first stack lines in `generated/game/gen`).
 * The PC runner itself: `build/translated/<name>_host.exe --assets assets --out <folder>
@@ -215,16 +214,16 @@ python tools/port.py --game ../mygame icon       home/3ds/art.json -> icon.png (
 python tools/port.py --game ../mygame build      (the icon is in the .3dsx too)
 python tools/port.py --game ../mygame cia        release/<name>.cia from the last build
 python tools/all_games.py build cia deploy           every game
-python tools/home_art.py --sheet sheet.png ../anodyne ../mode  the icons and banners of several games on one picture
+python tools/home/home_art.py --sheet sheet.png ../anodyne ../mode  the icons and banners of several games on one picture
 ```
 
 `home/3ds/art.json` describes both pictures in layers made from the game's own art: the format is at the top of
-[tools/home_art.py](../tools/home_art.py). Pictures that are not in `original/` go into `home/3ds/` too. Without an
+[tools/home/home_art.py](../tools/home/home_art.py). Pictures that are not in `original/` go into `home/3ds/` too. Without an
 `art.json` the icon is cut out of a picture of `check` (often a poor one) and there is no banner, so no .cia.
 
 A .cia is installed on the console (FBI) and starts from the HOME menu. It holds the same program and data as the
 .3dsx and uses the same SD folder: saves go from one to the other. On a New 3DS it asks for 124 MB, 804 MHz and the L2
-cache, on an Old 3DS for 64 MB ([tools/cia.rsf](../tools/cia.rsf)). The sound still needs `dspfirm.cdc` on the card.
+cache, on an Old 3DS for 64 MB ([tools/home/cia.rsf](../tools/home/cia.rsf)). The sound still needs `dspfirm.cdc` on the card.
 Its title number is made from `name` in port.json: do not change that name after a release (`"3ds": {"cia": {"unique_id",
 "product_code"}` set them by hand; the tests look for two games with one number).
 
@@ -323,7 +322,7 @@ write a level you really reached. Put what is not verified into `status.notes`.
 * A deviation from Flash needs an `ADAPTATION:` comment with the reason.
 * Run the same tests in Azahar, not only on the PC (`run_tests.py --3ds`): the PC has gigabytes of
   memory, the 3DS about 100 MB.
-* `tools/azahar_shot.ps1` accepts `-Unthrottled`, `-DoneText "..."` (stop when the log has that line)
+* `tools/azahar/azahar_shot.ps1` accepts `-Unthrottled`, `-DoneText "..."` (stop when the log has that line)
   and `-StallSeconds N` (stop when the log stops growing), for reproducible frame and trace tests.
 * Memory: translated code runs on the collector (as3/as3gc.c), INCREMENTAL (the marking is spread over
   frames). Any C code that stores a pointer into a collector block goes through the write barrier
@@ -427,7 +426,7 @@ with one depth for each layer a tree is a sticker on the floor. Two general part
 * **The map in relief** (`platform/common/relief.h`, `Relief_draw`): every ROOM of the map has a depth map, one value 0 .. 255 for
   each pixel, and the whole room is drawn as one picture, so a wall or a cave goes over the edges of the tiles. It needs a callback
   for the tile at a place (give the tile that is SEEN: in Anodyne `_data` is not it for some doors) and the sheet. The depth maps
-  are made by `tools/relief.py` from pictures of all rooms (iw3, Depth Anything V2; the PC only): `solve` finds the floor of each room and
+  are made by `tools/pictures/relief.py` from pictures of all rooms (iw3, Depth Anything V2; the PC only): `solve` finds the floor of each room and
   one scale for all of them, `room_heights` puts in what the game knows. The game's own script gives the rooms and says
   what is floor, wall, door, water and a hole (`anodyne/port/make_heights.py`).
 * **Everything grows out of the floor.** The model knows that a tree is near, not where it stands: used alone, trees and walls float. Seen from
@@ -476,7 +475,7 @@ Where the depth maps do not help (tried 2026-12-04 with two pictures of 12 games
 that `port/` has already (KingdomGen, LevelUp, Snailiad, Canabalt); flat colours and thin bricks on black give it nothing
 (Mode, EZPlatformer, Pathfinding, Robot Wants Kitty). It sees large painted pictures well: Snailiad's story, Fear Less!'s title (one picture in relief).
 
-Proof for all: the LEFT eye is the picture without 3D, pixel for pixel: `python tools/compare_pictures.py eyes [--only game] [--script file --frames N
+Proof for all: the LEFT eye is the picture without 3D, pixel for pixel: `python tools/pictures/compare_pictures.py eyes [--only game] [--script file --frames N
 --every N]`, after `port.py host`. It also makes `out/compare/eyes/<game>.png`: left eye | right eye | red/cyan. Look at it.
 
 ### 7.4 A game's texts, word for word (port/texts.json)
@@ -538,7 +537,7 @@ A text that names a keyboard key or the mouse ("SPACE BAR TO START", "click to t
    says so).
 10. **A test that only checks crashes misses missing pictures.** The tiles of tilemapdemo and
     replaydemo were gone and a scan said "passed" (its log even said `not made 21300`). Compare
-    pictures: the 3DS top screen with the PC's at the same frame (`tools/compare_pictures.py azahar`),
+    pictures: the 3DS top screen with the PC's at the same frame (`tools/pictures/compare_pictures.py azahar`),
     and with approved ones (`tests/golden`).
 11. **Test tools can be wrong too.** `azahar_shot.ps1 -DoneText` read the PREVIOUS run's runtime.log
     and stopped the next run at once: every second run looked like a hang. When a failure alternates
@@ -558,7 +557,7 @@ A text that names a keyboard key or the mouse ("SPACE BAR TO START", "click to t
 14. **The MSVC build does not see a missing prototype.** `gpu.c` called
     `BitmapData_applyColorMatrixFilter` without including `filters.h`: the PC built, gcc for the 3DS
     stopped. `run_tests.py` also compiles every engine and generated file with devkitARM ("3ds compile").
-15. **A profiler that stops the console changes the game's clock.** `tools/azahar_profile.py` stops
+15. **A profiler that stops the console changes the game's clock.** `tools/azahar/azahar_profile.py` stops
     Azahar ~100 times a second; the game counts that time, so the frames inside the sampling window look
     5-10 times slower in runtime.log. Use the profile for SHARES of the time only.
 16. **GPU memory runs out separately from the heap.** A game has a 16 MB linear heap (GPU-visible:
@@ -661,7 +660,7 @@ A text that names a keyboard key or the mouse ("SPACE BAR TO START", "click to t
     pointers to blocks is taken out of the scan (`as3_gc_skip_root`).
 34. **Cull before the work.** Canabalt copies ~1000 tiles a frame that are off the screen; `Gpu_copyOutside`
     drops them with six comparisons (the game part of a frame: 10.4 -> 6.5 ms in Azahar).
-35. **`tools/azahar_profile.py` samples can stand on one function for a long time.** Azahar stops only between
+35. **`tools/azahar/azahar_profile.py` samples can stand on one function for a long time.** Azahar stops only between
     blocks of code and does not model the cache: use its shares to find candidates, then measure the frame itself.
 36. **Azahar's pictures depend on the desktop.** With its resolution on "auto" the window's size decides how large it
     draws: after a change of the Windows scale the same build gave other pictures in 19 of 22 games (other smoothing,

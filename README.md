@@ -11,9 +11,15 @@ Flash (ActionScript 3) games on the Nintendo 3DS, **translated line by line** to
 * `platform/`: `platform/flash` plays the Flash Player's part (stage, input, frames) on the PC (for
   scripted runs and pictures) and on the 3DS; `platform/3ds` and `platform/host` hold the GPU and
   sound players.
+* `tools/`: the commands (`port.py`, `all_games.py`, `plays.py`) and their helpers (`port_override.py`,
+  `game_sync.py`, `braces.py`); `tools/home` the HOME menu (icon, banner, .cia); `tools/azahar` runs in the
+  emulator (`azahar_shot.ps1`, the profiler, long soak scripts); `tools/pictures` picture checks and 3D depth
+  maps; `tools/dspadpcm` the sound encoder; `tools/game_repo` the files every game repository gets;
+  `tools/flixel_src` Flixel 2.55 for the tests.
+* `audit/`: dated records and comparisons (in Turkish).
 
-Split out of [flixel-3ds](../flixel-3ds) on 2026-11-27 (as "as2c"); flixel-3ds keeps the hand ports on its
-hand-written C Flixel.
+Split out of flixel-3ds on 2026-11-27 (as "as2c"). The hand ports of the games
+were taken out on 2026-12-05 (`../_native_backup/`); the translated program is each game's only version.
 
 * Rules for AI agents: [AGENTS.md](AGENTS.md)
 * How to port a game: [docs/PORTING_GUIDE.md](docs/PORTING_GUIDE.md)

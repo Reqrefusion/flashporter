@@ -17,6 +17,8 @@ Raporlar yazıldıkları tarihteki ortak klasörü anlatır: içlerinde geçen s
 | [Çevrilen oyun kodu](TRANSLATED_GAME_FINDINGS.md) · [Oyun kapsamı](TRANSLATED_GAME_INDEX.md) | Oyunların kendi kodundaki maliyetler; denenen sahneler |
 | (Büyük performans projeleri notu kaldırıldı) | |
 | [as2c eksikleri](converters/AS2C_GAP_REPORT.md) · [Çevirici karşılaştırması](converters/CONVERTER_GAPS.md) | Desteklenmeyen dil özellikleri ve Flash API'leri |
+| [as2c inceleme raporu, 16 Kasım 2026](AS2C_REVIEW_2026-11-16.md) | Çeviricinin o günkü durumu: test sonuçları, bulgular, öncelikler (eski bir anlık görüntü; 5.12'de `tools/as2c/REVIEW.md`'den taşındı) |
+| [AS3 çeviricileri, 16 Kasım 2026](converters/AS3_CONVERTERS_2026-11-16.md) · [as2c, ax3 ve as3-js yan yana, 19 Kasım 2026](converters/AS2C_THREE_WAY_2026-11-19.md) | Tarihli karşılaştırmalar (5.12'de `docs/`'tan taşındı) |
 | [Eksik Flash API envanteri](converters/missing_flash_api.csv) | 219 eksik Flash API sinifi (20 High, 125 Medium, 74 Low) |
 | [Online (ağ) özellikleri](FLASH_ONLINE_FEATURES_AUDIT.md) | Flash online özellikleri, 3DS'te yapılabilirlik, HTTP/Socket/multiplayer planı |
 | [AS2 API eksikleri](AS2_API_GAPS_AUDIT.md) | AS2/AVM1 destegi yok; AS2 API siniflari ve farklar |

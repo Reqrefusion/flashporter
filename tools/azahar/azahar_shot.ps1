@@ -24,7 +24,7 @@ param(
 	[string]$DoneText = "",                   # stop early when runtime.log contains this text
 	[int]$StallSeconds = 0,                   # stop early when runtime.log has not grown for this many seconds (0 = off)
 	[switch]$GdbStub,                         # Azahar's GDB server on (port 24689): the emulator waits for a debugger to
-	                                          # connect before it runs (tools/azahar_profile.py samples the game with it)
+	                                          # connect before it runs (tools/azahar/azahar_profile.py samples the game with it)
 	[string]$SdRoot = "",                     # the Azahar SD folder (port.json "azahar_sdmc"); empty = %APPDATA%\Azahar\sdmc
 	[switch]$Unthrottled                      # no speed limit (frame_limit=0, no vsync): the emulator runs as fast as
 	                                          # the PC can. Time measured by the game itself (svcGetSystemTick: the

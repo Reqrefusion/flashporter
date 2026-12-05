@@ -282,7 +282,7 @@ void Gpu_beginFrame(BitmapData *screen)
 	stripUsed = 0;
 	/* last frame's commands no longer keep their bitmaps alive (the list is collector memory): their
 	   pointers are cleared (push() zeroes a command when it is used again). A memset of the whole list
-	   was 7 % of Level Up!'s frame on the 3DS (tools/azahar_profile.py, 2026-11-21). */
+	   was 7 % of Level Up!'s frame on the 3DS (tools/azahar/azahar_profile.py, 2026-11-21). */
 	for (int i = 0; i < Gpu_list.count; i++)
 		Gpu_list.cmds[i].view = Gpu_list.cmds[i].target = Gpu_list.cmds[i].src = NULL;
 	Gpu_stereoWaterTop = -1e9; /* set again when the water is recorded this frame */
@@ -501,7 +501,7 @@ bool Gpu_colorMatrix(BitmapData *self, Rectangle rect, const Number matrix[20])
 	/* a camera picture (view) or a GPU surface (translated mode: Flixel's camera buffer, Kingdom's
 	   weather.ambientTransform.applyFilter(FlxG.camera.buffer)). Only views were taken: for a surface
 	   Gpu_screenFilter then said "done" and the filter was lost (KingdomGen's colours, 2026-11-20,
-	   tools/compare_pictures.py gpu) */
+	   tools/pictures/compare_pictures.py gpu) */
 	if (!Gpu_recording || self == NULL || !(self->gpuView || self->gpuSurface)) {
 		return false;
 	}

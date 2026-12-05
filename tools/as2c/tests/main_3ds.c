@@ -1,7 +1,7 @@
 /* as2c tests on the 3DS (run_tests.py --3ds): runs every test class and writes each one's
  * trace() output to sdmc:/3ds/as2c_tests/<Test>.out, ending with a line "#END". A test that
  * crashes leaves a file without "#END"; run_tests.py then starts the program again with the next
- * test ("start N" in autotest.txt, written by tools/azahar_shot.ps1).
+ * test ("start N" in autotest.txt, written by tools/azahar/azahar_shot.ps1).
  * Without autotest.txt (a person started it, on a console): the same, and each output is compared here with the
  * expected one (romfs:/expected); what failed is on the screen and in results.txt. A test that crashes is written
  * down the next time the program starts, which goes on with the test after it (progress.txt).
@@ -140,7 +140,7 @@ int main(void)
 	make_folders();
 	printf("as2c tests on the 3DS\n");
 	int start = 0, only = 0; /* autotest.txt: "start N" (first test), "count N" (how many; 0 = all) */
-	bool alone = true;       /* started by a person (no "start"; tools/azahar_shot.ps1 always writes an autotest.txt) */
+	bool alone = true;       /* started by a person (no "start"; tools/azahar/azahar_shot.ps1 always writes an autotest.txt) */
 	FILE *a = fopen(DIR "/autotest.txt", "r");
 	if (a != NULL) {
 		char line[64] = {0};
@@ -196,7 +196,7 @@ int main(void)
 	FlxTestSetUp_static_init();
 	FlxTestSetUp_setUp(); /* FlxG.init without a FlxGame (cases/FlxTestSetUp.as) */
 	int last = count;
-	/* runtime.log: a line per test, so tools/azahar_shot.ps1 can stop as soon as all are done
+	/* runtime.log: a line per test, so tools/azahar/azahar_shot.ps1 can stop as soon as all are done
 	   (-DoneText) or when nothing moves any more (-StallSeconds: a test hung or crashed) */
 	FILE *log = fopen(DIR "/runtime.log", "w");
 	if (only > 0 && start + only < count) {

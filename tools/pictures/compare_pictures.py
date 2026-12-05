@@ -2,11 +2,11 @@
 """Pictures of the translated games against each other, to find drawing and translation bugs that
 a run without crashes does not show (run in the engine folder):
 
-    python tools/compare_pictures.py gpu      [--only a,b]   GPU path (recorded commands, as on the 3DS)
+    python tools/pictures/compare_pictures.py gpu      [--only a,b]   GPU path (recorded commands, as on the 3DS)
                                                              against the CPU path (--cpu 1), PC
-    python tools/compare_pictures.py azahar   [--only a,b]   Azahar's top screen against the PC's top
+    python tools/pictures/compare_pictures.py azahar   [--only a,b]   Azahar's top screen against the PC's top
                                                              screen at the same frame (freeze)
-    python tools/compare_pictures.py eyes     [--only a,b]   the 3D slider: the LEFT eye must be the picture without 3D, pixel
+    python tools/pictures/compare_pictures.py eyes     [--only a,b]   the 3D slider: the LEFT eye must be the picture without 3D, pixel
                                                              for pixel (PC). The sheet is to be looked at: left eye | right eye |
                                                              both in red/cyan. It runs tests/play_3d.txt if the game has one: the way to the
                                                              scenes with a depth map. --script, --frames, --every: another place
@@ -26,7 +26,7 @@ import shutil
 import subprocess
 import sys
 
-ENG = pathlib.Path(__file__).resolve().parents[1]
+ENG = pathlib.Path(__file__).resolve().parents[2]
 GAMES = ENG.parent
 OUT = ENG / "out" / "compare"
 THRESHOLD = 16  # a channel difference above this counts (of 255)

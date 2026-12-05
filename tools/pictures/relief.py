@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """Depth maps for the 3D slider, made by iw3 (platform/common/relief.h shows them).
 
-  python tools/relief.py depth <folder with .png> <folder for .npy>    depth maps of pictures (needs iw3, a GPU helps)
+  python tools/pictures/relief.py depth <folder with .png> <folder for .npy>    depth maps of pictures (needs iw3, a GPU helps)
 
 The rest is for a game's own script, which knows the game's pictures; it writes grey PNG files into the game's port/depth/ (0 far ..
 255 near, one value for every pixel). THE MAPS ARE USED AS THE MODEL MADE THEM: no steps, no smaller size. (Until 2026-12-05
@@ -26,7 +26,7 @@ THE ROOMS OF A MAP seen from above (anodyne/port/make_heights.py is the example)
      that a tree is near, not where it stands: without this the trees and the walls floated over the floor.
 
 Look at the maps before you believe them: show() for pictures, rooms_sheet() for rooms, tiles_sheet() for what the functions below took each
-tile for. Then look at the game itself: python tools/compare_pictures.py eyes --only <game>
+tile for. Then look at the game itself: python tools/pictures/compare_pictures.py eyes --only <game>
 
 iw3 is looked for in the variable IW3, then in %LOCALAPPDATA%\\Programs\\iw3."""
 import os

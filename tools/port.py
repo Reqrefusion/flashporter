@@ -5,7 +5,7 @@ for a game folder next to it (its ActionScript, assets and port.json):
   python tools/port.py --game ../<name> gen      as2c -> generated/game/gen
   python tools/port.py --game ../<name> check    gen + rules + assets + PC build + run -> build/translated/out/*.png
   python tools/port.py --game ../<name> build    3DS build -> release/<name>.3dsx
-  python tools/port.py --game ../<name> cia      the last build as release/<name>.cia (HOME menu; tools/cia.py)
+  python tools/port.py --game ../<name> cia      the last build as release/<name>.cia (HOME menu; tools/home/cia.py)
   python tools/port.py --game ../<name> sync     this engine, the workflows and flashporter.lock into the game (tools/game_sync.py)
   python tools/port.py --game ../<name> verify   engine/, generated/ and assets/ are what FlashPorter wrote
   python tools/port.py --game ../<name> deploy   copy it to the Azahar emulator's SD card (sdmc/3ds/)
@@ -19,10 +19,8 @@ Per-game C function overrides (tools/port_override.py): port/common/X.c, port/3d
 single functions of the generated generated/game/gen/X.c in the 3DS build (common + 3ds) and the PC build
 host / run / debug (common + pc). `check` builds the plain generated C (and only checks the overrides).
 
-Everything is written in the game's generated/, assets/, build/translated/ and release/. A game folder that
-still holds a hand port (game/port.c: only KingdomGen) gets <name>-tr.3dsx with its own SD folder, so the two can
-sit side by side (the hand port is never changed from here; its control table and top-screen window are read when
-port.json has none). (`--mode translated` is accepted and means nothing more.)
+Everything is written in the game's generated/, assets/, build/translated/ and release/. The name, title and SD
+folder come from port.json. (`--mode translated` is accepted and means nothing more.)
 
 Every setting comes from port.json in the game folder (see docs/PORTING_GUIDE.md, section 10).
 Exit code 0 = success, 1 = something failed (read the message, fix it, run again).
@@ -85,16 +83,6 @@ def set_translated():
     ROMFS = ROOT / "assets"
     BUILD = ROOT / "build" / "translated"
     OUT = BUILD / "out"
-    if has_hand_port(ROOT):
-        NAME = TCFG.get("name") or NAME + "-tr"
-        DATA_ROOT = "sdmc:/3ds/" + NAME
-        TITLE = TCFG.get("title") or TITLE + " (translated)"
-
-
-def has_hand_port(game):
-    """the game's folder also holds a port written by hand: the translated program needs a name and an SD folder of its own
-    (port.json "translated": {"name", "title"}; without them the hand port's with "-tr" and "(translated)")"""
-    return (game / "game/port.c").exists()
 
 
 DEFAULT_FONT_SIZES = [8, 10, 12, 16, 20, 24, 32, 40, 48, 50, 64]
@@ -179,7 +167,7 @@ def cmd_doctor(_a):
     line("citro2d", (sdk() / "libctru/include/citro2d.h").exists(), "dkp-pacman -S 3ds-dev")
     line("3dsxtool", exe(sdk() / "tools/bin/3dsxtool").exists(), "dkp-pacman -S 3ds-dev")
     line("PC compiler (MSVC or gcc)", host_compiler() is not None, "install Visual Studio Build Tools or gcc")
-    import cia
+    from home import cia
     for tool in ("makerom", "bannertool"):  # only for .cia files
         print("  [%s] %s (for .cia files)" % ("ok" if cia.find_tool(tool) else "not there", tool))
     sd = azahar_sdmc()
@@ -271,7 +259,7 @@ def convert_png(src: Path, dst: Path, rle: bool = False, palette: bool = False, 
 
 
 def depth_file(src: Path, dst: Path):
-    """port/depth/<name>.png, grey, 0 far .. 255 near (tools/relief.py) -> assets/_depth/<name>.depth, which
+    """port/depth/<name>.png, grey, 0 far .. 255 near (tools/pictures/relief.py) -> assets/_depth/<name>.depth, which
     platform/common/relief.c reads frame by frame. <name>@<height>.png: its frames lie below each other, each as high as
     that; a black frame is none."""
     import numpy as np
@@ -606,78 +594,6 @@ def flash_game_c(title, doc, w, h, color, fps, keys, focus=None, touch=None, scr
     return "\n".join(lines) + "\n"
 
 
-# Flixel key names (FlxKeyboard) -> Flash key codes (flash.ui.Keyboard)
-FLIXEL_KEY_CODES = dict(
-    {chr(c): c for c in range(65, 91)},
-    **{n: 48 + i for i, n in enumerate("ZERO ONE TWO THREE FOUR FIVE SIX SEVEN EIGHT NINE".split())},
-    **{"F%d" % i: 111 + i for i in range(1, 13)},
-    ESCAPE=27, MINUS=189, PLUS=187, DELETE=46, BACKSPACE=8, LBRACKET=219, RBRACKET=221, BACKSLASH=220,
-    CAPSLOCK=20, SEMICOLON=186, QUOTE=222, ENTER=13, SHIFT=16, COMMA=188, PERIOD=190, SLASH=191,
-    CONTROL=17, ALT=18, SPACE=32, UP=38, DOWN=40, LEFT=37, RIGHT=39, TAB=9, HOME=36, END=35,
-    PAGEUP=33, PAGEDOWN=34, INSERT=45, NUMPADZERO=96)
-FLASH_KEY_MOUSE = 0x10000  # platform/flash/flash_port.h: the button is the mouse button
-
-
-def native_keys():
-    """the controls of the game's native port (game/port.c: static const PortKey keys[]), as Flash key
-    codes, so both ports of a game are played with the same buttons and one test script means the same
-    in both. "MOUSE" -> the mouse button at the pointer; "BUTTON:<label>" -> the mouse button on the
-    middle of the Flixel button with that label; a line for one FlxState (&X_class) only counts while
-    FlxG.state is an X (platform/flash/flash_port.c). Rows: (button, code, state class or None, label
-    or None). None when there is no native control table."""
-    import re
-    f = ROOT / "game/port.c"
-    if not f.exists():
-        return None
-    text = f.read_text(encoding="utf-8", errors="replace")
-    m = re.search(r"PortKey\s+\w+\s*\[\s*\]\s*=\s*\{(.*?)\n\};", text, re.S)
-    if m is None:
-        return None
-    body = re.sub(r"/\*.*?\*/|//[^\n]*", "", m.group(1), flags=re.S)
-    lines = []
-    for bm in re.finditer(r'\{\s*([A-Z0-9_|\s]+?)\s*,\s*"([^"]*)"\s*(?:,\s*&?\s*(\w+))?\s*\}', body):
-        buttons = [b.strip()[len("PORT_BTN_"):] for b in bm.group(1).split("|") if b.strip().startswith("PORT_BTN_")]
-        buttons = [b for b in buttons if b in BUTTON_NAMES]
-        key, state = bm.group(2), bm.group(3)
-        if state is not None and state.endswith("_class"):
-            state = state[:-len("_class")]
-        label = None
-        if key.startswith("BUTTON:"):
-            key, label = "MOUSE", key[len("BUTTON:"):]
-        code = FLASH_KEY_MOUSE if key == "MOUSE" else FLIXEL_KEY_CODES.get(key.upper())
-        if code is None:
-            print("translated keys: %s line %r: unknown key, left out" % (f.name, key))
-            continue
-        lines.append((buttons, code, state, label))
-    keys = []
-    for buttons, code, state, label in lines:
-        for b in buttons:
-            if (b, code, state, label) not in keys:
-                keys.append((b, code, state, label))
-    return keys or None
-
-
-def native_focus():
-    """the top-screen window of the game's native port (game/port.c `static void focus`: a 1:1 400x240
-    window of a stage larger than the top screen that keeps one object in view), as
-    {"state", "object", "dy"}: the object is the field `object` of FlxG.state while it is a `state`.
-    Recognised: `((PlayState *)FlxG.state)->player` ... `*y = ... + N`. None when there is none.
-    A port.json "3ds": {"focus": {...}} replaces it."""
-    import re
-    f = ROOT / "game/port.c"
-    if not f.exists():
-        return None
-    text = f.read_text(encoding="utf-8", errors="replace")
-    m = re.search(r"static void focus\s*\([^)]*\)\s*\{(.*?)\n\}", text, re.S)
-    if m is None:
-        return None
-    body = re.sub(r"/\*.*?\*/|//[^\n]*", "", m.group(1), flags=re.S)
-    om = re.search(r"\(\s*\(\s*(\w+)\s*\*\s*\)\s*FlxG\.state\s*\)\s*->\s*(\w+)", body)
-    if om is None:
-        return None
-    dm = re.search(r"\*y\s*=[^;]*height\s*/\s*2\s*([+-]\s*\d+)", body)
-    return {"state": om.group(1), "object": om.group(2), "dy": int(dm.group(1).replace(" ", "")) if dm else 0}
-
 
 def write_if_changed(path, text):
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -745,16 +661,15 @@ def cmd_gen(_a):
             os.utime(dst, None)
     shutil.rmtree(tmp, ignore_errors=True)
     write_if_changed(TR / "game/game.h", TR_GAME_H)
-    # the controls: port.json "3ds": {"keys"}, else the native port's (game/port.c), else
-    # Flash_keyMap's default
-    keys = PCFG.get("keys") or native_keys()
+    # the controls: port.json "3ds": {"keys"}, else Flash_keyMap's default
+    keys = PCFG.get("keys")
     if keys and not any(str(k[0]).upper() == "START" for k in keys):
         # START does nothing in this game's map: it is Space and Enter, what a Flash game's title asks for
         # ("Press Space Bar To Start"). The Blocks Cometh had Space only on SELECT: a player pressing START
         # or A on the title screen never got into the game (2026-11-21).
         keys = list(keys) + [("START", 32, None, None), ("START", 13, None, None)]
-    # the top-screen window: port.json "3ds": {"focus"}, else the native port's (game/port.c)
-    focus = PCFG.get("focus") or native_focus()
+    # the top-screen window: port.json "3ds": {"focus"}
+    focus = PCFG.get("focus")
     write_if_changed(TR / "game/flash_game.c", flash_game_c(TITLE, *doc, keys, focus, PCFG.get("touch"), PCFG.get("screens"), screen_texts()))
     report = gen / "gen_report.txt"
     todo = sum(f.read_text(encoding="utf-8", errors="replace").count("AS2C_TODO(\"") for f in gen.glob("*.c"))
@@ -1349,10 +1264,10 @@ def scenario_check(a):
 # ---------------------------------------------------------------------------- 3DS build
 
 def make_icon():
-    """icon.png (48x48) and banner.png from the game's home/3ds/art.json (tools/home_art.py); without one, icon.png
+    """icon.png (48x48) and banner.png from the game's home/3ds/art.json (tools/home/home_art.py); without one, icon.png
     from the most colourful picture that "check" wrote into out/.
     Returns False when there is no picture yet (run "python tools/port.py check" first)."""
-    import home_art
+    from home import home_art
     if home_art.make(ROOT):
         print("icon.png and banner.png made from home/3ds/art.json")
         return True
@@ -1376,7 +1291,7 @@ def make_icon():
     framed.paste(icon, (1, 1))
     (ROOT / "home/3ds").mkdir(parents=True, exist_ok=True)
     framed.save(ROOT / "home/3ds/icon.png")
-    print("icon.png made from a picture of the game (a better one: home/3ds/art.json, see tools/home_art.py)")
+    print("icon.png made from a picture of the game (a better one: home/3ds/art.json, see tools/home/home_art.py)")
     return True
 
 
@@ -1416,11 +1331,11 @@ def cmd_build(_a):
          "-lcitro2d", "-lcitro3d", "-lctru", "-lm", "-o", elf])
     from PIL import Image
     # the icon in the Homebrew Launcher: the game's own icon.png (made from a picture of the game by
-    # "port.py icon"; you may also draw your own 48x48 icon.png). tools/icon.png is only a fallback.
+    # "port.py icon"; you may also draw your own 48x48 icon.png). tools/home/icon.png is only a fallback.
     own = ROOT / "home/3ds/icon.png"
     if not own.exists():
         make_icon()
-    icon_src = own if own.exists() else ENG / "tools/icon.png"
+    icon_src = own if own.exists() else ENG / "tools/home/icon.png"
     icon = work / "icon.png"
     Image.open(icon_src).convert("RGB").resize((48, 48), Image.NEAREST).save(icon)
     Image.open(icon).resize((24, 24), Image.BOX).save(work / "icon24.png")
@@ -1437,7 +1352,7 @@ def cmd_build(_a):
 
 def cmd_cia(a):
     """release/<name>.cia from the last build: the same program and data as the .3dsx, installed on the HOME menu"""
-    import cia
+    from home import cia
     work = BUILD / "3ds"
     elf, smdh = work / f"{NAME}.elf", work / f"{NAME}.smdh"
     if not elf.exists() or not smdh.exists() or not ROMFS.exists():
@@ -1505,7 +1420,7 @@ def cmd_azahar(a):
         fail("the Azahar screenshot helper is Windows-only")
     out = ROOT / a.out if a.out else OUT / "azahar.png"
     out.parent.mkdir(parents=True, exist_ok=True)
-    cmd = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ENG / "tools/azahar_shot.ps1",
+    cmd = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ENG / "tools/azahar/azahar_shot.ps1",
            "-Product", NAME, "-DataDir", DATA_ROOT.split("/")[-1],
            "-Wait", a.wait, "-Out", out, "-SdRoot", azahar_sdmc()]  # where deploy put it (audit DER-10)
     if a.cxi:

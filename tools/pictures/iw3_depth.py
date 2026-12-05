@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """iw3_depth.py <folder with .png> <folder for .npy>: the depth of every picture (near = large), as iw3's model sees it.
 
-Run by tools/relief.py with iw3's own Python (it has torch), in iw3's nunif folder. Pixel art is enlarged four times without
+Run by tools/pictures/relief.py with iw3's own Python (it has torch), in iw3's nunif folder. Pixel art is enlarged four times without
 smoothing first: at its own size the model sees noise, so large it sees trees, walls and stones."""
 import os
 import sys

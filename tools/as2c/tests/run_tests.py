@@ -32,7 +32,7 @@ the expected file, unless you are sure Flash prints something else (write down w
 To add a test: cases/T_Something.as (package-less class with `public static function run():void`)
 and cases/T_Something.expected. Helper classes without T_ in front are allowed.
 --3ds: compiles with devkitARM (main_3ds.c), copies as2c_tests.3dsx to Azahar's SD card, runs it with
-tools/azahar_shot.ps1 (it never touches an Azahar it did not start) and reads the output files
+tools/azahar/azahar_shot.ps1 (it never touches an Azahar it did not start) and reads the output files
 from sdmc/3ds/as2c_tests/. The 3DS is a 32-bit ARM: struct layouts, pointer sizes and the C
 library differ from the PC, so a test can pass on one and fail on the other.
 Exit code 0 = all passed.
@@ -2102,7 +2102,7 @@ def build_3ds(tests):
     # 3dsxtool embeds a romfs only together with an SMDH (title + icon for the Homebrew Launcher)
     from PIL import Image
     icon, smdh = WORK / "icon.png", WORK / "as2c_tests.smdh"
-    Image.open(ENGINE / "tools" / "icon.png").convert("RGB").resize((48, 48), Image.NEAREST).save(icon)
+    Image.open(ENGINE / "tools" / "home" / "icon.png").convert("RGB").resize((48, 48), Image.NEAREST).save(icon)
     subprocess.run([str(s / "tools" / "bin" / "smdhtool"), "--create", "as2c tests", "as2c translator tests",
                     "as2c", str(icon), str(smdh)], check=True, capture_output=True)
     subprocess.run([str(s / "tools" / "bin" / "3dsxtool"), str(elf), str(out), "--smdh=%s" % smdh, "--romfs=%s" % romfs],
@@ -2171,7 +2171,7 @@ def azahar(data, start, count):
     data_dir(data)  # main_3ds.c: As3_dataRoot = DIR "/data" (made after the folder is emptied: T_SortSaveMask)
     script = WORK / "autotest_in.txt"
     script.write_text("start %d\n%s" % (start, "count %d\n" % count if count else ""), encoding="ascii")
-    r = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(ENGINE / "tools" / "azahar_shot.ps1"),
+    r = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(ENGINE / "tools" / "azahar" / "azahar_shot.ps1"),
                         "-Product", "as2c_tests", "-Wait", "1200", "-ScriptFile", str(script),
                         "-DoneText", "TESTS FINISHED", "-StallSeconds", "60", "-Unthrottled",
                         "-Out", str(WORK / ("azahar_%d.png" % start))], capture_output=True, text=True, errors="replace")
@@ -2492,20 +2492,16 @@ def tools_check():
                        capture_output=True, text=True)
     if r.returncode == 0:
         problems.append("all_games.py --only __no_such_game__ returned 0 (no step ran)")
-    # the program's name: the game's own, and <name>-tr only beside a hand port (game/port.c) (2026-12-05)
+    # the program's name, SD folder and title: port.json's (no -tr since the hand ports left, 2026-12-05)
     game = tmp / "names"
     game.mkdir(parents=True, exist_ok=True)
     (game / "port.json").write_text('{"name": "names", "title": "Names"}', encoding="utf-8")
     show = ("import sys; sys.path.insert(0, %r); import port; port.set_game(%r); port.set_translated(); "
             "print(port.NAME, port.DATA_ROOT, port.TITLE, sep='|')" % (str(ENGINE / "tools"), str(game)))
-    for want in ("names|sdmc:/3ds/names|Names", "names-tr|sdmc:/3ds/names-tr|Names (translated)", "own|sdmc:/3ds/own|Own"):
-        r = subprocess.run([sys.executable, "-c", show], capture_output=True, text=True)
-        if r.stdout.strip() != want:
-            problems.append("port.py's names: %r, not %r %s" % (r.stdout.strip(), want, r.stderr[-200:]))
-        (game / "game").mkdir(exist_ok=True)
-        if (game / "game/port.c").exists():
-            (game / "port.json").write_text('{"name": "names", "title": "Names", "translated": {"name": "own", "title": "Own"}}', encoding="utf-8")
-        (game / "game/port.c").write_text("", encoding="utf-8")
+    want = "names|sdmc:/3ds/names|Names"
+    r = subprocess.run([sys.executable, "-c", show], capture_output=True, text=True)
+    if r.stdout.strip() != want:
+        problems.append("port.py's names: %r, not %r %s" % (r.stdout.strip(), want, r.stderr[-200:]))
     problems += own_assets_check(tmp / "own_assets")
     shutil.rmtree(tmp, ignore_errors=True)
     return problems + home_check() + sync_check()
@@ -2539,14 +2535,13 @@ def own_assets_check(game):
 
 
 def home_check():
-    """the HOME menu's side of a game: icon.png and banner.png from home/3ds/art.json (tools/home_art.py), and the .cia's
-    numbers, texts and settings file (tools/cia.py). Needs neither makerom nor bannertool. -> list of problems"""
+    """the HOME menu's side of a game: icon.png and banner.png from home/3ds/art.json (tools/home/home_art.py), and the .cia's
+    numbers, texts and settings file (tools/home/cia.py). Needs neither makerom nor bannertool. -> list of problems"""
     import json
     from PIL import Image
     sys.path.insert(0, str(ENGINE / "tools"))
     import all_games
-    import cia
-    import home_art
+    from home import cia, home_art
     problems = []
     game = WORK / "home_case"
     shutil.rmtree(game, ignore_errors=True)
@@ -2583,8 +2578,6 @@ def home_check():
     for g in all_games.GAMES:
         cfg = json.loads((g / "port.json").read_text(encoding="utf-8"))
         name = cfg.get("name", "game")
-        if (g / "game/port.c").exists():
-            name = cfg.get("translated", {}).get("name") or name + "-tr"
         uid, _code = cia.title_id(name, cfg.get("3ds", {}).get("cia"))
         if uid in seen:
             problems.append("cia: %s and %s have the same title number 0x%X: set unique_id in port.json" % (seen[uid], name, uid))
@@ -2718,12 +2711,17 @@ def sync_check():
     # a module that port.py and its helpers import is in the copy too (beside FlashPorter a missing one is not noticed: each
     # script adds its own folder only)
     import ast
-    for f in sorted((game / "engine/tools").glob("*.py")):
+    for f in sorted((game / "engine/tools").rglob("*.py")):
         for node in ast.walk(ast.parse(f.read_text(encoding="utf-8"))):
-            used = [a.name for a in node.names] if isinstance(node, ast.Import) else [node.module] if isinstance(node, ast.ImportFrom) else []
+            used = []  # paths under tools/: "cia.py" for `import cia`, "home/cia.py" for `from home import cia` (2026-12-05: subfolders)
+            if isinstance(node, ast.Import):
+                used = [a.name.replace(".", "/") + ".py" for a in node.names]
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                base = node.module.replace(".", "/")
+                used = [base + ".py"] + [base + "/" + a.name + ".py" for a in node.names]
             for m in used:
-                if (ENGINE / "tools" / (m + ".py")).exists() and not (game / "engine/tools" / (m + ".py")).exists():
-                    problems.append("sync: %s imports %s.py, which is not in engine/tools (game_sync.py ENGINE_TOOLS)" % (f.name, m))
+                if (ENGINE / "tools" / m).exists() and not (game / "engine/tools" / m).exists():
+                    problems.append("sync: %s imports %s, which is not in engine/tools (game_sync.py ENGINE_TOOLS)" % (f.name, m))
     # the list the workflow reads; beside a lone checkout of FlashPorter there are no games
     names = [l for l in (ENGINE / "games.txt").read_text(encoding="utf-8").split("\n") if l and not l.startswith("#")]
     if all_games.GAMES and names != [g.name for g in all_games.GAMES]:
@@ -2733,7 +2731,7 @@ def sync_check():
 
 
 def depth_test():
-    """tools/relief.py and port.py depth_file: a depth map is used as it is (2026-12-05: no steps), a thing has the range it was
+    """tools/pictures/relief.py and port.py depth_file: a depth map is used as it is (2026-12-05: no steps), a thing has the range it was
     given though map and colours say the same for it and the wall behind it (2026-12-04, Fear Less!'s monster), and what stands in a
     room seen from above grows out of the floor"""
     try:
@@ -2742,7 +2740,7 @@ def depth_test():
         import zlib
         from PIL import Image
         sys.path.insert(0, str(ENGINE / "tools"))
-        import relief
+        from pictures import relief
         from port import depth_file
     except ImportError:
         return None
@@ -2990,9 +2988,9 @@ def main():
             keys.append("depth")
             if problems:
                 failed += 1
-                print("FAIL  depth (tools/relief.py, port.py depth_file)\n      " + "\n      ".join(problems))
+                print("FAIL  depth (tools/pictures/relief.py, port.py depth_file)\n      " + "\n      ".join(problems))
             else:
-                print("ok    depth (tools/relief.py, port.py depth_file: no steps, things with a range of their own, what stands grows out of the floor)")
+                print("ok    depth (tools/pictures/relief.py, port.py depth_file: no steps, things with a range of their own, what stands grows out of the floor)")
     if not on_3ds and (not wanted or "override" in args):
         keys.append("override")
         problems = override_check()

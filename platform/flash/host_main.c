@@ -290,7 +290,7 @@ int main(int argc, char **argv)
 		Flash_gpuReference = false;
 	}
 	/* the same random numbers as the 3DS program under a test script (main_3ds.c): PC and Azahar
-	   pictures of one script can be compared (tools/compare_pictures.py azahar) */
+	   pictures of one script can be compared (tools/pictures/compare_pictures.py azahar) */
 	Math_random_seed(Script_random >= 0 ? (uint32_t)Script_random : 1u); /* a recorded play: its own seed (script.h) */
 	As3_dateStart = Script_date;
 	Script_stateFn = Flash_stateHash;

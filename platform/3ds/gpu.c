@@ -654,7 +654,7 @@ static void sweep_idle(void)
 
 /* No C3D_TexFlush after an upload: the GPU runs nothing of a frame before C3D_FrameEnd (C3D_FrameBegin stops the GX
    queue, C3D_FrameEnd starts it), and C3D_FrameEnd(0) writes the whole linear heap back from the cache first. One
-   service call per changed texture was 12 % of KingdomGen's time (Azahar, tools/azahar_profile.py, 2026-12-03). */
+   service call per changed texture was 12 % of KingdomGen's time (Azahar, tools/azahar/azahar_profile.py, 2026-12-03). */
 static Tex *texture_upload_now(BitmapData *bd, int form);
 static Tex *texture_upload(BitmapData *bd, int form)
 {

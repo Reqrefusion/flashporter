@@ -1,10 +1,10 @@
 # AS3 -> C / Haxe / JS converters compared
 
 > **Historical comparison, 2026-11-16.** The table and tool descriptions below retain the
-> original test snapshot. The later 2026-11-23 [converter audit](../audit/converters/CONVERTER_GAPS.md)
+> original test snapshot. The later 2026-11-23 [converter audit](CONVERTER_GAPS.md)
 > ran 131 cases through AX3 and as3-js, including an actual as3-js run on portable Node.js.
 > The later as2c record is 398/398 PC-suite runs. Both function expressions and local functions
-> are covered by `T_Closures`. See the [as2c plan](AS2C_GENERAL_PLAN.md#state-2026-11-23) for
+> are covered by `T_Closures`. See the [as2c plan](../../docs/AS2C_GENERAL_PLAN.md#state-2026-11-23) for
 > dated verification and the current 3DS priority.
 
 Date: 2026-11-16. This compares the translator used by this engine (`tools/as2c`)

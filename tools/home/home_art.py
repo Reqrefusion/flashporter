@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """The HOME menu pictures of a game: home/3ds/icon.png (48x48) and banner.png (256x128), composed from the game's own art.
 
-  python tools/home_art.py ../<name> [...]          (or:  port.py --game ../<name> icon)
-  python tools/home_art.py --sheet out.png ../anodyne ../mode     one picture with the icons and banners of several games
+  python tools/home/home_art.py ../<name> [...]          (or:  port.py --game ../<name> icon)
+  python tools/home/home_art.py --sheet out.png ../anodyne ../mode     one picture with the icons and banners of several games
 
 home/3ds/art.json in the game folder says how: {"icon": [layers], "banner": [layers]}, drawn in order. Every place is
 in pixels of the picture; "at" is the CENTRE of the thing. Colours are "#rrggbb" or "#rrggbbaa". A layer is one of
@@ -25,7 +25,7 @@ from pathlib import Path
 
 from PIL import Image, ImageChops, ImageColor, ImageDraw, ImageFilter, ImageFont
 
-TOOLS = Path(__file__).resolve().parent
+TOOLS = Path(__file__).resolve().parents[1]
 FONT = TOOLS / "flixel_src/2.55/org/flixel/data/nokiafc22.ttf"
 ICON, BANNER = (48, 48), (256, 128)
 KINDS = ("fill", "pic", "text", "rects", "map")

@@ -1,5 +1,5 @@
 /* Relief: pictures and tile maps with a depth for every pixel, for the 3D slider. The depth maps are by iw3 (Depth Anything;
-   tools/relief.py), grey PNG files in the game's port/depth/, as the model made them: one value 0 (far) .. 255 (near) for each
+   tools/pictures/relief.py), grey PNG files in the game's port/depth/, as the model made them: one value 0 (far) .. 255 (near) for each
    pixel, no steps. `port.py assets` packs them into assets/_depth/. The left eye is the game's own picture, pixel for pixel; the
    right eye gets a picture of its own (flash.h Stereo_picture). */
 #ifndef RELIEF_H

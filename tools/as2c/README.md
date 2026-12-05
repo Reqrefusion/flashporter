@@ -22,7 +22,7 @@ python tools/as2c/tests/gen_fuzz.py           writes the generated T_Fuzz* / T_F
 
 The default run also runs `roots` (what `--roots` keeps) and "3ds compile" (engine and generated
 C checked with devkitARM GCC). This check is compile-time evidence. `--3ds` runs the unit tests in
-Azahar. [Dated test records](../../../flixel-3ds/audit/AUDIT_VERDICT.md#verification) Test
+Azahar. Dated test records: `flixel-3ds/audit/AUDIT_VERDICT.md` (the repository it was split from). Test
 pictures (`cases/pics`) are converted as a translated game's are (palette files) and the tests run
 with bitmap packing on.
 
@@ -100,7 +100,7 @@ memory and the largest textures.
 | `as2c.py` | the command; writes `game/gen/*.c`, `gen.h`, `gen_report.txt` |
 
 A review of the tool from 2026-11-16 (a snapshot: test results, findings, priorities) is in
-[`REVIEW.md`](REVIEW.md).
+[`audit/AS2C_REVIEW_2026-11-16.md`](../../audit/AS2C_REVIEW_2026-11-16.md).
 
 ## Running it
 
@@ -230,7 +230,7 @@ listed here.)
 | a test that draws an embedded picture got an empty one ("missing embedded image ... .argb") | the runner pointed Embed_root at cases/, where pictures are .png only; the engine reads .png.argb (port.py assets) | run_tests.py `embed_files()`: cases/pics -> build/files/pics with every .png converted |
 | tilemapdemo: corner tiles looked cut, the whole map 1 px up-left (PC and 3DS alike) (test T_Pixels) | `BitmapData.copyPixels` floored the destination point; Flash cuts it toward zero, and Flixel adds +-0.0000001 away from zero expecting that: a map at 0 (-0.0000001) went to -1 | flash.c and flash/gpu.c: `trunc()` for the destination point. Found with an independent reference (Flixel autoTile in Python), not by PC = 3DS |
 | labelled `break outer` / `continue outer` did the wrong loop (test T_Labels) | the parser kept the label but `s_Break`/`s_Continue` ignored it, so the C got a plain `break`/`continue` for the nearest loop | emit.py `begin_label`/`end_label`/`loop_labels`: a labelled loop gets `_lblN_cont` at the end of its body and `_lblN_end` after it; labelled jumps use `goto` and leave only the try blocks above the target loop. T_Labels passes on PC (ASAN + collector stress) and 3DS |
-| int.MAX + 1 was -2147483648, `uint > -1` false, `-int.MIN` overflowed (test T_IntMath; found by the three-way comparison, docs/AS2C_THREE_WAY.md) | int + int was C `int32_t` arithmetic (undefined behaviour on overflow, and the wrong Number); C turned the -1 into 0xFFFFFFFF | emit.py: + and - in `int64_t` (exact), * as a double (int64 only by a small constant), cut on store; mixed-sign compares in int64; gcc builds get `-fwrapv` |
+| int.MAX + 1 was -2147483648, `uint > -1` false, `-int.MIN` overflowed (test T_IntMath; found by the three-way comparison, audit/converters/AS2C_THREE_WAY_2026-11-19.md) | int + int was C `int32_t` arithmetic (undefined behaviour on overflow, and the wrong Number); C turned the -1 into 0xFFFFFFFF | emit.py: + and - in `int64_t` (exact), * as a double (int64 only by a small constant), cut on store; mixed-sign compares in int64; gcc builds get `-fwrapv` |
 | `"1" === 1` true, `switch ("7") { case 7: }` matched (test T_Equality) | strict equality compared as strings | `any_strict_eq`; switch cases use ===; String == number compares numbers |
 | `Vector.<int>.push(1.7)` stored 1.7, `String(null)` gave NULL (test T_Vector) | the element type was dropped; String() was a plain store | element type applied on store and read (as as3-js's analyzer does); `as3_String` / `any_String` |
 | `throw new Error("x")` threw the text, `e.message` was undefined (test T_Errors) | Error was special-cased as a string | tools/as2c/lib/Error.as and subclasses (AS3 sources); catch by the value's type; runtime errors are objects |
@@ -291,7 +291,7 @@ a Flixel Keyboard can both be used. What is there, roughly:
   flash.ui, flash.system, JSON, filters as library classes, AIR classes that report "not
   supported" as AIR does.
 
-docs/AS2C_THREE_WAY.md compares the tool with ax3 and as3-js construct by construct (2026-11-19).
+[audit/converters/AS2C_THREE_WAY_2026-11-19.md](../../audit/converters/AS2C_THREE_WAY_2026-11-19.md) compares the tool with ax3 and as3-js construct by construct (2026-11-19).
 
 ## Known limits
 

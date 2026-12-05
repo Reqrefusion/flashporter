@@ -22,7 +22,8 @@ from pathlib import Path
 LOCK = "flashporter.lock"
 OWNED = ("engine", "generated", "assets")
 ENGINE_DIRS = ("as3", "flash", "platform", "vendor")
-ENGINE_TOOLS = ("port.py", "port_override.py", "braces.py", "plays.py", "cia.py", "cia.rsf", "home_art.py", "game_sync.py", "icon.png", "azahar_shot.ps1",
+ENGINE_TOOLS = ("port.py", "port_override.py", "braces.py", "plays.py", "game_sync.py", "home/cia.py", "home/cia.rsf", "home/home_art.py",
+                "home/icon.png", "azahar/azahar_shot.ps1",
                 "flixel_src/2.55/org/flixel/data/nokiafc22.ttf")
 TEXT = (".c", ".h", ".inc", ".py", ".rsf", ".ps1", ".md")
 # in tools/game_repo/ -> in the game

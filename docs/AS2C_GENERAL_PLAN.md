@@ -53,7 +53,7 @@ Speed
    (FlxSprite.calcFrame) where the hand port draws from the sheet with a GPU tint; CPU fillRect /
    gradient polygons (Haze); quadtree allocation (the collector's cost).
 6. Load frames: Anodyne 2.5 s, LevelUp's level start 3.5 s, Fearless's level load, Snailiad's save
-   frame 3.6 s (zlib + MD5 + Base64 in translated code). Profile with tools/azahar_profile.py
+   frame 3.6 s (zlib + MD5 + Base64 in translated code). Profile with tools/azahar/azahar_profile.py
    (shares only: it slows the game's clock, PORTING_GUIDE mistake 15).
 7. Collector pauses in Snailiad's Mare Carelina: 57-117 ms (~870 000 blocks to mark, 2026-11-23).
 8. Pathfinding / SplitScreen were 28 fps with 6-8 ms of CPU fill / copy (2026-11-20): not measured
@@ -94,7 +94,7 @@ images were the first)
 19. DONE 2026-11-23 (history: "Picture files deflated"): palette files 23.7 -> 1.4 MB.
 21. MOSTLY DONE 2026-12-04 (PORTING_GUIDE 8, 56; what is left is spread over many things): Snailiad: one frame of ~14.6 s in the recorded play (frame ~860, the world is set up: MiniMap, the
     tile maps); not picture loading (the same with deflated pictures). Profile it with
-    tools/azahar_profile.py.
+    tools/azahar/azahar_profile.py.
 20. Smaller texel forms (LA8 for grey / white pictures) save GPU memory, but do not raise fps here:
     the frames measured are CPU-bound (Snailiad frame 1800: game 13.3 ms, drawing commands 2 ms,
     upload 1 KB a frame). Azahar does not time the GPU like the console, so a GPU-bound frame on
@@ -136,7 +136,7 @@ ARRAY_RESULT_COUNT; as2c.py --flixel / --game-flixel; model.py engine prototypes
 
 ### First steps (2026-11-19)
 
-* 2026-11-19: the language gaps of docs/AS2C_THREE_WAY.md fixed with tests (int arithmetic,
+* 2026-11-19: the language gaps of audit/converters/AS2C_THREE_WAY_2026-11-19.md fixed with tests (int arithmetic,
   ===/switch, Vector element types, String(null), Error objects, closures, apply/call).
 * Step 1 started in a different form than first written: flash.* classes that need no C are
   **AS3 sources** in tools/as2c/lib (as as3-js writes parts of playerglobal in AS3), translated
@@ -515,7 +515,7 @@ because their draws are recorded (flash/gpu.c) and played by the GPU (platform/3
      chains (garbage text) and T_Date/T_DictKeys/T_Globals; find why (likely the temporary's type
      or the memo entry for n.a) before switching it on.
   3. FlxBloom GPU/CPU 2 % (glow half a pixel apart), KingdomGen water reflection on the 3DS lighter.
-  - tools/compare_pictures.py (engine): gpu (GPU path vs --cpu 1), native (translated vs the native
+  - tools/pictures/compare_pictures.py (engine): gpu (GPU path vs --cpu 1), native (translated vs the native
     port's pictures, side by side) and azahar (PC top screen vs Azahar at a frozen frame) for every
     translated game.
   After both: 25 maps, 1253 rooms in Azahar, 0 crashes, 0 bad accesses, 0 as3: warnings; PC and
@@ -609,7 +609,7 @@ because their draws are recorded (flash/gpu.c) and played by the GPU (platform/3
 ### Long runs: games that closed or never started (2026-11-21, night)
 
 The user played the games in Azahar: two closed by themselves. The short test scripts never went past
-a minute or past the menus. tools/soak_script.py writes a long script (the game's play script, then
+a minute or past the menus. tools/azahar/soak_script.py writes a long script (the game's play script, then
 mixed input to frame 6000, the game's own way to start: STARTS); runs on the PC and in Azahar.
 * Robot Wants Kitty: OUT OF MEMORY on the 3DS with 75 MB free. Flixel's FlxTilemap.arrayToCSV builds a
   level with `csv += ", " + index`: 65 000 ever longer copies, ~940 MB in ONE frame; the collector only
@@ -675,7 +675,7 @@ mixed input to frame 6000, the game's own way to start: STARTS); runs on the PC 
     Anodyne 5.4 %, Mode 3.7 %, FlxInvaders 1.8 %). Now it runs whenever ctFrame == frameNo: all 0 %.
     FLASH_NO_CT_DEFER=1 turns the deferral off, to compare. FlxBloom 1.8 % and KingdomGen 0.2 % are the
     same without it (older).
-  - tools/soak_script.py: the pattern loop reused the name `start` (the game's start events): every
+  - tools/azahar/soak_script.py: the pattern loop reused the name `start` (the game's start events): every
     script failed with IndexError; fixed.
   Azahar round 2 (scratchpad soak_az_round2.txt), min/avg: LevelUp 3/29, Fearless 12/57 (load),
   RWK 15/33, KingdomGen 17/32, Mode 21/48, Canabalt 23/31, Anodyne 23/43 (first second: one 829 ms
@@ -703,7 +703,7 @@ mixed input to frame 6000, the game's own way to start: STARTS); runs on the PC 
     Fear Less! romfs 47 -> 21 MB, its 4 s level-start frame was reading 20 MB raw.
   - Strings: the length and "all ASCII" of the last 8 long strings are kept (as3rt.c str_info), so a
     position is a byte offset: Anodyne parsed its 365 KB save with charAt/indexOf quadratically and
-    stood still for minutes after frame 1 (found with tools/azahar_profile.py).
+    stood still for minutes after frame 1 (found with tools/azahar/azahar_profile.py).
   - ByteArray members by name (length, position, bytesAvailable, endian, b[i]) for untyped code
     (Snailiad's save: "no such member (read): ByteArray.length").
   - GPU surfaces: promoted only while two slots are free (Gpu_surfaceRoom), 16 slots instead of 8:
@@ -711,10 +711,10 @@ mixed input to frame 6000, the game's own way to start: STARTS); runs on the PC 
   - The drawing profile (FLASH_PROF) reads the system tick only every 6th frame (2 SVCs per call).
   - getTimer() on the 3DS without the fixed clock: svcGetSystemTick (clock() does not advance there).
   - Scripts: "realtime 1" in autotest.txt runs the game on the real clock (as a person plays);
-    tools/soak_script.py fixed (every script failed: a loop variable shadowed the start events).
-  - tools/azahar_profile.py: samples the game in Azahar through its GDB server (pc + return address,
+    tools/azahar/soak_script.py fixed (every script failed: a loop variable shadowed the start events).
+  - tools/azahar/azahar_profile.py: samples the game in Azahar through its GDB server (pc + return address,
     named from the ELF), or --catch: waits for abort/exit/crash and prints the stack's return
-    addresses. tools/azahar_shot.ps1 -GdbStub.
+    addresses. tools/azahar/azahar_shot.ps1 -GdbStub.
   - as2c tests: T_LongString, T_ByteArrayDynamic, T_ArrayRefs, T_BlockSizes; the 3DS run now has the
     collector on (every 1000 allocations): 57/57 on Azahar, 114/114 on the PC (with and without ASan).
   Sound (the user: "Anodyne has no sound; Mode plays an effect once, then never; other games' effects
@@ -753,7 +753,7 @@ mixed input to frame 6000, the game's own way to start: STARTS); runs on the PC 
     Gpu_beginFrame clears only the command pointers. clock_us without a 64-bit division.
   - as3gc.c lazy sweep: a collection only marks; pool chunks are swept when a class runs out of free
     slots and 48 a frame at the safe point; all before the next mark. Live bytes counted in mark().
-  - tools/azahar_profile.py: callers guessed from the stack when LR is a scratch register.
+  - tools/azahar/azahar_profile.py: callers guessed from the stack when LR is a scratch register.
   Tests: as2c 118/118 PC (with and without ASan), 59/59 on the 3DS. Round 5 on Azahar: running.
   - GENERATED TESTS: tools/as2c/tests/gen_fuzz.py writes T_Fuzz<k> (int/uint/Number arithmetic, bit
     operations, comparisons, conversions, assignments used as values, op=, ++/--) and T_FuzzStr<k>
@@ -969,7 +969,7 @@ mixed input to frame 6000, the game's own way to start: STARTS); runs on the PC 
   - Mode leaks ~0.6 MB per 1000 frames (PC: 6.9 / 9.4 / 14.3 MB at 4000 / 8000 / 14000 frames): find it
     with FLASH_REFERRERS=<Class> on the PC (as3_gc_referrers / as3_gc_root_path).
   - Anodyne 27-28 fps in play and a 2.5 s load frame; LevelUp's 3.5 s level start; Fearless load frame:
-    profile with tools/azahar_profile.py.
+    profile with tools/azahar/azahar_profile.py.
   - LevelUp collections still ~99 ms (mark of 31 MB live).
   (Embed_bitmapData reading the file on every call: done above, decoded images kept.) RWK GC: 233 ms every ~180 frames (80 KB allocated a frame).
   RWK/Canabalt/Kingdom game logic 11-17 ms a frame. Next: all_games check build deploy, compare_pictures
@@ -1074,7 +1074,7 @@ mixed input to frame 6000, the game's own way to start: STARTS); runs on the PC 
 
   Measured with the same input on Azahar (kingdom-3ds tests/long_autoplay.txt, its first 250 events, both
   formats in the scratchpad; 5000 frames, NO profiler): hand port 10.7 ms game update, 36.7 fps; translated
-  14.4 ms, 39.1 fps (its GPU playback is cheaper). tools/azahar_profile.py stops the console ~100 times a
+  14.4 ms, 39.1 fps (its GPU playback is cheaper). tools/azahar/azahar_profile.py stops the console ~100 times a
   second and the game's clock counts it: the frames inside the sampling window look 5-10 times slower in
   runtime.log (both ports); use the profile for shares only, the speed from a run without it. New option
   --data-dir (a hand port keeps its files in another folder than its .3dsx name).

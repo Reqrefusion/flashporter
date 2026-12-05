@@ -4,7 +4,7 @@
 a game must not crash, hang or run out of memory after its scripted minute (2026-11-21: Robot Wants Kitty
 and Snailiad closed after a few minutes of play, the short test scripts never got there).
 
-    python tools/soak_script.py ../game [frames] [output file, default <game>/tests/soak.txt]
+    python tools/azahar/soak_script.py ../game [frames] [output file, default <game>/tests/soak.txt]
 """
 import pathlib
 import sys
@@ -52,7 +52,7 @@ def main():
                 last = max(last, int(f))
                 lines.append(t)
     lines.sort(key=lambda t: int(t.split()[0]))  # event lines must be in frame order
-    out = ["# soak: %s, then mixed input up to frame %d (tools/soak_script.py)" % (base.name if base else "no play script", total)]
+    out = ["# soak: %s, then mixed input up to frame %d (tools/azahar/soak_script.py)" % (base.name if base else "no play script", total)]
     out += lines
     f = last + 30
     # START once more (a title or a pause screen waiting for it), released before the pattern

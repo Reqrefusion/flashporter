@@ -1,4 +1,4 @@
-# makerom's settings of every game's .cia (tools/cia.py fills in what stands between two @).
+# makerom's settings of every game's .cia (tools/home/cia.py fills in what stands between two @).
 # The program uses the SD card (DirectSdmc), ptm:sysm (804 MHz, L2 cache: osSetSpeedupEnable) and dsp::DSP.
 # StackSize is only for the start of the program: libctru then takes __stacksize__ (platform/flash/main_3ds.c).
 BasicInfo:

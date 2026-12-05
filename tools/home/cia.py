@@ -91,10 +91,10 @@ def make(out, elf, smdh, romfs, banner_png, work, name, title, author, cfg):
     """out: <name>.cia, or <name>.cxi (the program without the installer's wrapping)"""
     makerom, bannertool = find_tool("makerom"), find_tool("bannertool")
     if not makerom or not bannertool:
-        raise CiaError("no %s: put it on PATH or into %%LOCALAPPDATA%%/Programs/ctr-tools (tools/cia.py says which)"
+        raise CiaError("no %s: put it on PATH or into %%LOCALAPPDATA%%/Programs/ctr-tools (tools/home/cia.py says which)"
                        % " and no ".join(n for n, p in (("makerom", makerom), ("bannertool", bannertool)) if not p))
     if not Path(banner_png).exists():
-        raise CiaError("%s is missing: write home/3ds/art.json and run port.py icon (tools/home_art.py), or draw one (256x128)" % banner_png)
+        raise CiaError("%s is missing: write home/3ds/art.json and run port.py icon (tools/home/home_art.py), or draw one (256x128)" % banner_png)
     uid, code = title_id(name, cfg)
     work = Path(work)
     icon, bnr, wav, spec = work / "home.smdh", work / "banner.bnr", work / "banner.wav", work / "cia.rsf"

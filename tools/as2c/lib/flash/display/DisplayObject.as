@@ -349,7 +349,7 @@ package flash.display
 
 		/* BOUNDS WITHOUT ARRAYS. Flixel reads width / height every frame (FlxGame: `_soundTray.y >
 		   -_soundTray.height`); a new Array for every matrix, corner list and result made that ~20 % of
-		   Kingdom's frame on the 3DS (tools/azahar_profile.py, 2026-11-23; Kingdom's hand port has no display
+		   Kingdom's frame on the 3DS (tools/azahar/azahar_profile.py, 2026-11-23; Kingdom's hand port has no display
 		   list). The matrix goes as six numbers (a, b, c, d, tx, ty), the corners into accL..accB, the
 		   content's own rectangle into boxL..boxB. The arithmetic is the one of concatMatrix and of the
 		   corner loop before, in the same order: the same numbers. */
@@ -630,7 +630,7 @@ package flash.display
 		// target (a GPU tint; Flash also applies an object's alpha to the object as a whole). Before, every
 		// vector object was rasterized again every frame and its layer uploaded again: Level Up!'s splash
 		// wipe (36 bitmap-filled squares fading) cost ~45 ms a frame on the 3DS in raster, clears and
-		// cache flushes (tools/azahar_profile.py, 2026-11-21).
+		// cache flushes (tools/azahar/azahar_profile.py, 2026-11-21).
 		private static const CACHE_MAX_PIXELS:int = 65536;
 		private var _cacheBd:BitmapData;
 		private var _cacheKey:int;

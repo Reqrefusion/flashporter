@@ -6,7 +6,7 @@ runtime `as3/`, the Flash layer `flash/` + `tools/as2c/lib`, the platform code `
 Flash games on the Nintendo 3DS. A game is translated line by line WITH ITS OWN Flixel (or other
 library) sources: no hand-written game code, no game-specific rules.
 
-It was split out of `../flixel-3ds` (2026-11-27, first named as2c). flixel-3ds keeps the hand ports (its C Flixel) and
+It was split out of `../flixel-3ds` (2026-11-27, first named as2c). flixel-3ds keeps the hand-written C Flixel and
 is left as it is: do not change it from here.
 
 Read `docs/PORTING_GUIDE.md` and `docs/AS2C_GENERAL_PLAN.md`.
@@ -69,9 +69,9 @@ and the runtime has no C Flixel types (no As3VTable / CALL, no FlixelExt). The t
 (`tools/as2c/tests/cases/FlxTestSetUp.as`). Flixel's font is
 `tools/flixel_src/2.55/org/flixel/data/nokiafc22.ttf`.
 
-What `tools/port.py` still reads of a game's hand port is data, only when port.json has none of its
-own: its control table and top-screen window (`game/port.c`; port.json `"3ds": {"keys",
-"focus"}` replaces them) and its approved pictures (`tests/golden`, the scenario check).
+No game folder holds a hand port any more. What is left of them is data: the approved pictures
+(`tests/golden`, the scenario check). Controls and the top-screen window come from port.json `"3ds":
+{"keys", "focus"}` only.
 
 `audit/` holds the dated audit records (copied from flixel-3ds at the split); paths in them are
 those of that time.
