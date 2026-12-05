@@ -2680,11 +2680,25 @@ def sync_check():
     for n, (_t, d) in first.items():
         if n.startswith(".") and (b"@NAME@" in d or b"@TITLE@" in d or b"\r" in d):
             problems.append("sync: %s is not filled in" % n)
-    if b"synced.3dsx" not in first.get(".github/workflows/build-3dsx.yml", (0, b""))[1]:
-        problems.append("sync: the workflow does not name the game's program")
+    flow = first.get(".github/workflows/build-3dsx.yml", (0, b""))[1]
+    for want in (b"synced.3dsx", b"synced.cia", b"synced-cia-qr.png", b"build/translated/3ds/synced.elf"):
+        if want not in flow:
+            problems.append("sync: the workflow does not name %s" % want.decode())
+    if ".github/workflows/build-cia.yml" in first:
+        problems.append("sync: wrote the old build-cia.yml")
+    old = game / ".github/workflows/build-cia.yml"  # an older sync's file goes; one written by people stays
+    old.write_bytes(game_sync.WRITTEN_BY + b" (tools/game_repo/workflows)\n")
+    run(port + ["sync"])
+    if old.exists():
+        problems.append("sync: the old build-cia.yml was not removed")
+    old.write_bytes(b"# my own\n")
+    run(port + ["sync"])
+    if not old.exists():
+        problems.append("sync: removed a build-cia.yml that people wrote")
+    old.unlink()
     try:
         import yaml
-        for n in (".github/workflows/build-3dsx.yml", ".github/workflows/build-cia.yml"):
+        for n in (".github/workflows/build-3dsx.yml",):
             if not yaml.safe_load(first[n][1].decode("utf-8")).get("jobs"):
                 problems.append("sync: %s has no jobs" % n)
         yaml.safe_load((ENGINE / ".github/workflows/sync-games.yml").read_text(encoding="utf-8"))

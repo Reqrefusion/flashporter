@@ -293,8 +293,11 @@ In the game's own folder: `python engine/tools/port.py build` (or `cia`, `icon`,
   that FlashPorter had changes outside of its commit: commit FlashPorter, then sync again, before a release.
 * `README.md` and `BUILD.cmd` are written once, when the game has none. The workflows come from `tools/game_repo/`: change them
   there, not in a game.
-* A game's workflows: **Build 3DSX** (every push: builds in devkitPro's container and replaces the `latest` release; a tag makes a
-  release of its own) and **Build CIA** (by hand).
+* A game's workflow: **Build 3DSX and CIA** (`build-3dsx.yml`, every push). The `.3dsx` is built in devkitPro's container; the
+  `.cia` is made from the same program on Ubuntu 24.04, because the Linux makerom and bannertool need a newer glibc than the
+  container has. The release (`latest`, or one of its own for a tag) gets the `.3dsx`, the `.cia` and a QR code of the `.cia`'s
+  address for FBI's Remote Install (Scan QR Code). When the `.cia` fails the `.3dsx` is still released. The old separate
+  `build-cia.yml` is removed by the next sync.
 * FlashPorter's workflow **Sync games** (`.github/workflows/sync-games.yml`; a tag `v*`, or by hand, also for one game): translates
   every game of `games.txt` with the new version, tests it on the PC and pushes the result to the game's repository; that push starts the
   game's Build 3DSX. A game that fails keeps its old version and gets an issue. It needs the secret `GAMES_TOKEN` in FlashPorter's

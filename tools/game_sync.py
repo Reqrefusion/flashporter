@@ -10,7 +10,7 @@ These belong to FlashPorter and are written again by the next sync, so nothing i
   generated/         the game's C (port.py gen)
   assets/            the converted pictures, sounds and data (port.py assets)
   flashporter.lock   the FlashPorter version and the SHA-256 of these three folders
-  .github/workflows/build-3dsx.yml, build-cia.yml, .gitignore, .gitattributes   (tools/game_repo/)
+  .github/workflows/build-3dsx.yml, .gitignore, .gitattributes   (tools/game_repo/)
 README.md and BUILD.cmd are written once, when there is none. Everything else (original/, port/, home/, tests/, port.json) is the game's.
 """
 import hashlib
@@ -28,7 +28,10 @@ ENGINE_TOOLS = ("port.py", "port_override.py", "braces.py", "plays.py", "game_sy
 TEXT = (".c", ".h", ".inc", ".py", ".rsf", ".ps1", ".md")
 # in tools/game_repo/ -> in the game
 REPO_FILES = {"gitignore": ".gitignore", "gitattributes": ".gitattributes", "BUILD.cmd": "BUILD.cmd",
-              "workflows/build-3dsx.yml": ".github/workflows/build-3dsx.yml", "workflows/build-cia.yml": ".github/workflows/build-cia.yml"}
+              "workflows/build-3dsx.yml": ".github/workflows/build-3dsx.yml"}
+# files an older FlashPorter wrote: sync removes them while they still start with its line
+OLD_REPO_FILES = (".github/workflows/build-cia.yml",)  # 2026-12-05: build-3dsx.yml makes the .cia too
+WRITTEN_BY = b"# written by FlashPorter"
 
 
 def files_of(folder):
@@ -83,7 +86,7 @@ def readme(cfg, name, title, programs):
     text = ["# %s" % title, "", "**%s**%s on the Nintendo 3DS. The game's own ActionScript, translated to C with "
             "[FlashPorter](https://github.com/flashporter/flashporter)." % (title, " by " + by if by else ""), "",
             "## Play", "", "Copy `%s.3dsx` to `SD:/3ds/` and start it from the Homebrew Launcher, or install `%s.cia` with FBI and start it "
-            "from the HOME menu. Sound needs `SD:/3ds/dspfirm.cdc` (dumped from your own console). Saves go to `SD:/3ds/%s/`."
+            "from the HOME menu (the release page has a QR code for FBI's Remote Install). Sound needs `SD:/3ds/dspfirm.cdc` (dumped from your own console). Saves go to `SD:/3ds/%s/`."
             % (name, name, name), "", "START + SELECT leaves the game.", "",
             "## Build", "", "```", "python engine/tools/port.py build        release/%s.3dsx" % name,
             "python engine/tools/port.py cia          release/%s.cia (needs makerom and bannertool)" % name, "```", "",
@@ -113,6 +116,9 @@ def sync(game, eng, name, title, cfg):
             put(game / dst, data)
         elif not (game / dst).exists():  # (a game with a hand port beside it has its own)
             put(game / dst, data.replace(b"\n", b"\r\n"))
+    for old in OLD_REPO_FILES:
+        if (game / old).is_file() and (game / old).read_bytes().startswith(WRITTEN_BY):
+            (game / old).unlink()
     if not (game / "README.md").exists():
         lic = any(f.is_file() for pat in ("LICEN*", "licen*", "original/LICEN*", "original/licen*") for f in game.glob(pat))
         put(game / "README.md", readme(cfg, name, title, lic).encode("utf-8"))

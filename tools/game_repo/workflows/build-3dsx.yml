@@ -1,5 +1,5 @@
 # written by FlashPorter (tools/game_repo/workflows): changes made here are lost with the next sync
-name: Build 3DSX
+name: Build 3DSX and CIA
 
 on:
   push:
@@ -48,10 +48,62 @@ jobs:
           archive: false
           if-no-files-found: error
           retention-days: 30
+      - name: Pack the program and its icon for the CIA job (the data, assets/, is in the repository)
+        run: tar cf cia-input.tar build/translated/3ds/@NAME@.elf build/translated/3ds/@NAME@.smdh
+      - name: Upload them
+        uses: actions/upload-artifact@v7
+        with:
+          name: cia-input
+          path: cia-input.tar
+          if-no-files-found: error
+          retention-days: 1
 
-  release:
+  # makerom and bannertool are ready-made Linux programs that need a newer C library than the devkitARM
+  # container has (bannertool 1.2.3: glibc 2.38), so the .cia is made outside the container
+  cia:
     needs: build
-    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (startsWith(github.ref, 'refs/tags/') || github.ref == format('refs/heads/{0}', github.event.repository.default_branch)))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Download the program and its icon
+        uses: actions/download-artifact@v8
+        with:
+          name: cia-input
+      - name: Unpack them
+        run: tar xf cia-input.tar
+      - name: Install Pillow
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends python3-pil
+      - name: Get makerom and bannertool
+        run: |
+          mkdir -p /tmp/ctr-tools
+          cd /tmp/ctr-tools
+          curl -fsSL -o makerom.zip https://github.com/3DSGuy/Project_CTR/releases/download/makerom-v0.19.0/makerom-v0.19.0-ubuntu_x86_64.zip
+          unzip -o makerom.zip makerom
+          curl -fsSL https://github.com/carstene1ns/3ds-bannertool/releases/download/1.2.3/bannertool-1.2.3-linux.tar.gz | tar xz
+          chmod +x makerom bannertool-1.2.3-linux/bannertool
+      - name: Make @NAME@.cia
+        run: python3 engine/tools/port.py cia
+        env:
+          MAKEROM: /tmp/ctr-tools/makerom
+          BANNERTOOL: /tmp/ctr-tools/bannertool-1.2.3-linux/bannertool
+      - name: Upload the CIA
+        uses: actions/upload-artifact@v7
+        with:
+          name: @NAME@.cia
+          path: release/@NAME@.cia
+          archive: false
+          if-no-files-found: error
+          retention-days: 30
+
+  # the .3dsx is published also when the .cia could not be made
+  release:
+    needs: [build, cia]
+    if: ${{ !cancelled() && needs.build.result == 'success' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (startsWith(github.ref, 'refs/tags/') || github.ref == format('refs/heads/{0}', github.event.repository.default_branch)))) }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -64,6 +116,17 @@ jobs:
         with:
           name: @NAME@.3dsx
           path: release
+      - name: Download the CIA
+        if: ${{ needs.cia.result == 'success' }}
+        uses: actions/download-artifact@v8
+        with:
+          name: @NAME@.cia
+          path: release
+      - name: Install qrencode (the QR code of the CIA)
+        if: ${{ needs.cia.result == 'success' }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qrencode
       - name: Publish GitHub Release
         shell: bash
         env:
@@ -80,15 +143,29 @@ jobs:
           fi
           git check-ref-format "refs/tags/$RELEASE_TAG"
           test -s release/@NAME@.3dsx
-          NOTES='Copy @NAME@.3dsx to SD:/3ds/.'
+          FILES=(release/@NAME@.3dsx)
+          NOTES='Copy `@NAME@.3dsx` to `SD:/3ds/` and start it from the Homebrew Launcher.'
+          if [[ -s release/@NAME@.cia ]]; then
+            # FBI: Remote Install > Scan QR Code downloads and installs the .cia of this release
+            BASE="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$RELEASE_TAG"
+            qrencode -s 6 -m 2 -o release/@NAME@-cia-qr.png "$BASE/@NAME@.cia"
+            FILES+=(release/@NAME@.cia release/@NAME@-cia-qr.png)
+            NOTES="$NOTES"$'\n\n''Or install `@NAME@.cia` with FBI (Remote Install > Scan QR Code) and start it from the HOME menu:'$'\n\n'"![QR code of @NAME@.cia]($BASE/@NAME@-cia-qr.png)"
+          else
+            NOTES="$NOTES"$'\n\n''(The .cia could not be made this time: see the cia job of the workflow run.)'
+          fi
           if [[ "$RELEASE_TAG" == latest ]]; then
             if gh release view latest --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-              gh release upload latest release/@NAME@.3dsx --repo "$GITHUB_REPOSITORY" --clobber
+              if [[ ! -s release/@NAME@.cia ]]; then  # an older .cia would not match this .3dsx
+                gh release delete-asset latest @NAME@.cia --repo "$GITHUB_REPOSITORY" -y || true
+                gh release delete-asset latest @NAME@-cia-qr.png --repo "$GITHUB_REPOSITORY" -y || true
+              fi
+              gh release upload latest "${FILES[@]}" --repo "$GITHUB_REPOSITORY" --clobber
               gh release edit latest --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title latest --notes "$NOTES" --prerelease --latest=false
               gh api --method PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/latest" -f "sha=$GITHUB_SHA" -F force=true
             else
-              gh release create latest release/@NAME@.3dsx --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title latest --notes "$NOTES" --prerelease --latest=false
+              gh release create latest "${FILES[@]}" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title latest --notes "$NOTES" --prerelease --latest=false
             fi
           else
-            gh release create --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$RELEASE_TITLE" --notes "$NOTES" --latest -- "$RELEASE_TAG" release/@NAME@.3dsx
+            gh release create --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$RELEASE_TITLE" --notes "$NOTES" --latest -- "$RELEASE_TAG" "${FILES[@]}"
           fi
