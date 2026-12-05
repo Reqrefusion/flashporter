@@ -128,6 +128,60 @@ def sync(game, eng, name, title, cfg):
     return "%d engine files changed, %d removed; FlashPorter %s%s" % (changed, len(gone), commit[:12] or "(no git)", " + uncommitted changes" if dirty else "")
 
 
+def written_paths():
+    """what sync writes in a game (relative paths): the only files publish commits"""
+    return [*OWNED, LOCK, *(d for d in REPO_FILES.values() if d != "BUILD.cmd"), *OLD_REPO_FILES]
+
+
+def publish(game, eng, push=True):
+    """commit what sync wrote in the game's repository (and push it). -> a line that says what was done.
+    Refuses when the lock does not name FlashPorter's current commit: a game would point at a version nobody can find.
+    The game's own files (port/, home/, README.md, ...) are never committed here: they are only named."""
+    game, eng = Path(game), Path(eng)
+
+    def git(*a, check=True, strip=True):
+        r = subprocess.run(["git", "-C", str(game), *a], capture_output=True, text=True, encoding="utf-8", errors="replace")
+        if check and r.returncode != 0:
+            raise ValueError("git %s: %s" % (" ".join(a), (r.stderr or r.stdout).strip()[-400:]))
+        return r.stdout.strip() if strip else r.stdout
+
+    if not (game / ".git").exists():
+        raise ValueError("%s is not a git repository" % game)
+    bad = verify(game)
+    if bad:
+        raise ValueError("\n  ".join(bad))
+    lock = json.loads((game / LOCK).read_text(encoding="utf-8"))
+    commit, dirty = version(eng)
+    if dirty or lock.get("uncommitted_changes"):
+        raise ValueError("FlashPorter has changes that are not committed (or had them at the last sync): commit FlashPorter, then sync")
+    if lock.get("flashporter") != commit:
+        raise ValueError("flashporter.lock names %s, FlashPorter is at %s: sync first" % (str(lock.get("flashporter"))[:12], commit[:12]))
+    paths = [p for p in written_paths() if (game / p).exists() or git("ls-files", "--", p)]
+    git("add", "-A", "--", *paths)
+    staged = git("diff", "--cached", "--name-only", "--", *paths)
+    # -z: names as they are (no quotes around a name with a space)
+    changed = [e[3:] for e in git("status", "--porcelain", "-z", "--no-renames", strip=False).split("\0") if len(e) > 3]
+    others = [n for n in changed if not any(n == p or n.startswith(p + "/") for p in written_paths())]
+    did = []
+    if staged:
+        # only FlashPorter's paths: something the user staged by hand in the game's own files stays out of this commit
+        git("commit", "-q", "-m", "FlashPorter %s" % commit[:12], "--", *paths)
+        did.append("committed %d files" % len(staged.splitlines()))
+    else:
+        did.append("nothing to commit")
+    if push:
+        if not git("rev-parse", "--abbrev-ref", "@{u}", check=False):
+            raise ValueError("the branch has no upstream: git -C %s push -u origin HEAD" % game)
+        if int(git("rev-list", "--count", "@{u}..HEAD") or 0):
+            git("push", "-q")
+            did.append("pushed")
+        else:
+            did.append("remote is up to date")
+    if others:
+        did.append("the game's own changes left alone: %s" % ", ".join(others[:5]) + (" ..." if len(others) > 5 else ""))
+    return "; ".join(did)
+
+
 def verify(game):
     """-> list of problems"""
     game = Path(game)

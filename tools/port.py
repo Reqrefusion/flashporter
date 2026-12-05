@@ -1381,6 +1381,17 @@ def cmd_sync(_a):
         fail(str(e))
 
 
+def cmd_publish(a):
+    """commit (and push) what sync wrote in the game's own repository; the game's own files are left alone"""
+    import game_sync
+    if ROOT in ENG.parents:
+        fail("publish is done in FlashPorter, not in a game's own engine/")
+    try:
+        print("publish: " + game_sync.publish(ROOT, ENG, push=not a.no_push))
+    except ValueError as e:
+        fail(str(e))
+
+
 def cmd_verify(_a):
     import game_sync
     bad = game_sync.verify(ROOT)
@@ -1530,6 +1541,8 @@ def main():
                            help="optimize like the normal build (/O2, -O2): a bug that only the optimized code shows")
     p = sub.add_parser("cia")
     p.add_argument("--cxi", action="store_true", help="only the program (.cxi), which Azahar starts without installing it")
+    p = sub.add_parser("publish")
+    p.add_argument("--no-push", action="store_true", help="commit only")
     p = sub.add_parser("deploy")
     p.add_argument("--sd-root", help="SD card root (default: the Azahar emulator's sdmc folder)")
     p = sub.add_parser("azahar")
@@ -1552,11 +1565,11 @@ def main():
         a.game = ENG.parent
     set_game(a.game)
     set_translated()
-    if not (ENG / "tools/as2c").is_dir() and a.cmd in ("gen", "assets", "check", "all", "sync", "override-accept"):
+    if not (ENG / "tools/as2c").is_dir() and a.cmd in ("gen", "assets", "check", "all", "sync", "publish", "override-accept"):
         fail("%s: only FlashPorter translates a game (https://github.com/flashporter/flashporter); here: build, cia, icon, deploy, host, run, verify" % a.cmd)
     {"gen": cmd_gen, "doctor": cmd_doctor, "assets": cmd_assets, "host": cmd_host, "run": cmd_run, "rules": cmd_rules, "check": cmd_check,
      "build": cmd_build, "cia": cmd_cia, "debug": cmd_debug, "deploy": cmd_deploy, "all": cmd_all, "azahar": cmd_azahar,
-     "icon": cmd_icon, "sync": cmd_sync, "verify": cmd_verify, "override-accept": cmd_override_accept}[a.cmd](a)
+     "icon": cmd_icon, "sync": cmd_sync, "publish": cmd_publish, "verify": cmd_verify, "override-accept": cmd_override_accept}[a.cmd](a)
 
 
 if __name__ == "__main__":

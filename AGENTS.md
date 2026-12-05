@@ -52,6 +52,7 @@ python tools/port.py --game ../<name> override-accept   port/ overrides looked a
 python tools/port.py --game ../<name> icon|cia      home/3ds/art.json -> icon + banner; release/<name>.cia (guide 5.0)
 python tools/all_games.py check build deploy          every game next to flashporter
 python tools/all_games.py check sync build cia        also the games' own copies of the engine, and the .cia files
+python tools/all_games.py publish                     commit + push what sync wrote in every game (the user runs it)
 python tools/all_games.py --only kingdom check        some games only
 python tools/as2c/tests/run_tests.py                  translator tests (all must pass)
 ```

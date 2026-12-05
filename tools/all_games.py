@@ -6,6 +6,8 @@
         every game translated WITH ITS OWN Flixel (docs/PORTING_GUIDE.md), with this FlashPorter (port.py
         --game): writes generated/, assets/, build/translated/ and release/ of each game
   python tools/all_games.py check build sync       also the games' own copies of the engine and their flashporter.lock
+  python tools/all_games.py publish                every game's repository: commit what sync wrote and push it
+                                                   (FlashPorter committed and synced first; the game's own files stay out)
   python tools/all_games.py --only kingdom,canabalt check     some games only
   python tools/all_games.py --jobs 1 check                       one game after the other (default: 4 at a time; with azahar always 1)
 

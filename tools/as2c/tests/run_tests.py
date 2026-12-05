@@ -2604,6 +2604,68 @@ def home_check():
     return problems
 
 
+def publish_check(game, game_sync):
+    """port.py publish (game_sync.publish) on a synced game with a remote of its own: it refuses while FlashPorter has
+    uncommitted changes or the lock names another commit; it commits only what sync wrote (a file of the game's own, even
+    one staged by hand, stays out), pushes, and a second run does nothing. -> list of problems"""
+    import json
+    import os
+    problems = []
+    remote = WORK / "sync_remote.git"
+    shutil.rmtree(remote, ignore_errors=True)
+    shutil.rmtree(game / ".git", ignore_errors=True)
+
+    def git(*a, at=game):
+        r = subprocess.run(["git", "-C", str(at), *a], capture_output=True, text=True, errors="replace")
+        return r.stdout.strip()
+
+    subprocess.run(["git", "init", "-q", "--bare", str(remote)], check=True)
+    git("init", "-q", "-b", "main")
+    git("config", "user.name", "test")
+    git("config", "user.email", "test@example.invalid")
+    git("commit", "-q", "--allow-empty", "-m", "start")
+    git("remote", "add", "origin", str(remote))
+    git("push", "-q", "-u", "origin", "main")
+    own = game / "port/own.txt"
+    own.parent.mkdir(exist_ok=True)
+    own.write_text("mine")
+    git("add", "port/own.txt")
+    fake = "f" * 40
+    lock_file = game / game_sync.LOCK
+    lock = json.loads(lock_file.read_text(encoding="utf-8"))
+    real = game_sync.version
+    try:
+        for state, lock_commit, why in (((fake, True), fake, "FlashPorter has uncommitted changes"),
+                                        ((fake, False), "e" * 40, "the lock names another commit")):
+            game_sync.version = lambda _eng, s=state: s
+            lock_file.write_text(json.dumps({**lock, "flashporter": lock_commit, "uncommitted_changes": False}), encoding="utf-8")
+            try:
+                game_sync.publish(game, ENGINE)
+                problems.append("publish: went on though %s" % why)
+            except ValueError:
+                pass
+        game_sync.version = lambda _eng: (fake, False)
+        lock_file.write_text(json.dumps({**lock, "flashporter": fake, "uncommitted_changes": False}), encoding="utf-8")
+        said = game_sync.publish(game, ENGINE)
+        files = git("show", "--name-only", "--format=%s", "HEAD").splitlines()
+        if files[0] != "FlashPorter " + fake[:12] or "flashporter.lock" not in files or not any(f.startswith("engine/") for f in files):
+            problems.append("publish: the commit is %s" % files[:4])
+        if "port/own.txt" in files or "port/own.txt" not in git("diff", "--cached", "--name-only"):
+            problems.append("publish: took the game's own file, or unstaged it")
+        if git("rev-parse", "HEAD") != git("rev-parse", "main", at=remote) or "port/own.txt" not in said:
+            problems.append("publish: not pushed, or did not name the game's own change: %s" % said)
+        again = game_sync.publish(game, ENGINE)
+        if "nothing to commit" not in again or "up to date" not in again:
+            problems.append("publish: the second run said %s" % again)
+    except ValueError as e:
+        problems.append("publish: %s" % e)
+    finally:
+        game_sync.version = real
+    for d in (remote, game / ".git"):  # git's objects are read-only on Windows
+        shutil.rmtree(d, onexc=lambda _f, path, _e: (os.chmod(path, 0o666), os.remove(path)))
+    return problems
+
+
 def sync_check():
     """a game's folder as a repository (tools/game_sync.py): sync writes engine/, the workflows and flashporter.lock, a second
     sync writes nothing, verify finds a changed, an added and a lost file, a game's own copy of port.py knows its game and
@@ -2722,6 +2784,7 @@ def sync_check():
         undo()
     if game_sync.verify(game):
         problems.append("verify: still FAILED after the files were put back")
+    problems += publish_check(game, game_sync)
     # a module that port.py and its helpers import is in the copy too (beside FlashPorter a missing one is not noticed: each
     # script adds its own folder only)
     import ast
