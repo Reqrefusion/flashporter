@@ -1,6 +1,6 @@
 """Per-game C function overrides after translation (port.py).
 
-as2c writes the game's C (translated/game/gen/X.c) and nobody edits it. A game may replace single
+as2c writes the game's C (generated/game/gen/X.c) and nobody edits it. A game may replace single
 functions of it for one platform, in its own folder:
 
     port/common/X.c   for every target build (3DS and PC)
@@ -215,6 +215,12 @@ def line_of(text, offset):
 
 # ---------------------------------------------------------------- the port/ folder
 
+# the other folders of port/: not C
+OTHER_FOLDERS = {"depth": "depth maps (port.py depth_file)",
+                 "assets": "files in the place of the source files (port.py own_asset)",
+                 "lang": "a translation of the game's own, its texts and the scripts that make them"}
+
+
 def _port_files(port_dir, gen_dir, problems):
     """{stem: {"common": path, "3ds": path, "pc": path}}; unknown folders and files without a generated
     file are problems"""
@@ -224,12 +230,15 @@ def _port_files(port_dir, gen_dir, problems):
     for d in sorted(port_dir.iterdir()):
         if not d.is_dir():
             continue
+        if d.name in OTHER_FOLDERS:
+            continue
         if d.name not in ("common",) + PLATFORMS:
-            problems.append("%s: unknown folder (port/common, port/3ds and port/pc are read)" % d)
+            problems.append("%s: unknown folder (port/common, port/3ds and port/pc are read; %s)"
+                            % (d, "; ".join("port/%s: %s" % kv for kv in OTHER_FOLDERS.items())))
             continue
         for f in sorted(d.glob("*.c")):
             if not (gen_dir / f.name).exists():
-                problems.append("%s: there is no generated %s (translated/game/gen) to change" % (f, f.name))
+                problems.append("%s: there is no generated %s (generated/game/gen) to change" % (f, f.name))
                 continue
             files.setdefault(f.stem, {})[d.name] = f
     return files

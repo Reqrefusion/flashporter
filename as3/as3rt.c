@@ -2855,6 +2855,23 @@ void NativeGc_frameEnd(void)
 int64_t As3_dateStart = -1;
 void (*as3_problemHook)(const char *kind, const char *text);
 
+static const char *const *screenTexts;
+
+void NativeText_setScreen(const char *const *pairs)
+{
+	screenTexts = pairs;
+}
+
+const char *NativeText_screen(const char *text)
+{
+	for (const char *const *p = screenTexts; p != NULL && text != NULL && p[0] != NULL; p += 2) {
+		if (strcmp(text, p[0]) == 0) {
+			return p[1];
+		}
+	}
+	return text;
+}
+
 Number NativeClock_now(void)
 {
 	/* seconds from the C library; the milliseconds within the second from the frame clock */

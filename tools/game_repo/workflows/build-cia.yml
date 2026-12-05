@@ -1,0 +1,51 @@
+# written by FlashPorter (tools/game_repo/workflows): changes made here are lost with the next sync
+name: Build CIA
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  cia:
+    runs-on: ubuntu-latest
+    container: devkitpro/devkitarm:latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install Pillow and the download tools
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends python3 python3-pil ca-certificates curl unzip
+      - name: Make sure the 3DS libraries are present
+        run: dkp-pacman -S --noconfirm --needed 3ds-citro2d 3ds-citro3d libctru || true
+      - name: engine/, generated/ and assets/ are what FlashPorter wrote
+        run: python3 engine/tools/port.py verify
+      - name: Build the program
+        run: python3 engine/tools/port.py build
+        env:
+          DEVKITPRO: /opt/devkitpro
+      - name: Get makerom and bannertool
+        run: |
+          mkdir -p /tmp/ctr-tools
+          cd /tmp/ctr-tools
+          curl -fsSL -o makerom.zip https://github.com/3DSGuy/Project_CTR/releases/download/makerom-v0.19.0/makerom-v0.19.0-ubuntu_x86_64.zip
+          unzip -o makerom.zip makerom
+          curl -fsSL https://github.com/carstene1ns/3ds-bannertool/releases/download/1.2.3/bannertool-1.2.3-linux.tar.gz | tar xz
+          chmod +x makerom bannertool-1.2.3-linux/bannertool
+      - name: Make @NAME@.cia
+        run: python3 engine/tools/port.py cia
+        env:
+          MAKEROM: /tmp/ctr-tools/makerom
+          BANNERTOOL: /tmp/ctr-tools/bannertool-1.2.3-linux/bannertool
+      - name: Upload the CIA
+        uses: actions/upload-artifact@v7
+        with:
+          name: @NAME@.cia
+          path: release/@NAME@.cia
+          archive: false
+          if-no-files-found: error
+          retention-days: 30

@@ -82,7 +82,7 @@ static void set_target(BitmapData *self)
 
 /* the bitmap whose width limits the picture of the current command (stereo edge handling).
    Also the screen size for the water code: before a frame (Gpu_beginFrame(NULL)) Gpu_screen is NULL;
-   the water code assumed one screen and crashed on the first water drawn (kingdomgen-3ds, 2026-11-18). */
+   the water code assumed one screen and crashed on the first water drawn (kingdom, 2026-11-18). */
 static const BitmapData *screen_now(void)
 {
 	return current_view != NULL ? current_view : Gpu_screen;
@@ -134,6 +134,8 @@ static void use_right(GpuCmd *c, const BitmapData *source, int W)
 	c->right = Stereo_rightPicture(source, upright && x0 <= 0, upright && x1 >= (float)W);
 	if (c->right != NULL) {
 		c->right->gpuReadFrame = Gpu_frameNo;
+	} else {
+		c->dx += Stereo_flatShift(); /* (not on the screen: the waves of a sea, more than RELIEF_KEPT, lay there) */
 	}
 }
 

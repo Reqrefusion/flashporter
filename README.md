@@ -20,7 +20,12 @@ hand-written C Flixel.
 * Plan and history: [docs/AS2C_GENERAL_PLAN.md](docs/AS2C_GENERAL_PLAN.md)
 
 ```
-python tools/all_games.py check build deploy
+python tools/all_games.py check sync build deploy
 ```
-translates every Flixel game in the folders next to this one (`../<name>-3ds`), tests each on the
-PC, builds the `-tr.3dsx` files and puts them on the Azahar emulator's SD card.
+translates every Flixel game in the folders next to this one (`../<name>`), tests each on the
+PC, builds the .3dsx files and puts them on the Azahar emulator's SD card. `python tools/all_games.py cia` then
+makes the .cia files for the HOME menu.
+
+Each game is a repository of its own in the organization, with a copy of this engine, its C and its converted assets: it builds
+without this folder. `sync` writes that copy; the workflow **Sync games** does it for every game of `games.txt` when a version
+tag is pushed here ([guide, section 5.2](docs/PORTING_GUIDE.md#52-the-games-own-repository)).

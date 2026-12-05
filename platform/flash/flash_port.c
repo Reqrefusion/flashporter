@@ -63,6 +63,7 @@ bool Flash_init(const char *documentClass, int stageWidth, int stageHeight, uint
 	/* a Flash program never frees memory itself: the collector is always on (as3/as3gc.c) */
 	as3_gc_enabled = true;
 	As3_stepHook = Port_note; /* as2c --trace: a line before each statement of the traced functions */
+	NativeText_setScreen(Flash_game.screenTexts);
 	Game_static_init();
 	if (Flash_game.keys != NULL) {
 		int n = 0;

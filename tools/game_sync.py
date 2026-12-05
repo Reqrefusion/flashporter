@@ -1,0 +1,131 @@
+"""A game's folder as a repository of its own: what FlashPorter writes there, and whether it is still as it was written.
+
+  python tools/port.py --game ../<name> sync       (in flashporter) after gen + assets: engine/, the repository's own files
+                                                   and flashporter.lock
+  python tools/port.py --game ../<name> verify     (also in the game: python engine/tools/port.py verify) FAILS when a file
+                                                   of engine/, generated/ or assets/ is not the one the lock names
+
+These belong to FlashPorter and are written again by the next sync, so nothing is changed in them by hand:
+  engine/            the runtime (as3, flash, platform, vendor) and the tools that build the game; not the translator
+  generated/         the game's C (port.py gen)
+  assets/            the converted pictures, sounds and data (port.py assets)
+  flashporter.lock   the FlashPorter version and the SHA-256 of these three folders
+  .github/workflows/build-3dsx.yml, build-cia.yml, .gitignore, .gitattributes   (tools/game_repo/)
+README.md and BUILD.cmd are written once, when there is none. Everything else (original/, port/, home/, tests/, port.json) is the game's.
+"""
+import hashlib
+import json
+import shutil
+import subprocess
+from pathlib import Path
+
+LOCK = "flashporter.lock"
+OWNED = ("engine", "generated", "assets")
+ENGINE_DIRS = ("as3", "flash", "platform", "vendor")
+ENGINE_TOOLS = ("port.py", "port_override.py", "braces.py", "plays.py", "cia.py", "cia.rsf", "home_art.py", "game_sync.py", "icon.png", "azahar_shot.ps1",
+                "flixel_src/2.55/org/flixel/data/nokiafc22.ttf")
+TEXT = (".c", ".h", ".inc", ".py", ".rsf", ".ps1", ".md")
+# in tools/game_repo/ -> in the game
+REPO_FILES = {"gitignore": ".gitignore", "gitattributes": ".gitattributes", "BUILD.cmd": "BUILD.cmd",
+              "workflows/build-3dsx.yml": ".github/workflows/build-3dsx.yml", "workflows/build-cia.yml": ".github/workflows/build-cia.yml"}
+
+
+def files_of(folder):
+    """every file of it that belongs in the repository, in a fixed order"""
+    found = [f for f in Path(folder).rglob("*") if f.is_file() and "__pycache__" not in f.parts and f.suffix != ".pyc"
+             and f.relative_to(folder).parts[0] not in ("build", "out")]
+    return sorted(found, key=lambda f: f.relative_to(folder).as_posix())
+
+
+def tree_hash(folder):
+    """the SHA-256 of all names and contents"""
+    h = hashlib.sha256()
+    for f in files_of(folder):
+        h.update(f.relative_to(folder).as_posix().encode("utf-8") + b"\0" + hashlib.sha256(f.read_bytes()).digest())
+    return h.hexdigest()
+
+
+def put(dst, data):
+    """-> True when the file changed (one that is the same keeps its time: it is not compiled again)"""
+    if dst.exists() and dst.read_bytes() == data:
+        return False
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    dst.write_bytes(data)
+    return True
+
+
+def engine_files(eng):
+    """path in engine/ -> its bytes. Text has LF line ends in every checkout of FlashPorter"""
+    eng = Path(eng)
+    src = [f for d in ENGINE_DIRS for f in files_of(eng / d)] + [eng / "tools" / t for t in ENGINE_TOOLS]
+    out = {}
+    for f in src:
+        data = f.read_bytes()
+        out[f.relative_to(eng).as_posix()] = data.replace(b"\r\n", b"\n") if f.suffix in TEXT else data
+    return out
+
+
+def version(eng):
+    """(commit, True when files that are not committed went in too)"""
+    def git(*a):
+        r = subprocess.run(["git", "-C", str(eng), *a], capture_output=True, text=True, errors="replace")
+        return r.stdout.strip() if r.returncode == 0 else None
+    try:
+        commit = git("rev-parse", "HEAD")
+        return commit or "", bool(commit is None or git("status", "--porcelain"))
+    except OSError:
+        return "", True
+
+
+def readme(cfg, name, title, programs):
+    by = cfg.get("author", "").split(" / ")[0]
+    text = ["# %s" % title, "", "**%s**%s on the Nintendo 3DS. The game's own ActionScript, translated to C with "
+            "[FlashPorter](https://github.com/flashporter/flashporter)." % (title, " by " + by if by else ""), "",
+            "## Play", "", "Copy `%s.3dsx` to `SD:/3ds/` and start it from the Homebrew Launcher, or install `%s.cia` with FBI and start it "
+            "from the HOME menu. Sound needs `SD:/3ds/dspfirm.cdc` (dumped from your own console). Saves go to `SD:/3ds/%s/`."
+            % (name, name, name), "", "START + SELECT leaves the game.", "",
+            "## Build", "", "```", "python engine/tools/port.py build        release/%s.3dsx" % name,
+            "python engine/tools/port.py cia          release/%s.cia (needs makerom and bannertool)" % name, "```", "",
+            "Needs devkitPro (3ds-dev), Python 3.9 or newer and Pillow.", "",
+            "`engine/`, `generated/`, `assets/` and `flashporter.lock` are written by FlashPorter: changes made there by hand are lost. "
+            "The game's own files are `original/` (its source), `port/` (functions replaced on the 3DS), `home/` (icon and banner), "
+            "`tests/` and `port.json`.", "", "## Source", "", "Original game: %s" % (cfg.get("original_repo") or "see original/") + "."]
+    if not programs:
+        text += ["", "No license came with the original game: the rights are its authors'."]
+    return "\n".join(text) + "\n"
+
+
+def sync(game, eng, name, title, cfg):
+    """engine/, the repository's files and the lock. -> a line that says what changed"""
+    game, eng = Path(game), Path(eng)
+    for need in ("generated/game/gen", "assets"):
+        if not (game / need).is_dir():
+            raise ValueError("%s is missing: run gen and assets first (or check)" % (game / need))
+    new = engine_files(eng)
+    changed = sum(put(game / "engine" / rel, data) for rel, data in new.items())
+    gone = [f for f in files_of(game / "engine") if f.relative_to(game / "engine").as_posix() not in new]
+    for f in gone:
+        f.unlink()
+    for src, dst in REPO_FILES.items():
+        data = (eng / "tools/game_repo" / src).read_bytes().replace(b"\r\n", b"\n").replace(b"@NAME@", name.encode()).replace(b"@TITLE@", title.encode("utf-8"))
+        if dst != "BUILD.cmd":
+            put(game / dst, data)
+        elif not (game / dst).exists():  # (a game with a hand port beside it has its own)
+            put(game / dst, data.replace(b"\n", b"\r\n"))
+    if not (game / "README.md").exists():
+        lic = any(f.is_file() for pat in ("LICEN*", "licen*", "original/LICEN*", "original/licen*") for f in game.glob(pat))
+        put(game / "README.md", readme(cfg, name, title, lic).encode("utf-8"))
+    commit, dirty = version(eng)
+    lock = {"flashporter": commit, "uncommitted_changes": dirty, **{d: tree_hash(game / d) for d in OWNED}}
+    put(game / LOCK, (json.dumps(lock, indent=2) + "\n").encode())
+    return "%d engine files changed, %d removed; FlashPorter %s%s" % (changed, len(gone), commit[:12] or "(no git)", " + uncommitted changes" if dirty else "")
+
+
+def verify(game):
+    """-> list of problems"""
+    game = Path(game)
+    if not (game / LOCK).exists():
+        return ["%s is missing: run sync in FlashPorter" % LOCK]
+    lock = json.loads((game / LOCK).read_text(encoding="utf-8"))
+    return ["%s/ is not what FlashPorter wrote (flashporter.lock): a file there was changed, added or lost. Change port/ or FlashPorter "
+            "instead, then sync" % d for d in OWNED if not (game / d).is_dir() or tree_hash(game / d) != lock.get(d)]

@@ -1,0 +1,24 @@
+# the games' repositories in the organization, one a line (.github/workflows/sync-games.yml)
+anodyne
+blockscometh
+canabalt
+collisionsdemo
+ezplatformer
+fearless
+flxbloom
+flxblur
+flxcollisions
+flxinvaders
+flxteroids
+helloworld
+kingdom
+levelup
+mode
+particlesdemo
+pathfinding
+replaydemo
+robotwantskitty
+savedemo
+snailiad
+splitscreen
+tilemapdemo

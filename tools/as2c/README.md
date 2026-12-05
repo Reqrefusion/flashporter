@@ -8,7 +8,7 @@ by all 23 Flixel games (docs/PORTING_GUIDE.md, docs/AS2C_GENERAL_PLAN.md).
 
 ## The one rule
 
-**Never edit a file in `translated/game/gen/`.** It is written again on every run. When the output is
+**Never edit a file in `generated/game/gen/`.** It is written again on every run. When the output is
 wrong, fix the tool, runtime or shared Flash library and run it again.
 
 ## Tests: run them after EVERY change of the tool or the runtime
@@ -54,7 +54,7 @@ run of T_Xml fails; the normal runs pass), a 3DS-only NULL write in `As3Bytes_wr
 (only T_Bytes fails: "Write32 @ 0xC ... in As3Bytes_writeObject"). If you change the runner,
 plant such a bug again and see the test fail.
 
-A game in Azahar: `python tools/port.py --game ../<game>-3ds azahar`, then read its runtime.log and
+A game in Azahar: `python tools/port.py --game ../<game> azahar`, then read its runtime.log and
 Azahar's own log. [Porting guide](../../docs/PORTING_GUIDE.md#5-build-for-the-3ds-and-test-in-the-emulator)
 
 ALSO ON THE 3DS: `python tools/as2c/tests/run_tests.py --3ds` builds the same tests with
@@ -104,8 +104,8 @@ A review of the tool from 2026-11-16 (a snapshot: test results, findings, priori
 
 ## Running it
 
-`python tools/port.py --game ../<game>-3ds gen` (in the flashporter folder) runs as2c with the settings
-from port.json and writes `translated/game/gen`; `translated/game/gen/gen_report.txt` lists the
+`python tools/port.py --game ../<game> gen` (in the flashporter folder) runs as2c with the settings
+from port.json and writes `generated/game/gen`; `generated/game/gen/gen_report.txt` lists the
 classes not linked, names no source defines and run-time class lookups. By hand:
 
 ```
@@ -113,7 +113,7 @@ python tools/as2c/as2c.py --src <AS3 root> --flixel <the game's own org/flixel> 
     [--roots <document class> ...] [--skip <regex of files not to translate> ...] [--strict]
 ```
 
-Then run `python tools/port.py --game ../<game>-3ds debug`. In `as3:` diagnostics, distinguish an
+Then run `python tools/port.py --game ../<game> debug`. In `as3:` diagnostics, distinguish an
 untranslated operation from a thrown AS3 exception. For example, null member access can throw
 `#1009`; an uncaught listener exception skips the rest of that listener.
 
@@ -141,7 +141,7 @@ there). 210 functions on both sides, 86.5 % alike on average. What the remaining
   Arrays / objects (`Utils_getRGB` returns a struct by hand, a dictionary from the tool);
 * the hand version is LESS faithful in places: `Castle_morph` makes new FlxPoints where AS3's
   `slice()` shares them; the tool does it right (through a slower dynamic call);
-* RUNNING it (2026-11-18): `kingdomgen-3ds` is a game folder with the tool's Kingdom on this engine
+* RUNNING it (2026-11-18): `kingdom` is a game folder with the tool's Kingdom on this engine
   (`sh gen.sh`, `python tools/port.py host`). `python tests/compare_kingdom.py` there runs it and the
   hand port with the same inputs and the same random numbers and compares the game state of every
   frame (player x, coins, phase, day, beggars, characters, trolls, bunnies, camera, FlxG's random
@@ -161,7 +161,7 @@ there). 210 functions on both sides, 86.5 % alike on average. What the remaining
   too. The camera is the same to the last bit (port.c now writes player_x / camera_x with 17
   digits). The night colour (Weather's ColorMatrix on the camera picture) was not drawn on the
   3DS: now `GPUCMD_MATRIX` (PORTING_GUIDE mistake 17); Azahar against the PC: 2-4 of 255 apart.
-* NPCS (2026-11-19): `python tests/compare_npcs.py` in kingdomgen-3ds compares every NPC of both
+* NPCS (2026-11-19): `python tests/compare_npcs.py` in kingdom compares every NPC of both
   builds (beggars, characters, archers, trolls, bunnies: position, speed, occupation, action, goal,
   coins, hunger, timers) for 30000 frames. Four scripts (long_autoplay, npc_check, night_click,
   ride_village; up to 51 NPCs at once): **every NPC the same in every frame**, after two fixes:
@@ -218,7 +218,7 @@ listed here.)
 | Kingdom (run): `no such member (read): PlayState.SkylineHillsImg` (test T_Embeds) | `this[objType + "Img"]`: [Embed] fields were not in the table of members reached by name | reflect.py: every [Embed] field of a game class (read as its path, like `any_classref`) |
 | Kingdom (run): `no such method: Array.slice` (test T_Kingdom) | an Array method called on an untyped value (`ARCHER_POSITIONS[i].slice()`) | as3rt.c dyn_callv: slice, concat, reverse, unshift, lastIndexOf for lists |
 | Kingdom: water without ripple offsets, silently (test T_Flash) | `perlinNoise(..., [perlinOffset])` -> `(const Point *)LIST(...), 0`: an AS3 Array cast to a C array, count 0 | call_args: an Array for a C array parameter (int / uint / Number / Point) becomes a C array (`(const Point[]){...}` for a literal, `List_c_points(list)` else) and the next integer C parameter its count; model.py hides those count parameters from the AS3 side |
-| kingdomgen: 884 "unknown name" TODOs, no error | `--flixel` pointed at a folder without .as files (the game's org/ folder had not been copied) | as2c.py stops: "no Flixel sources under --flixel" |
+| kingdom: 884 "unknown name" TODOs, no error | `--flixel` pointed at a folder without .as files (the game's org/ folder had not been copied) | as2c.py stops: "no Flixel sources under --flixel" |
 | Kingdom: `Reed;Castle;Treeline;...;` in a class body did not parse; a `{ block }` there was parsed and then silently left out of the C (test T_ClassBody) | statements outside any function are the class's static initialiser | parse.py `static_statement` (all of them in one `$static`), emit.py writes it as `X_static_block()`, called at the end of `X_static_init`; a value alone as a statement gets `(void)` |
 | Kingdom: `Vector.<Vector.<Number>>` did not parse (test T_ClassBody) | the tokenizer reads the closing `>>` as one token | parse.py `close_angle()` takes one `>` of `>>` / `>>>` |
 | Kingdom: `Workable_needsWork` undeclared, `(c as Workable)` did not compile (test T_Interfaces) | interfaces had no translation at all: a call through an interface type went to the interface itself, `is`/`as` used a class object that does not exist | interface methods are GameVT slots, each implementing class fills them (model.py `implements`, `is_subclass` knows interfaces); `as3_is_I` / `as3_as_I` per interface in gen.h |
@@ -247,11 +247,11 @@ statement runs; platform/flash points `As3_stepHook` at `Port_note`). Take the s
 ## How to find memory corruption on the console
 
 Symptoms: a crash or hang inside `malloc`/`free`/`mallinfo` (find the function with
-`arm-none-eabi-addr2line -f -e build/translated/3ds/<game>-tr.elf <PC from the Azahar log>`), often only after
+`arm-none-eabi-addr2line -f -e build/translated/3ds/<game>.elf <PC from the Azahar log>`), often only after
 many rooms, and the PC build (also with ASAN) shows nothing.
 
 1. Build a CHECK build and run the same test again:
-   `PORT_CFLAGS="-DAS3_GC_CHECK -DAS3_ALLOC_STATS" python tools/port.py --game ../<game>-3ds build` then `deploy`.
+   `PORT_CFLAGS="-DAS3_GC_CHECK -DAS3_ALLOC_STATS" python tools/port.py --game ../<game> build` then `deploy`.
    (port.py compiles everything again when the flags change.)
 2. Read `runtime.log` for `GC ERROR` lines. They name the block (its class, or its size and the
    source line that made it) and what happened to it: written past its end, header overwritten,
@@ -260,13 +260,13 @@ many rooms, and the PC build (also with ASAN) shows nothing.
 3. If the check build shows no error, the bad write is into memory that is NOT an as3 block:
    look for a C array indexed without a range check (Anodyne: `_tileObjects[Tile + i]` past the
    end). Azahar's log shows such accesses as "unmapped Read/Write ... at PC x" (the emulator
-   goes on, a real console stops): `arm-none-eabi-addr2line -f -e build/translated/3ds/<game>-tr.elf x`
+   goes on, a real console stops): `arm-none-eabi-addr2line -f -e build/translated/3ds/<game>.elf x`
    names the function. Fix the FIRST one in the log; the rest are often its consequences.
 4. Build again WITHOUT the flags before measuring speed (the checks are slow).
 
 ## How to find the cause of a "nothing happens" bug
 
-1. `python tools/port.py --game ../<game>-3ds debug` and read the `as3:` lines first.
+1. `python tools/port.py --game ../<game> debug` and read the `as3:` lines first.
 2. If there is none: add a TEMPORARY `fprintf(stderr, ...)` to the generated file with a small
    Python script (never by hand; the next `gen` writes the file again), print the values the AS3
    code depends on, compare with what the `.as` source expects. Anodyne's walking bug was found

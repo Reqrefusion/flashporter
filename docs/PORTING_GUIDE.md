@@ -27,25 +27,34 @@ flashporter/           THE TRANSLATOR AND ITS RUNTIME. The only place where engi
   docs/                this guide, the plan (AS2C_GENERAL_PLAN.md)
   audit/               dated audit records and their evidence
 
-<game>-3ds/            ONE GAME, next to flashporter.
+<game>/                ONE GAME, next to flashporter, and a repository of its own (section 5.2).
   original/            the original .as files and assets (never edit)
-  original_swf/        the published SWF decompiled again (FFDec): scripts/ is what gets translated
-  port.json            name, title, settings (section 2)
-  tests/               test scripts (play_translated.txt, scenarios/), approved pictures (golden/)
-  translated/          everything the build writes: game/gen (the C), romfs, out (pictures)
-  build/translated/    object files, the PC runner
-  release/<name>-tr.3dsx   the 3DS program
+  original_swf/        the published SWF decompiled again (FFDec), when there is one: scripts/ is what gets translated
+  port.json            name, title, settings (section 2); what belongs to one console is in its section ("3ds")
+  port/                functions replaced by hand: common/, 3ds/, host/ (section 7.1)
+  home/3ds/            the icon and the banner of the HOME menu and their art.json (section 5.0)
+  tests/               test scripts (play.txt, scenarios/), recorded plays, approved pictures (golden/)
+  generated/           WRITTEN BY FLASHPORTER: the C of the game (game/gen)
+  assets/              WRITTEN BY FLASHPORTER: the converted pictures, sounds, fonts and data
+  engine/              WRITTEN BY FLASHPORTER (sync): the runtime and the tools that build the game; no translator
+  flashporter.lock     WRITTEN BY FLASHPORTER (sync): its version and the checksums of these three folders
+  build/translated/    object files, the PC runner, out/ (pictures); not in the repository
+  release/<name>.3dsx  the 3DS program (its saves: sdmc:/3ds/<name>/); <name>.cia for the HOME menu; not in the repository
 ```
 
-A game folder may also hold a hand port of the game (`game/`, its own engine copy, `release/<name>.3dsx`):
-that belongs to `../flixel-3ds`. FlashPorter never changes it; it only reads its control table and its approved
-pictures when port.json has none of its own (sections 3 and 4).
+The translated program is the game's main and only version since 2026-12-05. The hand ports of 22 games (`game/`, their
+engine copies, their last .3dsx) were taken out of the folders then; they are in `../_native_backup/`. The folders were
+renamed the same day: `<name>` became `<name>`, because another console can follow (a Wii port gets `port/wii`,
+`home/wii`, a "wii" section in port.json and a `platform/wii` here). Only `kingdom` still holds a hand port beside the
+translated program: that one is called `kingdomgen`, the translated one takes its name and title from port.json
+`"translated": {"name", "title"}` (port.py `has_hand_port`). FlashPorter never changes a hand port; it only reads its
+control table and its approved pictures when port.json has none of its own (sections 3 and 4).
 
 ---
 
 ## 2. A new game
 
-1. Make the folder `../<name>-3ds` with the original in `original/` (sources and assets) and, when the
+1. Make the folder `../<name>` with the original in `original/` (sources and assets) and, when the
    published SWF differs from the sources, the SWF decompiled with FFDec into `original_swf/`
    (mistake 8).
 2. Write `port.json`:
@@ -56,7 +65,8 @@ pictures when port.json has none of its own (sections 3 and 4).
   "title": "My Game",
   "author": "...",
   "asset_root": "original/src",
-  "translated": {}
+  "translated": {},
+  "3ds": {}
 }
 ```
 
@@ -68,24 +78,31 @@ pictures when port.json has none of its own (sections 3 and 4).
 | `src` | the ActionScript to translate (default `original_swf/scripts`, else `asset_root`) |
 | `flixel` | the game's own Flixel folder (default: the folder of its `FlxG.as`, else `tools/flixel_src/2.55`) |
 | `document` | `{"class", "width", "height", "color", "frameRate"}` when the sources have no `[SWF(...)]` |
-| `keys` | the controls (section 3) |
-| `focus` | the top-screen window for a stage larger than 400x240 (section 3) |
 | `skip` | regular expressions of source files to leave out |
 | `keep` | classes reached only by a name made at run time (`gen_report.txt` lists such lookups) |
 | `trace` | C function names that log every top-level statement to runtime.log (a slow or hanging line; take it out afterwards) |
 | `like_native` | the scenario pictures must match `tests/golden` (section 4) |
+| `name`, `title` | only for a game with a hand port beside it: the translated program's own |
 
-Unless port.json says `"flixel_mode": "translated"`, the program is `<name>-tr.3dsx` with its own SD
-folder `sdmc:/3ds/<name>-tr`, so it can sit beside a hand port of the same game.
+Settings of `"3ds"`, what belongs to this console (all optional):
+
+| key | meaning |
+|---|---|
+| `keys` | the controls (section 3) |
+| `focus` | the top-screen window for a stage larger than 400x240 (section 3) |
+| `touch`, `screens` | the stylus and a portrait game (section 3) |
+| `cia` | the .cia's numbers (section 5.0) |
+
+The program is `release/<name>.3dsx`, its SD folder `sdmc:/3ds/<name>` (saves, runtime.log, recorded plays).
 
 3. Run, in the flashporter folder:
 
 ```
-python tools/port.py --game ../mygame-3ds doctor     (compilers and tools)
-python tools/port.py --game ../mygame-3ds check      (translate, convert assets, PC build, scripted run)
+python tools/port.py --game ../mygame doctor     (compilers and tools)
+python tools/port.py --game ../mygame check      (translate, convert assets, PC build, scripted run)
 ```
 
-`gen` writes `translated/game/gen/gen_report.txt`: every `AS2C_TODO` (a place the tool could not
+`gen` writes `generated/game/gen/gen_report.txt`: every `AS2C_TODO` (a place the tool could not
 translate), every class left out and every run-time class lookup. 0 TODOs is the goal.
 
 ---
@@ -95,7 +112,7 @@ translate), every class left out and every run-time class lookup. 0 TODOs is the
 The game is a Flash program on a 400x240 top screen (the stage scaled to fit, or a 1:1 window of it).
 The console buttons become Flash key events; the stylus on the lower screen is the mouse.
 
-**A portrait game over both screens.** `"screens": "tall"` in port.json's `translated`: the stage (at most 400x480) is shown 1:1,
+**A portrait game over both screens.** `"screens": "tall"` in port.json's `3ds`: the stage (at most 400x480) is shown 1:1,
 its last 240 rows on the lower screen and the rest above (The Blocks Cometh, 320x480: half its size before). The stylus is the
 mouse in the lower part; a button in the upper part needs a key. 3D is only in the upper part: keep what moves between the
 screens at depth 0.
@@ -106,13 +123,13 @@ screens at depth 0.
   is played with the mouse (drag, draw, aim, click buttons) is played there.
 * **The stylus as a mouse** (`platform/common/pen.h`): a touch first moves the mouse there for one frame (over, with Flash's
   mouseOver / rollOver events), then presses it. Between touches the mouse stays where the stylus was, so a tool tip can still
-  be read. `"touch": {"click_on_release": ["EscapeState"]}` in port.json's `translated`: while FlxG.state is one of these
+  be read. `"touch": {"click_on_release": ["EscapeState"]}` in port.json's `3ds`: while FlxG.state is one of these
   classes (`"*"`: always) a touch is only OVER things and the click comes when it ends; slide off to change your mind. For
   menus that show a price or a tip under the mouse and act on `justPressed` (Fear Less!'s upgrades were bought before the
   price could be read). Not where the player draws, drags or holds the button.
 * The mouse arrow is never drawn (the game goes on believing that it is: FlxButton needs `FlxG.mouse.visible`). A cursor
   picture of the game's own is shown while something touches the screen; `"touch": {"cursor": false}` hides it too.
-* `"keys"` in port.json: a list of `[button, key code, state, label]`. Buttons: A B X Y L R UP DOWN LEFT
+* `"keys"` in port.json's `3ds`: a list of `[button, key code, state, label]`. Buttons: A B X Y L R UP DOWN LEFT
   RIGHT START SELECT, TOUCH (a touch of a lower screen the game draws itself) (the D-pad and the Circle Pad are the same). The key code is a Flash key code
   (`flash.ui.Keyboard`), or 65536 for the mouse button at the pointer. `state` (or null): the line only
   counts while `FlxG.state` is of that class. `label` with 65536: the mouse is put on the middle of the
@@ -129,11 +146,11 @@ screens at depth 0.
 ## 4. Test on the PC (every time you change something)
 
 ```
-python tools/port.py --game ../mygame-3ds check
+python tools/port.py --game ../mygame check
 ```
 
 It translates the game, converts the assets, builds the PC runner, plays the test script and writes
-pictures to `translated/out/`. **Open the pictures and look at them.** "CHECK OK" only means it did
+pictures to `build/translated/out/`. **Open the pictures and look at them.** "CHECK OK" only means it did
 not crash. `check` also fails on "uncaught error in an event listener" (mistake 20), runs the game under
 collector stress, and runs every scenario.
 
@@ -145,9 +162,9 @@ collector stress, and runs every scenario.
 * Scenarios: `tests/scenarios/<name>.txt`, a test script with `# freeze N` (the frame to check). With an
   approved picture `tests/golden/<name>_top.png` the top picture is compared with it; a difference fails
   `check` only with `"like_native": true` (a hand port may frame its screen differently).
-* Crash or strange behaviour: `python tools/port.py --game ../mygame-3ds debug` (address sanitizer: the
-  file and line of the bad memory access; read the first stack lines in `translated/game/gen`).
-* The PC runner itself: `build/translated/<name>_host.exe --assets translated/romfs --out <folder>
+* Crash or strange behaviour: `python tools/port.py --game ../mygame debug` (address sanitizer: the
+  file and line of the bad memory access; read the first stack lines in `generated/game/gen`).
+* The PC runner itself: `build/translated/<name>_host.exe --assets assets --out <folder>
   --frames N` with `--cpu 1` (the CPU drawing instead of the GPU path), `--tree N` (the display list at
   frame N), `--profile 1`, `--gc-stress N`.
 
@@ -156,13 +173,13 @@ collector stress, and runs every scenario.
 ## 5. Build for the 3DS and test in the emulator
 
 ```
-python tools/port.py --game ../mygame-3ds build
-python tools/port.py --game ../mygame-3ds deploy
-python tools/port.py --game ../mygame-3ds azahar
+python tools/port.py --game ../mygame build
+python tools/port.py --game ../mygame deploy
+python tools/port.py --game ../mygame azahar
 ```
 
-The emulator picture goes to `translated/out/azahar.png`, the log to
-`%APPDATA%/Azahar/sdmc/3ds/<name>-tr/runtime.log`. `azahar` uses the same test script as `check`
+The emulator picture goes to `build/translated/out/azahar.png`, the log to
+`%APPDATA%/Azahar/sdmc/3ds/<name>/runtime.log`. `azahar` uses the same test script as `check`
 (or `--script`); `--freeze N` stops at that frame, `--stall S` stops a hang. It sets aside the game's
 `*.sol*` save files and restores them afterwards; with `--keep-saves` the run uses them.
 
@@ -191,6 +208,31 @@ changes); it costs about 1 ms a frame itself. `slider V` runs the same script wi
 | `sound: ... failed` grows, or a sound is `off` | no free voice / NDSP channel (a stereo sound takes two of 24), or a missing file | the `sound:` line names what plays |
 | `linear N KB free` is low (under ~1 MB) | GPU memory (textures, surfaces) is nearly full | the same line lists the largest textures (mistake 16) |
 
+### 5.0 The icon, the banner and the .cia
+
+```
+python tools/port.py --game ../mygame icon       home/3ds/art.json -> icon.png (48x48) and banner.png (256x128) there
+python tools/port.py --game ../mygame build      (the icon is in the .3dsx too)
+python tools/port.py --game ../mygame cia        release/<name>.cia from the last build
+python tools/all_games.py build cia deploy           every game
+python tools/home_art.py --sheet sheet.png ../anodyne ../mode  the icons and banners of several games on one picture
+```
+
+`home/3ds/art.json` describes both pictures in layers made from the game's own art: the format is at the top of
+[tools/home_art.py](../tools/home_art.py). Pictures that are not in `original/` go into `home/3ds/` too. Without an
+`art.json` the icon is cut out of a picture of `check` (often a poor one) and there is no banner, so no .cia.
+
+A .cia is installed on the console (FBI) and starts from the HOME menu. It holds the same program and data as the
+.3dsx and uses the same SD folder: saves go from one to the other. On a New 3DS it asks for 124 MB, 804 MHz and the L2
+cache, on an Old 3DS for 64 MB ([tools/cia.rsf](../tools/cia.rsf)). The sound still needs `dspfirm.cdc` on the card.
+Its title number is made from `name` in port.json: do not change that name after a release (`"3ds": {"cia": {"unique_id",
+"product_code"}` set them by hand; the tests look for two games with one number).
+
+It needs two programs that devkitPro does not bring, makerom (3DSGuy/Project_CTR) and bannertool: on PATH, in
+`MAKEROM` / `BANNERTOOL`, or below `%LOCALAPPDATA%/Programs/ctr-tools`. `doctor` says whether they are there.
+
+To test the .cia's program in the emulator without installing it: `port.py cia --cxi`, then `port.py azahar --cxi`.
+
 ### 5.1 What a person played: recordings, problems, tests
 
 A play leaves in `plays/<number>/`: `play.txt` (the recording), the `.sol` files it began with, the log files (moved
@@ -200,11 +242,11 @@ there when the game starts the next time; until then they are in the data folder
 last 5 plays are kept, and 10 older ones with a problem.
 
 ```
-python tools/plays.py --game ../mygame-3ds list                    (--sd E:\ for a console's card)
-python tools/plays.py --game ../mygame-3ds replay 12               on the PC
-python tools/plays.py --game ../mygame-3ds replay 12 --until 4310  the picture the player marked
-python tools/plays.py --game ../mygame-3ds replay 12 --azahar      in the emulator
-python tools/plays.py --game ../mygame-3ds keep 12 death_loop      -> tests/plays/death_loop
+python tools/plays.py --game ../mygame list                    (--sd E:\ for a console's card)
+python tools/plays.py --game ../mygame replay 12               on the PC
+python tools/plays.py --game ../mygame replay 12 --until 4310  the picture the player marked
+python tools/plays.py --game ../mygame replay 12 --azahar      in the emulator
+python tools/plays.py --game ../mygame keep 12 death_loop      -> tests/plays/death_loop
 ```
 
 `replay` says whether each problem happened again, and whether the game went the same way: once a second the recording
@@ -233,6 +275,36 @@ files whose content, headers or flags changed (`build/translated/*/objects.json`
 
 ---
 
+### 5.2 The game's own repository
+
+Every game is a repository of the organization (`github.com/flashporter/<name>`), and builds without FlashPorter beside it:
+
+```
+python tools/port.py --game ../mygame check        the C and the assets, tested on the PC
+python tools/port.py --game ../mygame sync         engine/, the workflows, .gitignore, .gitattributes and flashporter.lock
+python tools/port.py --game ../mygame verify       engine/, generated/ and assets/ are what FlashPorter wrote
+python tools/all_games.py check sync               the same for every game
+```
+
+In the game's own folder: `python engine/tools/port.py build` (or `cia`, `icon`, `host`, `run`, `verify`, `deploy`), without
+`--game`. `gen`, `assets`, `check` and `sync` work in FlashPorter only.
+
+* `engine/`, `generated/`, `assets/` and `flashporter.lock` are never edited by hand. `flashporter.lock` holds the checksum of each:
+  `verify`, which is also the first step of the game's workflows, FAILS after a change there. `uncommitted_changes: true` in it says
+  that FlashPorter had changes outside of its commit: commit FlashPorter, then sync again, before a release.
+* `README.md` and `BUILD.cmd` are written once, when the game has none. The workflows come from `tools/game_repo/`: change them
+  there, not in a game.
+* A game's workflows: **Build 3DSX** (every push: builds in devkitPro's container and replaces the `latest` release; a tag makes a
+  release of its own) and **Build CIA** (by hand).
+* FlashPorter's workflow **Sync games** (`.github/workflows/sync-games.yml`; a tag `v*`, or by hand, also for one game): translates
+  every game of `games.txt` with the new version, tests it on the PC and pushes the result to the game's repository; that push starts the
+  game's Build 3DSX. A game that fails keeps its old version and gets an issue. It needs the secret `GAMES_TOKEN` in FlashPorter's
+  repository: a token with Contents, Workflows and Issues "write" on the games' repositories.
+* A new game: add its name to `games.txt` (a test compares the list with the folders beside FlashPorter).
+* `assets` converts a file again when the CONTENT of its source changed (`assets/.sources_manifest`), so a fresh checkout converts
+  nothing. A data file next to the sources goes in only when the game's code names it.
+* `original/` must not hold a `.git` (git takes it for a submodule) nor a `.gitignore` that hides source files.
+
 ## 6. Record how far you got
 
 `port.json` -> `status.level`, one of (in this order): `translated`, `host_built`,
@@ -243,7 +315,7 @@ write a level you really reached. Put what is not verified into `status.notes`.
 
 ## 7. When the output is wrong
 
-* Never edit `translated/` (the generated C): fix the translator (`tools/as2c`), the runtime (`as3/`),
+* Never edit `generated/` (the generated C): fix the translator (`tools/as2c`), the runtime (`as3/`),
   the Flash layer (`flash/`, `tools/as2c/lib`, `lib_native`) or the platform (`platform/`), and run it
   again. Never a rule for one game.
 * A translator bug gets a new small test in `tools/as2c/tests/cases` FIRST (it fails before the fix);
@@ -283,7 +355,7 @@ would be right for every game: an override is the exception, and small.
     <game>/port/3ds/MenuState.c      in the 3DS build only
     <game>/port/pc/MenuState.c       in the PC build only (port.py host / run / debug)
 
-The file is matched to `translated/game/gen/MenuState.c` by name. Each function it defines replaces the
+The file is matched to `generated/game/gen/MenuState.c` by name. Each function it defines replaces the
 generated function of that name; every other function comes from the generated file. A function in
 both port/common and port/3ds is taken from port/3ds. The file may also have `#include` lines and new
 `static` helpers (functions, prototypes, variables); it is compiled inside the generated file, so it
@@ -305,9 +377,15 @@ current hashes; also the first time). A file without a generated file of its nam
 not in it (and not static), a different signature, a function twice, an old hash, anything other than
 functions / includes / static helpers: an error, also for a platform that is not being built.
 
+A picture or data file can be replaced the same way: `<game>/port/assets/<path>` takes the place of the source file
+`<path>` (relative to the sources, as `[Embed]` names it) when `port.py assets` makes the game's assets. Anodyne's
+`port/assets/res/font/es_white.png` is its Spanish font with the Turkish letters drawn after the others. A file there that
+replaces nothing is an error. `port/lang/` holds a translation of the game's own: its texts and the scripts that turn them
+into C for an override (Anodyne's Turkish: `port/lang/make_tr.py` writes `port/common/tr_dialogue.h`).
+
 `check` and the translator tests build the plain generated C (the overrides are only checked there);
 the merged files are written to `build/translated/port/<platform>/` with `#line` directives, so compiler
-errors name the override's own lines. `translated/` and the AS3 sources stay as they are.
+errors name the override's own lines. `generated/` and the AS3 sources stay as they are.
 
 ### 7.2 A lower screen and 3D depth of the game's own
 
@@ -318,12 +396,12 @@ errors name the override's own lines. `translated/` and the AS3 sources stay as 
   `PortHooks_buttons(...)` makes every Flixel button of the state a big touch button. A touch elsewhere is the key `TOUCH`.
 * No button and no menu stays on the upper screen: the drawings are to be seen there. Three ways to bring one down:
   1. own big buttons: `PortHooks_button` (or `_touchArea` with a label that begins with `#`), then call the game's own function or
-     hold its key with `PortHooks_key(code)` (`snailiad-3ds`: every menu; `robotwantskitty-3ds`);
+     hold its key with `PortHooks_key(code)` (`snailiad`: every menu; `robotwantskitty`);
   2. the game's own sprites: while they are drawn, put `PortHooks_canvas(w, h)` in the place of the camera's buffer, show
-     `PortHooks_canvasPicture()` below, and let the stylus be the mouse in it with `PortHooks_touchStage` (`anodyne-3ds`, `levelup-3ds`);
-  3. `PortHooks_view(x, y, w, h)`: the upper screen shows only the part of the stage without the panel (`pathfinding-3ds`).
+     `PortHooks_canvasPicture()` below, and let the stylus be the mouse in it with `PortHooks_touchStage` (`anodyne`, `levelup`);
+  3. `PortHooks_view(x, y, w, h)`: the upper screen shows only the part of the stage without the panel (`pathfinding`).
   Use the game's OWN look: its pictures, frames, fonts, colours and cursors (`FlxG_addBitmap` gives an embedded picture; look at the
-  original menu first: the plain `<name>-tr_host.exe` shows it). `PortHooks_button` is for demos that have no look of their own.
+  original menu first: the plain `<name>_host.exe` shows it). `PortHooks_button` is for demos that have no look of their own.
   A map is readable: it follows the player and can be pulled and made larger (`PortHooks_map`, `MapView_zoom`).
   A picture the game itself asks for MIRRORED (`loadGraphic(x, true, true ..)`) gets a key of your own: `FlxG_addBitmap(x, false, false,
   "port x")`. Some Flixel versions give null for the mirrored picture when only the plain one is in the cache: Snailiad fell at the start
@@ -336,43 +414,60 @@ errors name the override's own lines. `translated/` and the AS3 sources stay as 
   Flixel's draw functions (`platform/flash/flixel25/`). Rules: the left eye is the original picture; what is drawn over another
   thing is never behind it.
 
-Look at `ezplatformer-3ds/port/common/PortHooks.c` (short) and `flxteroids-3ds` (a radar). Other Flixel versions: wrap the draw
-function in the game's `port/` (`fearless-3ds/port/common/FlxSprite.c`). Check both eyes on the PC:
-`<name>-tr_host_port.exe --assets romfs --out DIR --frames 1001 --png-every 100 --stereo 8 --script play.txt` writes
+Look at `ezplatformer/port/common/PortHooks.c` (short) and `flxteroids` (a radar). Other Flixel versions: wrap the draw
+function in the game's `port/` (`fearless/port/common/FlxSprite.c`). Check both eyes on the PC:
+`<name>_host_port.exe --assets romfs --out DIR --frames 1001 --png-every 100 --stereo 8 --script play.txt` writes
 `frame_N_top.png`, `frame_N_right.png` and `frame_N_bottom.png`.
 
 ### 7.3 3D for a game seen from above, and for one picture
 
 Layers are enough for a game seen from the side. Seen from above, floor, walls, trees and people are in one map or one layer:
-with one depth for each layer a tree is a sticker on the floor. Two general parts of the engine, `anodyne-3ds/port` is the example:
+with one depth for each layer a tree is a sticker on the floor. Two general parts of the engine, `anodyne/port` is the example:
 
-* **The map in relief** (`platform/common/relief.h`, `Relief_draw`): every pixel of a tile has a height 0 .. 7. It needs any tile
-  map (a callback gives the tile at a place), its sheet and a table of heights. The heights may be written by hand or made by
-  `tools/relief.py` from depth maps of all rooms (iw3, Depth Anything V2; the PC only): one picture's depth map is wrong here
-  and there, hundreds of rooms vote about the same tile. The game's own script gives the rooms and says what is floor, water
-  and a hole (`anodyne-3ds/port/make_heights.py`).
+* **The map in relief** (`platform/common/relief.h`, `Relief_draw`): every ROOM of the map has a depth map, one value 0 .. 255 for
+  each pixel, and the whole room is drawn as one picture, so a wall or a cave goes over the edges of the tiles. It needs a callback
+  for the tile at a place (give the tile that is SEEN: in Anodyne `_data` is not it for some doors) and the sheet. The depth maps
+  are made by `tools/relief.py` from pictures of all rooms (iw3, Depth Anything V2; the PC only): `solve` finds the floor of each room and
+  one scale for all of them, `room_heights` puts in what the game knows. The game's own script gives the rooms and says
+  what is floor, wall, door, water and a hole (`anodyne/port/make_heights.py`).
+* **Everything grows out of the floor.** The model knows that a tree is near, not where it stands: used alone, trees and walls float. Seen from
+  above a thing is drawn upwards from its foot, so its foot is on the floor and each row above it is nearer by the same `rise`
+  (3/16 of a pixel of shift). The sprites use the same number, so a tree, a wall, a villager and the player stand alike. An opening in a wall
+  (a cave) is at the floor at its foot and goes in above it.
+* **Where a thing ends** is in the tiles: a rock is painted over a floor tile, `painted_floor` finds that floor around it and `feet` the
+  place where two things only touch (two rocks, a rock before a cliff), or the upper one floats. `repeated` finds the pieces of walls and
+  hedges: they are as high as a tile, not as they are long.
+* **What only the game's script can say** (look at `WALLS`, `SKY`, `SEA`, `ABYSS`, `ROOF` in Anodyne's): a sea that is a wall for the game's rules, the
+  sky, the black around a platform (the model takes all three for something that stands), leaves that hang over everything (`roof`).
+* **Look before you believe**, each of these was wrong in only one or two areas: `relief.rooms_sheet` (many rooms: picture | model | heights in
+  colours) and `relief.tiles_sheet` (what each tile was taken for: floor, wall, below the floor, the floor painted in it). Anodyne's script
+  has them as commands: `python port/make_heights.py look`, `tiles FOREST`, and `visit FOREST_04_07` or `visit doors`: those rooms in the
+  game itself, both eyes.
 * **What stands on it** (`Stereo_stand(ground, rise, nearest)` .. `Stereo_lie()` around the draw call, inside `Stereo_enter`): the
-  feet have the depth of the ground, the head is nearer. `ground` is the row of the GROUND under the sprite, not of its
-  feet: who jumps or flies comes nearer as a whole, the shadow stays on the floor. What lies flat needs nothing.
+  feet have the depth of the ground (`Relief_at`), the head is nearer. `ground` is the row of the GROUND under the sprite, not of its
+  feet: who jumps or flies comes nearer as a whole, the shadow stays on the floor. What lies flat needs nothing. From 32 rows up use
+  `Relief_stand`: it leans without steps. A sprite that is a part of the map (a door, a lid) gets the map's own depth: `Relief_on`.
 
 **One picture in relief** (`Relief_picture` in `platform/common/relief.h`, any kind of game): a large painted picture, or the
-frames of an animation, has a depth 0 (far) .. 7 (near) for every pixel. Examples: `snailiad-3ds/port` (the story, the endings),
-`fearless-3ds/port` (the title's forest and house, the good end), and the shortest ones: `blockscometh-3ds/port` (title, credits),
-`levelup-3ds/port` (the story), `robotwantskitty-3ds/port` (the end), `kingdomgen-3ds/port` and `anodyne-3ds/port` (the titles).
+frames of an animation, has a depth 0 (far) .. 255 (near) for every pixel. Examples: `snailiad/port` (the story, the endings),
+`fearless/port` (the title's forest and house, the good end), and the shortest ones: `blockscometh/port` (title, credits),
+`levelup/port` (the story), `robotwantskitty/port` (the end), `kingdom/port` and `anodyne/port` (the titles).
 
-1. `port/make_depth.py` gives iw3 the picture as the game shows it, with what lies behind it, and makes the table:
-   `relief.picture_levels(frames, depths)` cuts the soft depth map along the lines of the drawing. Look at
-   `relief.show_levels(...)` before you go on: a wrong step is easier to see there than in the game. For pictures that need
-   nothing special `relief.picture_table(...)` does all of it. Its `flat` is for signs and letters: one depth, or the letters
-   bend. A drawing with smooth edges (not pixel art) needs `least=7, rim=2`, or its outlines leave rows of dots behind.
-2. In `port/common`, around the sprite's own draw: `Relief_picture(table, name, frame, w, h, shift)`, the draw, `Stereo_lie()`.
-   `shift[8]` is the shift of each step in pixels with the slider at its end, the farthest first, at most 8.
-3. The left eye is the game's own draw. The right eye gets a picture of its own, made once for each frame and kept (eight of
-   them): fades, colours and scale work. The sprite's frame must have the size w x h; another size is drawn flat.
-4. What is drawn over the picture must be nearer than its nearest step, what is drawn under it farther than its farthest.
+1. `port/make_depth.py` gives iw3 the picture as the game shows it, with what lies behind it, and writes the depth map as a grey PNG:
+   `port/depth/<name>@<height of a frame>.png`, the frames below each other. THE DEPTH MAP IS USED AS IT IS: no steps, no smaller
+   size (until 2026-12-05 there were 8 steps, and one saw their edges). `port.py assets` packs it into `assets/_depth/`, the game reads it frame by
+   frame. You may paint in the PNG. Look at `relief.show(...)` before you go on. For pictures that need nothing special
+   `relief.picture_depths(...)` does all of it. Its `flat` is for signs and letters: one depth, or the letters bend. A drawing
+   with smooth edges (not pixel art) needs `rim=2`, or its outlines stay behind.
+2. In `port/common`, around the sprite's own draw: `Relief_picture(name, frame, w, h, farthest, nearest)`, the draw, `Stereo_lie()`.
+   `farthest` and `nearest` are the shifts of 0 and 255 in pixels with the slider at its end, at most 8. Between them every
+   pixel moves by its own part of a pixel.
+3. The left eye is the game's own draw. The right eye gets a picture of its own, made once for each frame and kept (64,
+   but not more pixels than twelve big ones): fades, colours and scale work. The sprite's frame must have the size w x h; another size is drawn flat.
+4. What is drawn over the picture must be nearer than `nearest`, what is drawn under it farther than `farthest`.
 5. A dark thing in a dark scene sinks into what is behind it (Fear Less!'s monster over the bed: only its head came out).
-   Cut it out, show it to the model `relief.alone(frame, mask, tones)` in lighter greys, and give it steps of its own with
-   `relief.things_levels(frames, [(masks, depths, farthest, nearest), ...])`: walls, monster, bed.
+   Cut it out, show it to the model `relief.alone(frame, mask, tones)` in lighter greys, and give it a range of its own with
+   `relief.things(frames, [(masks, depths, farthest, nearest), ...])`: walls, monster, bed.
 
 It is for large pictures with painted depth. A sprite of 30 pixels has none that the model can see; flat silhouettes neither
 (the strips of forest in Fear Less!'s run): their layers are enough.
@@ -381,7 +476,30 @@ Where the depth maps do not help (tried 2026-12-04 with two pictures of 12 games
 that `port/` has already (KingdomGen, LevelUp, Snailiad, Canabalt); flat colours and thin bricks on black give it nothing
 (Mode, EZPlatformer, Pathfinding, Robot Wants Kitty). It sees large painted pictures well: Snailiad's story, Fear Less!'s title (one picture in relief).
 
-Proof for all: the LEFT eye is the picture without 3D, pixel for pixel (compare `frame_N_top.png` with and without `--stereo 8`).
+Proof for all: the LEFT eye is the picture without 3D, pixel for pixel: `python tools/compare_pictures.py eyes [--only game] [--script file --frames N
+--every N]`, after `port.py host`. It also makes `out/compare/eyes/<game>.png`: left eye | right eye | red/cyan. Look at it.
+
+### 7.4 A game's texts, word for word (port/texts.json)
+
+A text that names a keyboard key or the mouse ("SPACE BAR TO START", "click to test") names the console's button instead
+(the game's port.json keys say which). There is no automatic rewriting: each game lists its own sentences in
+`port/texts.json`, each as the game's code writes it ("was") and as the port shows it ("now"):
+
+```
+{"why": "...", "code": [{"was": "SPACE BAR TO START", "now": "PRESS START TO PLAY", "in": "titleScreen", "why": "..."}],
+ "screen": [{"was": "...", "now": "..."}]}
+```
+
+- `"code"`: the translator (tools/as2c/texts.py, `as2c --texts`) changes a string of the game's or its Flixel's code only
+  when the WHOLE string is a "was", letter for letter; pieces that are all literals ("a" + "b") count as the string they
+  make. `"in"` (a class or a list) limits it to those classes. A "was" that no string is (a typing error, a changed game)
+  stops `port.py gen`; gen_report.txt lists where each text was changed. No port/ override is needed for these.
+- `"screen"`: texts the game makes while it runs (joined from variables, read from a data file). The engine (as3rt.c
+  NativeText_screen, through flash_game.c) shows a TextField text that is wholly a "was" as its "now". It cannot check
+  that a text ever comes; texts drawn with a bitmap font (not a TextField) are not seen by it: those need an override.
+- A text built from parts that change (a key name from a settings table, Anodyne's Registry.controls) is changed where
+  the part is made, in a port/ override (Anodyne's Keys.c), not here.
+- A translation of the port's own can use the same table later (a "now" per language); today the table has one language.
 
 ---
 
@@ -456,7 +574,7 @@ Proof for all: the LEFT eye is the picture without 3D, pixel for pixel (compare 
 18. **Do not try to reproduce a player's bug by playing again: replay their recording.** A translated game run
     without a test script keeps its last plays in `sdmc:/3ds/<game>/plays/<number>/`: the input and clock of
     every frame, the random seed, the time of day, the save files it began with, and `problem.txt` when
-    something went wrong (section 5.1). `python tools/plays.py --game ../x-3ds list | replay N | keep N name`.
+    something went wrong (section 5.1). `python tools/plays.py --game ../x list | replay N | keep N name`.
     Snailiad's death loop and its out-of-memory at frame ~1800 were both found this way in minutes.
 19. **A save that is written is not yet a save that loads.** Snailiad's build wrote its save for days,
     but the save held a ByteArray that the runtime stored as an empty object: the title never offered
@@ -569,8 +687,8 @@ Proof for all: the LEFT eye is the picture without 3D, pixel for pixel (compare 
     (`flash/gpu.c stereo_extend`), also in a game's canvas since 2026-12-03: a game's `port/` must not do it as well, a
     translucent layer is then drawn twice there (KingdomGen's haze). Not filled: a layer that is only a little wider than
     the screen and whose outer columns are empty (KingdomGen's water, its own `port/common/FlxSprite.c`). The PC shows the
-    right eye: `<name>-tr_host_port.exe ... --stereo 8 --png-every 300` writes `frame_N_right.png`. To add depth to a game:
-    a depth for each layer around `FlxSprite_draw` (`fearless-3ds/port/common/FlxSprite.c`); what is drawn over another
+    right eye: `<name>_host_port.exe ... --stereo 8 --png-every 300` writes `frame_N_right.png`. To add depth to a game:
+    a depth for each layer around `FlxSprite_draw` (`fearless/port/common/FlxSprite.c`); what is drawn over another
     thing is never behind it.
 42. **A bitmap of one colour never needs a canvas of its own.** `FlxCamera.fill` copies a helper bitmap over the camera
     picture; it became a surface (video memory, two changes of the render target and a whole picture a frame): Fear Less!
@@ -612,7 +730,7 @@ Proof for all: the LEFT eye is the picture without 3D, pixel for pixel (compare 
 54. **What takes the original a second may take the console half a minute.** First ask whether the result is always the same:
     then it is made on the PC, by the game's own code (the songs above: 88 ms instead of 16 s in eleven frames, Azahar 2026-12-04).
 55. **An untyped local costs a look-up at each use.** as2c gives it a type when all its values show one (`emit.py
-    type_null_locals`, `type_value_locals`). A hot loop in `translated/game/gen` that still has `dyn_...` or `Any` in it is work for
+    type_null_locals`, `type_value_locals`). A hot loop in `generated/game/gen` that still has `dyn_...` or `Any` in it is work for
     the translator, not for a hand edit.
 56. **A tile map's CSV is read as numbers, not as a million pieces.** `row.split(",")` whose pieces the program only reads as
     `uint(a[i])` (int, Number) gives the numbers at once (`emit.py split_numbers`, `as3rt.c as3_split_nums`), and the loop that pushes

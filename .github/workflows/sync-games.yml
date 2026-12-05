@@ -1,0 +1,107 @@
+# A new FlashPorter version goes to the games: each game of games.txt is translated again with it, tested on the PC, and
+# its engine/, generated/, assets/ and flashporter.lock are committed. That push starts the game's own Build 3DSX workflow.
+# Runs for a tag v* or by hand. Needs the secret GAMES_TOKEN: a token (or GitHub App token) of the organization with
+# Contents: write, Workflows: write and Issues: write on the games' repositories (github.token reaches only this repository).
+name: Sync games
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      only:
+        description: 'One game (empty = all of games.txt)'
+        required: false
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sync-games
+  cancel-in-progress: false
+
+jobs:
+  list:
+    runs-on: ubuntu-latest
+    outputs:
+      games: ${{ steps.games.outputs.games }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - id: games
+        shell: bash
+        env:
+          ONLY: ${{ inputs.only }}
+        run: |
+          set -euo pipefail
+          python3 - >> "$GITHUB_OUTPUT" <<'PY'
+          import json, os
+          names = [l.strip() for l in open("games.txt", encoding="utf-8") if l.strip() and not l.startswith("#")]
+          only = os.environ["ONLY"].strip()
+          if only and only not in names:
+              raise SystemExit("no such game in games.txt: " + only)
+          print("games=" + json.dumps([only] if only else names))
+          PY
+
+  sync:
+    needs: list
+    # Windows: the PC build and its pictures are the ones the games are tested with
+    runs-on: windows-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        game: ${{ fromJSON(needs.list.outputs.games) }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: flashporter
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: ${{ github.repository_owner }}/${{ matrix.game }}
+          token: ${{ secrets.GAMES_TOKEN }}
+          path: ${{ matrix.game }}
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - name: Install Pillow and ffmpeg
+        shell: pwsh
+        run: |
+          python -m pip install pillow
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) { choco install ffmpeg -y --no-progress }
+      - name: Translate, convert, test on the PC, write engine/ and the lock
+        working-directory: flashporter
+        shell: pwsh
+        run: |
+          foreach ($step in 'check', 'sync', 'verify') {
+            python tools/port.py --game ../${{ matrix.game }} $step
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+      - name: Commit and push
+        working-directory: ${{ matrix.game }}
+        shell: bash
+        env:
+          VERSION: ${{ github.ref_type == 'tag' && github.ref_name || github.sha }}
+        run: |
+          set -euo pipefail
+          git add -A
+          if git diff --cached --quiet; then
+            echo "nothing changed"
+            exit 0
+          fi
+          git -c user.name='flashporter' -c user.email='flashporter@users.noreply.github.com' commit -q -m "FlashPorter $VERSION"
+          git push
+      - name: Open an issue in the game when it failed
+        if: failure()
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GAMES_TOKEN }}
+          VERSION: ${{ github.ref_type == 'tag' && github.ref_name || github.sha }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: gh issue create --repo "$GITHUB_REPOSITORY_OWNER/${{ matrix.game }}" --title "FlashPorter $VERSION does not work with this game" --body "The game stays on its old version. $RUN"

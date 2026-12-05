@@ -3,7 +3,7 @@
 with the engine's as3/ and flash/, every file through the compiler's syntax and type
 check. Counts the errors by kind.
 
-    python tools/as2c/tests/translated_check.py kingdomgen
+    python tools/as2c/tests/translated_check.py kingdom
 """
 import os
 import pathlib

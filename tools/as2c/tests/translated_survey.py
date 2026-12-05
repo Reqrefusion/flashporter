@@ -4,7 +4,7 @@ is not translated yet, by kind, over all games. The goal of docs/AS2C_GENERAL_PL
 no skipped file and no hand-written compat code in any game.
 
     python tools/as2c/tests/translated_survey.py              all games
-    python tools/as2c/tests/translated_survey.py kingdomgen   one game
+    python tools/as2c/tests/translated_survey.py kingdom   one game
 
 Output: build/translated/<game>/ (the generated C) and a table on the console.
 """
@@ -21,7 +21,7 @@ OUT = HERE / "build" / "translated"
 
 # game folder -> (game sources, the game's own Flixel sources, skip patterns relative to the sources)
 GAMES = {
-    "kingdomgen": ("original", "original/org/flixel", []),
+    "kingdom": ("original", "original/org/flixel", []),
     "anodyne": ("original/intra/src", "original/intra/src/org/flixel", []),
     # decompiled again from the SWFs (_swf_sources) with FFDec: the untouched original code
     "fearless": ("original_swf/scripts", "original_swf/scripts/org/flixel", []),
@@ -35,7 +35,7 @@ GAMES = {
 
 def run(name):
     src, flixel, skip = GAMES[name]
-    game = GITHUB / (name + "-3ds")
+    game = GITHUB / name
     out = OUT / name
     if out.exists():
         for f in out.glob("*"):

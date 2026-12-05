@@ -6,10 +6,10 @@ A translated game that runs without a test script keeps its last plays on the SD
 something went wrong (a crash, an AS3 error nobody caught, no memory, a game that stands still, or the player's own mark:
 L + R + SELECT).
 
-    python tools/plays.py --game ../snailiad-3ds list                 what is on the card
-    python tools/plays.py --game ../snailiad-3ds replay 12            on the PC: did the same thing happen again?
-    python tools/plays.py --game ../snailiad-3ds replay 12 --azahar   in the emulator (build and deploy first)
-    python tools/plays.py --game ../snailiad-3ds keep 12 death_loop   a test: <game>/tests/plays/death_loop
+    python tools/plays.py --game ../snailiad list                 what is on the card
+    python tools/plays.py --game ../snailiad replay 12            on the PC: did the same thing happen again?
+    python tools/plays.py --game ../snailiad replay 12 --azahar   in the emulator (build and deploy first)
+    python tools/plays.py --game ../snailiad keep 12 death_loop   a test: <game>/tests/plays/death_loop
 
 `port.py check` plays every test in tests/plays again: the game must reach the end without a crash and without an error
 nobody caught. That it does exactly what it did when it was recorded is told but not asked: a fix may change it.

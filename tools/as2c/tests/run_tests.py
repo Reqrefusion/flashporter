@@ -72,6 +72,47 @@ def vcvars():
     return None
 
 
+RELIEF_MAP = 45  # @relief: a map of so many tiles of 8 x 8, rooms of 5 x 5 tiles; room 40 has no depth map
+
+
+def relief_block(i):
+    """@relief: the tiles of the map that are a block (the others are ground); the same in C, write_main"""
+    return i % 7 == 3 and i // RELIEF_MAP % 3 == 1
+
+
+def depth_files():
+    """build/files/_depth: the depth maps of @stereo_picture and @relief, through port.py as a game's"""
+    try:
+        import numpy as np
+        from PIL import Image
+    except ImportError:
+        return
+    from port import depth_file
+    src = FILES / "_depth_png"
+    src.mkdir(parents=True, exist_ok=True)
+
+    def write(name, frames):
+        path = src / ("%s@%d.png" % (name, frames[0].shape[0]))
+        Image.fromarray(np.concatenate(frames).astype(np.uint8)).save(path)
+        depth_file(path, FILES / "_depth" / (name + ".depth"))
+
+    for name, w, at in (("small", 60, 24), ("wide", 160, 80)):  # a block before the ground; then ten columns of ground, the rest near
+        a, b = np.zeros((20, w)), np.full((20, w), 255)
+        a[:, at:at + 12], b[:, :10] = 255, 0
+        write(name, [a, b])
+    side = np.full((6, 160), 255)
+    side[:, :5] = 0
+    write("side", [side])
+    write("slope", [np.tile(np.round(np.arange(160) * 255 / 159), (20, 1))])
+    tiles = np.array([255 if relief_block(i) else 0 for i in range(RELIEF_MAP ** 2)]).reshape(RELIEF_MAP, RELIEF_MAP)
+    field = np.kron(tiles, np.ones((8, 8)))
+    field[0, 0::40] = 1  # (a room without a block would be a black frame: none)
+    field[0::40, 0::40] = np.maximum(field[0::40, 0::40], 1)
+    rooms = [field[y:y + 40, x:x + 40] for y in range(0, 360, 40) for x in range(0, 360, 40)]
+    rooms[40] = rooms[40] * 0
+    write("rooms", rooms)
+
+
 def embed_files():
     """cases/pics -> build/files/pics with every .png also as .png.argb (what BitmapData loading reads; the
     engine never reads a .png): without it a test that DRAWS an embedded picture gets an empty one"""
@@ -80,6 +121,7 @@ def embed_files():
     shutil.copytree(CASES / "pics", FILES / "pics")
     for png in sorted((FILES / "pics").rglob("*.png")):
         convert_png(png, png.with_name(png.name + ".argb"), rle=True, palette=True, deflate=True)  # as a translated game's (port.py)
+    depth_files()
     # Flixel's font (nokiafc22) as the engine reads it: TextField tests measure and draw with it
     for size in (8, 16):
         convert_font(FLIXEL / "data" / "nokiafc22.ttf", "system", size, FILES / "fonts")
@@ -109,7 +151,7 @@ def translate():
     embed_files()
     gen = WORK / "game" / "gen"
     r = subprocess.run([sys.executable, str(HERE.parent / "as2c.py"), "--src", str(CASES), "--flixel", str(FLIXEL),
-                        "--out", str(gen), "--engine", str(ENGINE)],
+                        "--out", str(gen), "--engine", str(ENGINE), "--texts", str(HERE / "texts.json")],
                        capture_output=True, text=True)
     print(r.stdout.strip().splitlines()[-1] if r.stdout.strip() else "", r.stderr.strip())
     if r.returncode != 0:
@@ -125,7 +167,8 @@ def translate():
 def write_main(tests):
     lines = ['#include "game/game.h"', '#include "flash/gpu.h"', '#include "flash/filters.h"', "#include <stdio.h>", "#include <string.h>",
              "#include <math.h>", "#include <stdlib.h>", "#include \"platform/common/script.h\"", "#include \"platform/common/playlog.h\"", "#include \"platform/common/pen.h\"", "#include \"platform/common/mapview.h\"", "#include \"platform/common/relief.h\"",
-             "enum { RELIEF_MAP = 45 }; static int relief_map[RELIEF_MAP * RELIEF_MAP]; static int relief_tile(const void *map, int col, int row) { return ((const int *)map)[row * RELIEF_MAP + col]; }",
+             "enum { RELIEF_MAP = %d }; static int relief_map[RELIEF_MAP * RELIEF_MAP]; static int relief_tile(const void *map, int col, int row) { return ((const int *)map)[row * RELIEF_MAP + col]; }" % RELIEF_MAP,
+             "static const uint8_t *depth_mid(uint32_t key) { static uint8_t v[16 * 16]; memset(v, key == 1000 ? 0 : 85, sizeof v); return key == 1001 ? NULL : v; }",
              "static uint32_t xml_sum(const As3Xml *x, uint32_t h)", "{",
              "\tfor (const char *c = x->name; *c; c++) h = (h ^ (uint8_t)*c) * 16777619u;",
              "\tfor (const char *c = x->text; *c; c++) h = (h ^ (uint8_t)*c) * 16777619u;",
@@ -338,6 +381,7 @@ def write_main(tests):
              "\tEmbed_root = \"%s\"; /* embedded files: build/files (embed_files) */" % FILES.as_posix(),
              "\t{ extern const char *As3_dataRoot; As3_dataRoot = \"%s\"; } /* SharedObject files (data_dir) */" % data_dir().as_posix(),
              "	{ extern const char *TextField_fontRoot; TextField_fontRoot = \"%s/fonts\"; }" % FILES.as_posix(),
+             "\t{ static const char *const screen[] = {\"SCREEN WAS\", \"SCREEN NOW\", NULL}; NativeText_setScreen(screen); } /* T_PortTexts */",
              "\tGame_static_init();",
              "\tFlxTestSetUp_static_init();", "\tFlxTestSetUp_setUp(); /* FlxG.init without a FlxGame (cases/FlxTestSetUp.as) */"]
     # runtime checks that are not AS3 tests (run_pool_checks: a build WITH the collector's pool)
@@ -1523,64 +1567,78 @@ def write_main(tests):
               "\t\t\t\tif (x != want && bad++ < 6) printf(\"frame %d, eye %d, row %d: at %d, not %d\\n\", f, eye, y, x, want); }",
               "\t\t}", "\t\tprintf(\"%d wrong\\n\", bad);", "\t\tif (bad) return 1;", "\t\tprintf(\"ok\\n\");", "\t\treturn 0;", "\t}"]
     # flash/flash.c Stereo_picture, relief.c Relief_picture (2026-12-04): a picture with a depth for each pixel. The left eye is the
-    # game's own draw; the right eye has every step at its shift, the nearer over the farther, and no hole: also while it fades,
-    # with the slider half way, with another frame of the sheet, and at the side of the canvas, which it fills to the edge
+    # game's own draw; the right eye has every pixel at its shift, the nearer over the farther, and no hole: also while it fades,
+    # with the slider half way, with another frame of the sheet, and at the side of the canvas, which it fills to the edge. And a slope in
+    # the depth is a slope in the picture (2026-12-05): every pixel moved by its own part of a pixel, no steps
     lines += ["\tif (strcmp(argv[1], \"@stereo_picture\") == 0) {",
-              "\t\tstatic BitmapData *b[6]; as3_gc_set_stack_base((const char *)&stackBase + 256); host_gc_roots(); as3_gc_add_root(b, sizeof b); as3_gc_enabled = true;",
+              "\t\tstatic BitmapData *b[7]; as3_gc_set_stack_base((const char *)&stackBase + 256); host_gc_roots(); as3_gc_add_root(b, sizeof b); as3_gc_enabled = true;",
               "\t\tconst int W = 160, H = 120; int bad = 0; Matrix one = {1, 0, 0, 1, 0, 0}; Gpu_autoSurfaces = true;",
               "\t\tBitmapData *screen = b[0] = BitmapData_new(W, H, false, 0xFF000000u), *right = b[1] = BitmapData_new(W, H, false, 0xFF000000u), *c = b[2] = BitmapData_new(W, H, true, 0xFF000000u), *small = b[3] = BitmapData_new(60, 20, true, 0xFF0000FFu), *wide = b[4] = BitmapData_new(W, 20, true, 0xFF0000FFu);",
               "\t\tBitmapData_pixelsNow(screen); BitmapData_pixelsNow(right); BitmapData_pixelsNow(small); BitmapData_pixelsNow(wide); Gpu_stageBitmap(c);",
               "\t\tBitmapData_fillRect(small, Rectangle_new(24, 0, 12, 20), 0xFF00FF00u); BitmapData_fillRect(wide, Rectangle_new(80, 0, 12, 20), 0xFF00FF00u);",
-              "\t\t/* frame 0: step 0 and a block of step 7; frame 1: step 0 in its first ten columns, then step 7; its first run begins in frame 0's last row */",
-              "\t\tstatic uint8_t near60[400], near160[900]; int at = 0; static const signed char shift[8] = {4, 4, 3, 3, 2, 2, 1, 0}; static uint8_t L[2 * 160 * 20];",
-              "\t\tfor (int k = 0; k < 2; k++) { int w = k ? W : 60, from = k ? 80 : 24, n = 2 * w * 20; uint8_t *out = k ? near160 : near60; at = 0;",
-              "\t\t\tfor (int i = 0; i < n; i++) L[i] = i >= w * 20 ? (i % w >= 10 ? 7 : 0) : i % w >= from && i % w < from + 12 ? 7 : 0;",
-              "\t\t\tfor (int i = 0; i < n;) { int e = i; while (e < n && L[e] == L[i] && e - i < 32) e++; out[at++] = (uint8_t)((e - i - 1) << 3 | L[i]); i = e; } }",
-              "\t\t/* near the side of the canvas something stands before the ground (2026-12-04): the ground goes on beyond the side, not the thing */",
-              "\t\tBitmapData *side = b[5] = BitmapData_new(W, 6, true, 0xFF0000FFu); BitmapData_pixelsNow(side); BitmapData_fillRect(side, Rectangle_new(5, 0, 8, 6), 0xFF00FF00u); static uint8_t nearSide[60]; at = 0;",
-              "\t\tfor (int y = 0; y < 6; y++) { nearSide[at++] = 4 << 3 | 0; for (int x = 5; x < W; x += 32) nearSide[at++] = (uint8_t)((W - x < 32 ? W - x - 1 : 31) << 3 | 7); }",
-              "\t\tconst ReliefRuns sheets[] = {{\"small\", 2, near60}, {\"wide\", 2, near160}, {\"side\", 1, nearSide}, {NULL, 0, NULL}};",
-              "\t\tStereo_maxShift = 8; if (Relief_picture(sheets, \"no\", 0, 60, 20, shift) || Relief_picture(sheets, \"small\", 2, 60, 20, shift) || Stereo_hasPicture()) return 1;",
+              "\t\t/* the depth maps: depth_files(). Near the side of the canvas something stands before the ground (2026-12-04): the ground goes on beyond the side, not the thing */",
+              "\t\tBitmapData *side = b[5] = BitmapData_new(W, 6, true, 0xFF0000FFu); BitmapData_pixelsNow(side); BitmapData_fillRect(side, Rectangle_new(5, 0, 8, 6), 0xFF00FF00u);",
+              "\t\tBitmapData *slope = b[6] = BitmapData_new(W, 20, true, 0xFF000000u); BitmapData_pixelsNow(slope); for (int i = 0; i < W * 20; i++) BitmapData_setPixel32(slope, i % W, i / W, 0xFF000000u + (uint32_t)(i % W)); /* (its blue is the place) */",
+              "\t\tStereo_maxShift = 8; if (Relief_picture(\"no\", 0, 60, 20, 4, 0) || Relief_picture(\"small\", 2, 60, 20, 4, 0) || Relief_picture(\"small\", 0, 61, 20, 4, 0) || Stereo_hasPicture()) return 1;",
               "\t\tfor (int f = 1; f <= 48; f++) {",
               "\t\t\tint way = f / 12; /* 0 plain, 1 fading, 2 the slider half way, 3 the second frame */ int far = way == 2 ? 2 : 4; Stereo_maxShift = way == 2 ? 4 : 8;",
               "\t\t\tGpu_beginFrame(screen); Gpu_recording = true; Stereo_dx = 0; BitmapData_fillRect(c, Rectangle_new(0, 0, W, H), 0xFF800000u);",
               "\t\t\tColorTransform fade = ColorTransform_new(1, 1, 1, way == 1 ? 0.25 + f % 12 * 0.05 : 1, 0, 0, 0, 0); Matrix to = {1, 0, 0, 1, 20, 30};",
-              "\t\t\tRelief_picture(sheets, \"small\", way == 3, 60, 20, shift); BitmapData_draw(c, small, &to, way == 1 ? &fade : NULL, NULL, NULL, false); Stereo_lie();",
-              "\t\t\tRelief_picture(sheets, \"wide\", way == 3, W, 20, shift); BitmapData_copyPixels(c, wide, Rectangle_new(0, 0, W, 20), Point_new(0, 60), true); Stereo_lie();",
-              "\t\t\tRelief_picture(sheets, \"side\", 0, W, 6, shift); BitmapData_copyPixels(c, side, Rectangle_new(0, 0, W, 6), Point_new(0, 112), true); Stereo_lie();",
+              "\t\t\tRelief_picture(\"small\", way == 3, 60, 20, 4, 0); BitmapData_draw(c, small, &to, way == 1 ? &fade : NULL, NULL, NULL, false); Stereo_lie();",
+              "\t\t\tRelief_picture(\"wide\", way == 3, W, 20, 4, 0); BitmapData_copyPixels(c, wide, Rectangle_new(0, 0, W, 20), Point_new(0, 60), true); Stereo_lie();",
+              "\t\t\tRelief_picture(\"side\", 0, W, 6, 4, 0); BitmapData_copyPixels(c, side, Rectangle_new(0, 0, W, 6), Point_new(0, 112), true); Stereo_lie();",
+              "\t\t\tRelief_picture(\"slope\", 0, W, 20, 4, 0); BitmapData_copyPixels(c, slope, Rectangle_new(0, 0, W, 20), Point_new(0, 0), true); Stereo_lie();",
               "\t\t\tBitmapData_copyPixels(c, small, Rectangle_new(0, 0, 60, 20), Point_new(20, 90), true); /* (after Stereo_lie: flat) */",
               "\t\t\tBitmapData_draw(screen, c, &one, NULL, NULL, NULL, false); Gpu_recording = false;",
               "\t\t\tGpu_playSoftwareView(&Gpu_list, screen, NULL, false, true); BitmapData_fillRect(right, Rectangle_new(0, 0, W, H), 0xFF000000u); Gpu_playSoftware(&Gpu_list, right, true);",
               "\t\t\tif (f < 6) continue;",
               "\t\t\tuint32_t blue = BitmapData_getPixel32(screen, 21, 35), green = BitmapData_getPixel32(screen, 45, 35); if (way != 1 && (blue != 0xFF0000FFu || green != 0xFF00FF00u)) bad++; if (way == 1 && (blue == 0xFF0000FFu || blue == 0xFF800000u)) bad++;",
               "\t\t\tfor (int i = 0; i < W * H; i++) for (int eye = 0; eye < 2; eye++) { int x = i % W, y = i / W, dx = eye ? far : 0; uint32_t want = 0xFF800000u, is = BitmapData_getPixel32(eye ? right : screen, x, y);",
+              "\t\t\t\tif (y < 20) { double from = eye ? (x - far) / (1 - far / 159.0) : x; want = eye && from < 0 ? is : fabs((double)(is & 255) - from) <= (eye ? 1.1 : 0) ? is : 0xFF000000u + (uint32_t)(from + 0.5); }",
               "\t\t\t\tif (y >= 30 && y < 50) want = x >= 44 && x < 56 ? green : x >= 20 + dx && x < 80 + (way == 3 ? 0 : dx) ? blue : want; /* (the green block has the shift 0) */",
               "\t\t\t\tif (y >= 60 && y < 80) want = x >= 80 && x < 92 ? 0xFF00FF00u : 0xFF0000FFu; /* from side to side */",
               "\t\t\t\tif (y >= 90 && y < 110) want = x >= 44 && x < 56 ? 0xFF00FF00u : x >= 20 && x < 80 ? 0xFF0000FFu : want;",
               "\t\t\t\tif (y >= 112 && y < 118) want = x >= 5 && x < 13 ? 0xFF00FF00u : 0xFF0000FFu;",
               "\t\t\t\tif (is != want && bad++ < 8) printf(\"frame %d, eye %d, %d %d: %08x, not %08x\\n\", f, eye, x, y, (unsigned)is, (unsigned)want); }",
               "\t\t}", "\t\tprintf(\"%d wrong\\n\", bad);", "\t\tif (bad) return 1;", "\t\tprintf(\"ok\\n\");", "\t\treturn 0;", "\t}"]
-    # platform/common/relief.c (2026-12-04): a map whose tiles have a height. The left eye is the plain map, pixel for pixel,
-    # wherever the camera is, also after a tile changed; the right eye has the high tile with its shift and ground everywhere
+    # flash.c relief_place, gpu.c use_right (2026-12-05, Anodyne's beach): more pictures in relief in one frame than are kept (its waves).
+    # Those lay on the screen; now every one is at its depth, or at least at its level. One without a depth map too
+    lines += ["\tif (strcmp(argv[1], \"@stereo_many\") == 0) {",
+              "\t\tstatic BitmapData *b[4]; as3_gc_set_stack_base((const char *)&stackBase + 256); host_gc_roots(); as3_gc_add_root(b, sizeof b); as3_gc_enabled = true;",
+              "\t\tconst int W = 320, H = 240; int bad = 0; Matrix one = {1, 0, 0, 1, 0, 0}; Gpu_autoSurfaces = true; Stereo_maxShift = 8;",
+              "\t\tBitmapData *screen = b[0] = BitmapData_new(W, H, false, 0xFF000000u), *right = b[1] = BitmapData_new(W, H, false, 0xFF000000u), *c = b[2] = BitmapData_new(W, H, true, 0xFF000000u), *tile = b[3] = BitmapData_new(16, 16, true, 0xFF00FF00u);",
+              "\t\tBitmapData_pixelsNow(screen); BitmapData_pixelsNow(right); BitmapData_pixelsNow(tile); BitmapData_setPixel32(tile, 8, 8, 0xFF0000FFu); Gpu_stageBitmap(c);",
+              "\t\tfor (int f = 1; f <= 30; f++) {",
+              "\t\t\tGpu_beginFrame(screen); Gpu_recording = true; Stereo_dx = 0; BitmapData_fillRect(c, Rectangle_new(0, 0, W, H), 0xFF800000u);",
+              "\t\t\tfor (int i = 0; i < 88; i++) {",
+              "\t\t\t\tStereo_picture(&(StereoDepth){.key = i == 87 ? 1001 : (uint32_t)(i + f / 4 * 7), .values = depth_mid, .w = 16, .h = 16, .farthest = 6, .nearest = -3, .level = 3});",
+              "\t\t\t\tBitmapData_copyPixels(c, tile, Rectangle_new(0, 0, 16, 16), Point_new(10 + i % 11 * 28, 10 + i / 11 * 28), true); Stereo_lie(); }",
+              "\t\t\tBitmapData_draw(screen, c, &one, NULL, NULL, NULL, false); Gpu_recording = false;",
+              "\t\t\tGpu_playSoftwareView(&Gpu_list, screen, NULL, false, true); BitmapData_fillRect(right, Rectangle_new(0, 0, W, H), 0xFF000000u); Gpu_playSoftware(&Gpu_list, right, true);",
+              "\t\t\tif (f < 6) continue;",
+              "\t\t\tfor (int i = 0; i < 88; i++) for (int eye = 0; eye < 2; eye++) { int x = 10 + i % 11 * 28 + (eye ? 3 : 0), y = 10 + i / 11 * 28; BitmapData *at = eye ? right : screen;",
+              "\t\t\t\tif ((BitmapData_getPixel32(at, x, y) != 0xFF00FF00u || BitmapData_getPixel32(at, x + 15, y) != 0xFF00FF00u || BitmapData_getPixel32(at, x - 1, y) != 0xFF800000u || BitmapData_getPixel32(at, x + 16, y) != 0xFF800000u || BitmapData_getPixel32(at, x + 8, y + 8) != 0xFF0000FFu) && bad++ < 6) printf(\"frame %d, eye %d, picture %d\\n\", f, eye, i); }",
+              "\t\t}", "\t\tprintf(\"%d wrong\\n\", bad);", "\t\tif (bad) return 1;", "\t\tprintf(\"ok\\n\");", "\t\treturn 0;", "\t}"]
+    # platform/common/relief.c (2026-12-04): a map whose rooms have a depth map. The left eye is the plain map, pixel for pixel,
+    # wherever the camera is, also after a tile changed; the right eye has the high tile with its shift and ground everywhere, in a room without a depth map too
     lines += ["\tif (strcmp(argv[1], \"@relief\") == 0) {",
               "\t\tstatic BitmapData *b[5]; as3_gc_set_stack_base((const char *)&stackBase + 256); host_gc_roots(); as3_gc_add_root(b, sizeof b); as3_gc_enabled = true;",
               "\t\tconst int W = 160, H = 120; int bad = 0; Matrix one = {1, 0, 0, 1, 0, 0}; Gpu_autoSurfaces = true; Stereo_maxShift = 8;",
               "\t\tBitmapData *screen = b[0] = BitmapData_new(W, H, false, 0xFF000000u), *right = b[1] = BitmapData_new(W, H, false, 0xFF000000u), *c = b[2] = BitmapData_new(W, H, true, 0xFF000000u), *sheet = b[3] = BitmapData_new(24, 16, true, 0), *plain = b[4] = BitmapData_new(W, H, false, 0xFF800000u);",
               "\t\tBitmapData_pixelsNow(screen); BitmapData_pixelsNow(right); BitmapData_pixelsNow(sheet); BitmapData_pixelsNow(plain); Gpu_stageBitmap(c);",
               "\t\tfor (int i = 0; i < 64; i++) BitmapData_setPixel32(sheet, 8 + i % 8, i / 8, 0xFF0000F0u + (uint32_t)(i % 8)), BitmapData_setPixel32(sheet, 16 + i % 8, i / 8, 0xFF00FF00u); /* tile 1 the ground, tile 2 a block */",
-              "\t\tstatic const uint8_t runs[] = {31 << 3 | 2, 31 << 3 | 2, 31 << 3 | 2, 31 << 3 | 2, 31 << 3 | 5, 31 << 3 | 5}; static const ReliefRuns sheets[] = {{\"a\", 3, runs}, {NULL, 0, NULL}}; static const signed char shift[8] = {5, 4, 3, 2, 1, 0, -1, -2};",
-              "\t\tint n = 0; const uint8_t *h = Relief_heights(sheets, \"a\", 8, 8, &n); if (Relief_heights(sheets, \"no\", 8, 8, &n) != NULL || h == NULL || n != 3 || h[127] != 2 || h[128] != 5) return 1;",
-              "\t\tfor (int i = 0; i < RELIEF_MAP * RELIEF_MAP; i++) relief_map[i] = i % 7 == 3 && i / RELIEF_MAP % 3 == 1 ? 2 : 1;",
-              "\t\tRelief r = {relief_map, sheet, 8, 8, RELIEF_MAP, RELIEF_MAP, relief_tile, h, n, 2, 5, 0, shift};",
+              "\t\tfor (int i = 0; i < RELIEF_MAP * RELIEF_MAP; i++) relief_map[i] = i % 7 == 3 && i / RELIEF_MAP % 3 == 1 ? 2 : 1; /* (relief_block) */",
+              "\t\tRelief r = {.map = relief_map, .sheet = sheet, .tileW = 8, .tileH = 8, .cols = RELIEF_MAP, .rows = RELIEF_MAP, .tile = relief_tile, .depth = \"rooms\", .first = 0, .across = 9, .farthest = 3, .nearest = 0, .floor = 3};",
+              "\t\tif (Relief_at(&r, 4, 4) != 3 || Relief_at(&r, 3 * 8 + 4, 7 * 8 + 4) != (relief_map[7 * RELIEF_MAP + 3] == 2 ? 0 : 3) || Relief_at(&r, 170, 170) != 3 || Relief_at(&r, -5, 4) != 3) return 1;",
               "\t\tfor (int f = 1; f <= 40; f++) {",
-              "\t\t\tint x = f < 14 ? 0 : f < 34 ? -(f * 11) % (RELIEF_MAP * 8 - W) : W - RELIEF_MAP * 8, y = -(f * 5) % (RELIEF_MAP * 8 - H); if (f == 20) relief_map[0] = relief_map[RELIEF_MAP * 20 + 20] = 2;",
+              "\t\t\tint x = f < 14 ? 0 : f < 34 ? -(f * 11) % (RELIEF_MAP * 8 - W) : W - RELIEF_MAP * 8, y = -(f * 5) % (RELIEF_MAP * 8 - H); if (f == 20) for (int i = 0; i < RELIEF_MAP * RELIEF_MAP; i++) if (i % 5 == 0) relief_map[i] = 1; /* some blocks are gone, the depth map stays */",
               "\t\t\tGpu_recording = false; for (int i = 0; i < RELIEF_MAP * RELIEF_MAP; i++) BitmapData_copyPixels(plain, sheet, Rectangle_new(relief_map[i] * 8, 0, 8, 8), Point_new(x + i % RELIEF_MAP * 8, y + i / RELIEF_MAP * 8), true);",
               "\t\t\tGpu_beginFrame(screen); Gpu_recording = true; Stereo_dx = 0; BitmapData_fillRect(c, Rectangle_new(0, 0, W, H), 0xFF800000u); Relief_draw(c, &r, x, y);",
               "\t\t\tBitmapData_draw(screen, c, &one, NULL, NULL, NULL, false); Gpu_recording = false;",
               "\t\t\tGpu_playSoftwareView(&Gpu_list, screen, NULL, false, true); BitmapData_fillRect(right, Rectangle_new(0, 0, W, H), 0xFF000000u); Gpu_playSoftware(&Gpu_list, right, true);",
               "\t\t\tif (f < 6) continue;",
               "\t\t\tfor (int i = 0; i < W * H; i++) { uint32_t p = BitmapData_getPixel32(plain, i % W, i / W), l = BitmapData_getPixel32(screen, i % W, i / W), e = BitmapData_getPixel32(right, i % W, i / W);",
-              "\t\t\t\tbool block = p == 0xFF00FF00u; /* (a block's shift is 0, the ground's 3) */",
+              "\t\t\t\tbool block = p == 0xFF00FF00u; /* (a block's shift is 0, the ground's 3) */ int mx = i % W - x, my = i / W - y; if (mx >= 160 && mx < 200 && my >= 160 && my < 200) { if (l != p || (e & 0xFFFFFFF0u) != ((e & 0xFF00u) != 0 ? 0xFF00FF00u & 0xFFFFFFF0u : 0xFF0000F0u)) bad++; continue; } /* (the room without: all of it moves) */",
               "\t\t\t\tif ((l != p || (block ? e != p : (e & 0xFFFFFFF0u) != 0xFF0000F0u)) && bad++ < 6) printf(\"frame %d, %d %d: plain %08x, left %08x, right %08x\\n\", f, i % W, i / W, (unsigned)p, (unsigned)l, (unsigned)e); }",
               "\t\t}", "\t\tprintf(\"%d wrong\\n\", bad);", "\t\tif (bad) return 1;", "\t\tprintf(\"ok\\n\");", "\t\treturn 0;", "\t}"]
     # flash/gpu.c copy_record, Gpu_surfaceShifted (2026-12-03): a canvas cleared twice a frame through a helper bitmap of one
@@ -1926,7 +1984,7 @@ def run_pool_checks():
     env = dict(os.environ, FLASH_PACK_CHECK="1")
     cases = inflate_cases()
     runs = [(exe, ["@pack_dead"]), (exe, ["@pack_view"]), (exe, ["@pack_age"]), (exe, ["@gfx02"]), (exe, ["@gc_paced"]), (exe, ["@save_old"]), (exe, ["@save_queue"]), (exe, ["@inflate", str(cases)]), (exe, ["@list_tail"]),
-            (exe, ["@gc_young_marking"]), (exe, ["@gc_young_final"]), (exe, ["@gfx_gradient"]), (exe, ["@draw_same"]), (exe, ["@gc_minor_pace"]), (exe, ["@gfx_canvas_again"]), (exe, ["@gfx_canvas_back"]), (exe, ["@gfx_canvas_pixels"]), (exe, ["@stereo_canvas"]), (exe, ["@stereo_cleared"]), (exe, ["@stereo_tiles"]), (exe, ["@stereo_helper"]), (exe, ["@stereo_stand"]), (exe, ["@stereo_picture"]), (exe, ["@relief"]), (exe, ["@stereo_ripple"]), (exe, ["@floor_same"]), (exe, ["@blend_same"]), (exe, ["@xml_same"]), (exe, ["@play_log"]), (exe, ["@pen"]), (exe, ["@map_view"]), (exe, ["@gfx_turned"]), (exe, ["@gfx_clip"]), (exe, ["@gfx_pieces"]), (exe, ["@gfx_copy_outside"]), (exe, ["@gfx_canvas_early"]), (exe, ["@noise_same"]), (exe, ["@rows_uniform"]), (exe, ["@gfx_strip_shared"]), (exe, ["@gfx_ripple"]), (exe, ["@blend_div"]), (exe, ["@pack_same"]),
+            (exe, ["@gc_young_marking"]), (exe, ["@gc_young_final"]), (exe, ["@gfx_gradient"]), (exe, ["@draw_same"]), (exe, ["@gc_minor_pace"]), (exe, ["@gfx_canvas_again"]), (exe, ["@gfx_canvas_back"]), (exe, ["@gfx_canvas_pixels"]), (exe, ["@stereo_canvas"]), (exe, ["@stereo_cleared"]), (exe, ["@stereo_tiles"]), (exe, ["@stereo_helper"]), (exe, ["@stereo_stand"]), (exe, ["@stereo_picture"]), (exe, ["@stereo_many"]), (exe, ["@relief"]), (exe, ["@stereo_ripple"]), (exe, ["@floor_same"]), (exe, ["@blend_same"]), (exe, ["@xml_same"]), (exe, ["@play_log"]), (exe, ["@pen"]), (exe, ["@map_view"]), (exe, ["@gfx_turned"]), (exe, ["@gfx_clip"]), (exe, ["@gfx_pieces"]), (exe, ["@gfx_copy_outside"]), (exe, ["@gfx_canvas_early"]), (exe, ["@noise_same"]), (exe, ["@rows_uniform"]), (exe, ["@gfx_strip_shared"]), (exe, ["@gfx_ripple"]), (exe, ["@blend_div"]), (exe, ["@pack_same"]),
             (exe, ["@ct_small"]), (exe, ["@find_nopage"]), (exe, ["@dstack"]), (exe, ["@bytes_self"]), (exe, ["@list_source"]), (exe, ["@weak_full"]), (exe, ["@final_full"]), (exe, ["@gc_table_reserve"]), (exe, ["@heap_region"]), (exe, ["@gc_huge"]), (exe, ["@gc_grow_twice"]), (exe, ["@gfx_tint_settle"]), (exe, ["@embed_damaged"]), (exe, ["@view_tint"]), (exe, ["@bake_idle"]), (exe, ["@ripple_five"]), (exe, ["@ripple_bands"]), (exe, ["@gfx_copymask"]), (exe, ["@gfx_frame_view"]), (exe, ["@gfx_surface_alias"])]
     if ASAN:  # the decoder under the address sanitizer too; and the read of a freed big block (only it sees that)
         runs.append((WORK / "as2c_tests.exe", ["@inflate", str(cases)]))
@@ -2184,6 +2242,30 @@ def roots_check():
     return problems
 
 
+def texts_check():
+    """as2c --texts (port/texts.json, tools/as2c/texts.py) refuses a table that would do less than it says: a "was"
+    that no string of the code is, the same "was" twice, an entry without "now". (What it changes: cases/T_PortTexts.)
+    -> list of problems"""
+    out = WORK / "texts_out"
+    table = WORK / "texts_case.json"
+    problems = []
+    cases = (('{"code": [{"was": "no game has this text", "now": "x"}]}', "no string of the code is 'no game has this text'"),
+             ('{"code": [{"was": "a", "now": "b"}, {"was": "a", "now": "c"}]}', "the same \"was\" twice"),
+             ('{"code": [{"was": "a"}]}', '"was" (a text, not empty) and "now"'),
+             ('{"code": [{"was": "a", "now": "b", "in": 3}]}', '"in" is a class name'),
+             ('{"words": []}', 'an object with "code" and/or "screen"'))
+    for text, want in cases:
+        table.write_text(text, encoding="utf-8")
+        r = subprocess.run([sys.executable, str(HERE.parent / "as2c.py"), "--src", str(HERE / "roots_case"),
+                            "--flixel", str(ENGINE / "tools/flixel_src/2.55/org/flixel"), "--out", str(out), "--roots", "Main",
+                            "--texts", str(table)], capture_output=True, text=True)
+        if r.returncode == 0 or want not in r.stderr:
+            problems.append("%s: exit %d, wanted an error with %r: %s" % (text, r.returncode, want, (r.stderr or r.stdout)[-300:]))
+    shutil.rmtree(out, ignore_errors=True)
+    table.unlink()
+    return problems
+
+
 OVERRIDE_GEN = """/* Menu.as (translated by as2c: do not edit, fix the tool) */
 #include "../game.h"
 
@@ -2410,17 +2492,258 @@ def tools_check():
                        capture_output=True, text=True)
     if r.returncode == 0:
         problems.append("all_games.py --only __no_such_game__ returned 0 (no step ran)")
+    # the program's name: the game's own, and <name>-tr only beside a hand port (game/port.c) (2026-12-05)
+    game = tmp / "names"
+    game.mkdir(parents=True, exist_ok=True)
+    (game / "port.json").write_text('{"name": "names", "title": "Names"}', encoding="utf-8")
+    show = ("import sys; sys.path.insert(0, %r); import port; port.set_game(%r); port.set_translated(); "
+            "print(port.NAME, port.DATA_ROOT, port.TITLE, sep='|')" % (str(ENGINE / "tools"), str(game)))
+    for want in ("names|sdmc:/3ds/names|Names", "names-tr|sdmc:/3ds/names-tr|Names (translated)", "own|sdmc:/3ds/own|Own"):
+        r = subprocess.run([sys.executable, "-c", show], capture_output=True, text=True)
+        if r.stdout.strip() != want:
+            problems.append("port.py's names: %r, not %r %s" % (r.stdout.strip(), want, r.stderr[-200:]))
+        (game / "game").mkdir(exist_ok=True)
+        if (game / "game/port.c").exists():
+            (game / "port.json").write_text('{"name": "names", "title": "Names", "translated": {"name": "own", "title": "Own"}}', encoding="utf-8")
+        (game / "game/port.c").write_text("", encoding="utf-8")
+    problems += own_assets_check(tmp / "own_assets")
     shutil.rmtree(tmp, ignore_errors=True)
+    return problems + home_check() + sync_check()
+
+
+def own_assets_check(game):
+    """port/assets/<path> takes the place of the source file <path> in the game's assets (port.py own_asset: Anodyne's font
+    with Turkish letters), and a file there that replaces nothing stops the build. -> list of problems"""
+    from PIL import Image
+    problems = []
+    (game / "src/res").mkdir(parents=True, exist_ok=True)
+    (game / "port/assets/res").mkdir(parents=True, exist_ok=True)
+    (game / "port.json").write_text('{"name": "oa", "asset_root": "src"}', encoding="utf-8")
+    Image.new("RGBA", (3, 2), (255, 0, 0, 255)).save(game / "src/res/a.png")
+    Image.new("RGBA", (3, 2), (0, 0, 255, 255)).save(game / "port/assets/res/a.png")
+    Image.new("RGBA", (3, 2), (0, 0, 255, 255)).save(game / "want.png")
+    run = ("import sys; sys.path.insert(0, %r); import port; port.set_game(%r); port.set_translated(); port.assets_translated(); "
+           "port.convert_png(port.ROOT / 'want.png', port.ROOT / 'want.argb', rle=True, palette=True, deflate=True)"
+           % (str(ENGINE / "tools"), str(game)))
+    r = subprocess.run([sys.executable, "-c", run], capture_output=True, text=True)
+    made, want = game / "assets/res/a.png.argb", game / "want.argb"
+    if r.returncode != 0 or not made.exists() or not want.exists():
+        problems.append("port/assets: the build failed: %s" % (r.stdout + r.stderr)[-300:])
+    elif made.read_bytes() != want.read_bytes():
+        problems.append("port/assets/res/a.png did not take the place of src/res/a.png")
+    Image.new("RGBA", (1, 1)).save(game / "port/assets/res/nothing.png")
+    r = subprocess.run([sys.executable, "-c", run], capture_output=True, text=True)
+    if r.returncode == 0 or "nothing.png" not in r.stdout + r.stderr:
+        problems.append("port/assets/res/nothing.png replaces nothing, and the build went on")
+    return problems
+
+
+def home_check():
+    """the HOME menu's side of a game: icon.png and banner.png from home/3ds/art.json (tools/home_art.py), and the .cia's
+    numbers, texts and settings file (tools/cia.py). Needs neither makerom nor bannertool. -> list of problems"""
+    import json
+    from PIL import Image
+    sys.path.insert(0, str(ENGINE / "tools"))
+    import all_games
+    import cia
+    import home_art
+    problems = []
+    game = WORK / "home_case"
+    shutil.rmtree(game, ignore_errors=True)
+    (game / "home/3ds").mkdir(parents=True)
+    if home_art.make(game):
+        problems.append("home_art.make: pictures without home/3ds/art.json")
+    Image.new("RGBA", (4, 2), (255, 255, 255, 255)).save(game / "home/dot.png")
+    layers = [{"fill": ["#000000", "#0000ff"]}, {"pic": "home/dot.png", "at": [10, 11], "scale": 2, "color": "#ff0000"},
+              {"rects": [[30, 30, 4, 4, "#00ff00"]]}, {"text": "A", "at": [24, 24], "color": "#ffff00", "outline": "#112233"},
+              {"map": ["#."], "cell": 3, "at": [41, 4], "colors": {"#": "#abcdef"}}]
+    art = {"icon": layers, "banner": layers, "frame": "#ff00ff"}
+    (game / "home/3ds/art.json").write_text(json.dumps(art), encoding="utf-8")
+    home_art.make(game)
+    icon, banner = Image.open(game / "home/3ds/icon.png"), Image.open(game / "home/3ds/banner.png")
+    if (icon.mode, icon.size, banner.mode, banner.size) != ("RGB", (48, 48), "RGBA", (256, 128)):
+        problems.append("home_art: icon %s %s, banner %s %s" % (icon.mode, icon.size, banner.mode, banner.size))
+    for at, want in (((0, 0), (0, 0, 0)), ((0, 47), (0, 0, 255)), ((6, 9), (255, 0, 0)), ((13, 12), (255, 0, 0)), ((31, 31), (0, 255, 0)),
+                     ((39, 4), (171, 205, 239))):
+        if icon.getpixel(at) != want:
+            problems.append("home_art: icon pixel %s is %s, not %s" % (at, icon.getpixel(at), want))
+    if not {(255, 255, 0), (17, 34, 51)} <= {c for _n, c in icon.getcolors(4096)}:
+        problems.append("home_art: the text or its outline is not in the icon")
+    if banner.getpixel((0, 0))[3] != 0 or banner.getpixel((128, 2)) != (255, 0, 255, 255) or banner.getpixel((31, 31)) != (0, 255, 0, 255):
+        problems.append("home_art: the banner's corner, edge or inside is wrong")
+    art["icon"] = layers[1:]
+    (game / "home/3ds/art.json").write_text(json.dumps(art), encoding="utf-8")
+    try:
+        home_art.make(game)
+        problems.append("home_art: an icon with holes was accepted")
+    except ValueError:
+        pass
+    # two games with one number would replace each other on the console
+    seen = {}
+    for g in all_games.GAMES:
+        cfg = json.loads((g / "port.json").read_text(encoding="utf-8"))
+        name = cfg.get("name", "game")
+        if (g / "game/port.c").exists():
+            name = cfg.get("translated", {}).get("name") or name + "-tr"
+        uid, _code = cia.title_id(name, cfg.get("3ds", {}).get("cia"))
+        if uid in seen:
+            problems.append("cia: %s and %s have the same title number 0x%X: set unique_id in port.json" % (seen[uid], name, uid))
+        seen[uid] = name
+    if cia.title_id("mode") != (0xFC7AB, "CTR-P-0E5N"):  # an update would not go over the installed game any more
+        problems.append("cia: the number made from a name changed: %s" % (cia.title_id("mode"),))
+    if cia.title_id("x", {"unique_id": "0xFB123", "product_code": "CTR-P-ABCD"}) != (0xFB123, "CTR-P-ABCD"):
+        problems.append("cia: port.json's unique_id / product_code are not used")
+    try:
+        cia.title_id("x", {"unique_id": "0x00123"})
+        problems.append("cia: a title number outside of homebrew's range was accepted")
+    except cia.CiaError:
+        pass
+    text = cia.rsf(0xFB123, "CTR-P-ABCD", "Fear Less! 2: More", "a/romfs")
+    body = [l for l in text.splitlines() if not l.startswith("#")]
+    if any("@" in l for l in body) or '"Fear Les"' not in text or "0xFB123" not in text or '"a/romfs"' not in text:
+        problems.append("cia.rsf is not filled in: %s" % [l for l in body if "@" in l or "Title  " in l])
+    (game / "a.smdh").write_bytes(b"SMDH" + bytes(0x36C0 - 4))
+    cia.home_smdh(game / "a.smdh", game / "b.smdh", "T" * 100, "Me")
+    d = (game / "b.smdh").read_bytes()
+    if len(d) != 0x36C0 or d[8:0x88].decode("utf-16-le") != "T" * 63 + "\0" or d[0x188:0x18E] != "Me\0".encode("utf-16-le") or d[0x2028] != 5:
+        problems.append("cia.home_smdh: texts or flags are wrong")
+    shutil.rmtree(game, ignore_errors=True)
+    return problems
+
+
+def sync_check():
+    """a game's folder as a repository (tools/game_sync.py): sync writes engine/, the workflows and flashporter.lock, a second
+    sync writes nothing, verify finds a changed, an added and a lost file, a game's own copy of port.py knows its game and
+    translates nothing; assets are made again by their source's content, not its time. -> list of problems"""
+    import json
+    import os
+    from pathlib import Path
+    from PIL import Image
+    sys.path.insert(0, str(ENGINE / "tools"))
+    import all_games
+    import game_sync
+    problems = []
+    game = WORK / "sync_case"
+    shutil.rmtree(game, ignore_errors=True)
+    (game / "generated/game/gen").mkdir(parents=True)
+    (game / "generated/game/gen/a.c").write_bytes(b'static const char *data = "used.xml";\n')
+    (game / "port.json").write_text('{"name": "synced", "title": "Sync & Co: 2"}', encoding="utf-8")
+    port = [sys.executable, str(ENGINE / "tools/port.py"), "--game", str(game)]
+
+    def run(cmd):
+        r = subprocess.run(cmd, capture_output=True, text=True, errors="replace")
+        return r.returncode, r.stdout + r.stderr
+
+    def times():
+        return {f.relative_to(game).as_posix(): (f.stat().st_mtime_ns, f.read_bytes()) for f in game.rglob("*") if f.is_file() and "__pycache__" not in f.parts}
+
+    if run(port + ["sync"])[0] == 0:
+        problems.append("sync: accepted a game without assets/")
+    # assets by content: a data file only when the code names it
+    src = game / "original/src"
+    (src / "org/flixel").mkdir(parents=True)
+    (src / "org/flixel/FlxG.as").write_text("package org.flixel { public class FlxG {} }", encoding="utf-8")
+    (src / "Main.as").write_text('package { public class Main {} }', encoding="utf-8")
+    Image.new("RGB", (4, 4), (1, 2, 3)).save(src / "p.png")
+    (src / "used.xml").write_text("<a/>", encoding="utf-8")
+    (src / "unused.bak").write_text("x", encoding="utf-8")
+    (src / "LICENSE.txt").write_text("free", encoding="utf-8")
+    (game / "original/license.txt").write_text("free", encoding="utf-8")
+    (game / "assets").mkdir()  # as the assets of before 2026-12-05 were: no checksums, files the code does not name
+    (game / "assets/LICENSE.txt").write_text("free", encoding="utf-8")
+    (game / "assets/unused.bak").write_text("x", encoding="utf-8")
+    (game / "assets/.sources_manifest").write_text("LICENSE.txt\nunused.bak\n", encoding="utf-8")
+    code, text = run(port + ["assets"])
+    if not (game / "assets/LICENSE.txt").exists():
+        problems.append("assets: the license was removed with the files the game does not name")
+    if code or not (game / "assets/used.xml").exists() or (game / "assets/unused.bak").exists() or not (game / "assets/p.png.argb").exists():
+        problems.append("assets: %s" % text[-400:])
+        return problems
+    first = times()
+    for f in src.rglob("*"):  # as after a git checkout: every source newer than what was made from it
+        os.utime(f, (4e9, 4e9))
+    run(port + ["assets"])
+    again = times()
+    for name in ("assets/p.png.argb", "assets/used.xml", "assets/fonts/system_8.font"):
+        if again[name][0] != first[name][0]:
+            problems.append("assets: %s was made again though its source is the same" % name)
+    (src / "used.xml").write_text("<b/>", encoding="utf-8")
+    (src / "p.png").unlink()
+    run(port + ["assets"])
+    if (game / "assets/used.xml").read_text(encoding="utf-8") != "<b/>" or (game / "assets/p.png.argb").exists():
+        problems.append("assets: a changed source was not converted, or a lost one's picture stayed")
+    # sync and verify
+    code, text = run(port + ["sync"])
+    if code:
+        return problems + ["sync: %s" % text[-400:]]
+    first = times()
+    run(port + ["sync"])
+    again = times()
+    if first != again:
+        problems.append("sync: the second run wrote %s" % [n for n in again if again[n] != first.get(n)])
+    crlf = [n for n, (_t, d) in first.items() if n.startswith("engine/") and Path(n).suffix in game_sync.TEXT and b"\r\n" in d]
+    if crlf:
+        problems.append("sync: CRLF line ends in %s" % crlf[:3])
+    for n, (_t, d) in first.items():
+        if n.startswith(".") and (b"@NAME@" in d or b"@TITLE@" in d or b"\r" in d):
+            problems.append("sync: %s is not filled in" % n)
+    if b"synced.3dsx" not in first.get(".github/workflows/build-3dsx.yml", (0, b""))[1]:
+        problems.append("sync: the workflow does not name the game's program")
+    try:
+        import yaml
+        for n in (".github/workflows/build-3dsx.yml", ".github/workflows/build-cia.yml"):
+            if not yaml.safe_load(first[n][1].decode("utf-8")).get("jobs"):
+                problems.append("sync: %s has no jobs" % n)
+        yaml.safe_load((ENGINE / ".github/workflows/sync-games.yml").read_text(encoding="utf-8"))
+    except ImportError:
+        pass
+    own = [sys.executable, str(game / "engine/tools/port.py")]
+    if run(own + ["verify"])[0]:
+        problems.append("verify: FAILED on what sync wrote: %s" % run(own + ["verify"])[1][-300:])
+    code, text = run(own + ["gen"])
+    if code == 0 or "only FlashPorter translates" not in text:
+        problems.append("the game's own port.py: gen said %r" % text[-200:])
+    target = game / "generated/game/gen/a.c"
+    data = target.read_bytes()
+    extra = game / "assets/extra.txt"
+    for what, do, undo in (("a changed file", lambda: target.write_bytes(data + b"/* hand */"), lambda: target.write_bytes(data)),
+                           ("an added file", lambda: extra.write_text("x"), extra.unlink),
+                           ("a lost file", target.unlink, lambda: target.write_bytes(data))):
+        do()
+        if len(game_sync.verify(game)) != 1:
+            problems.append("verify: did not find %s" % what)
+        undo()
+    if game_sync.verify(game):
+        problems.append("verify: still FAILED after the files were put back")
+    # a module that port.py and its helpers import is in the copy too (beside FlashPorter a missing one is not noticed: each
+    # script adds its own folder only)
+    import ast
+    for f in sorted((game / "engine/tools").glob("*.py")):
+        for node in ast.walk(ast.parse(f.read_text(encoding="utf-8"))):
+            used = [a.name for a in node.names] if isinstance(node, ast.Import) else [node.module] if isinstance(node, ast.ImportFrom) else []
+            for m in used:
+                if (ENGINE / "tools" / (m + ".py")).exists() and not (game / "engine/tools" / (m + ".py")).exists():
+                    problems.append("sync: %s imports %s.py, which is not in engine/tools (game_sync.py ENGINE_TOOLS)" % (f.name, m))
+    # the list the workflow reads; beside a lone checkout of FlashPorter there are no games
+    names = [l for l in (ENGINE / "games.txt").read_text(encoding="utf-8").split("\n") if l and not l.startswith("#")]
+    if all_games.GAMES and names != [g.name for g in all_games.GAMES]:
+        problems.append("games.txt does not name the games beside flashporter: %s" % sorted(set(names) ^ {g.name for g in all_games.GAMES}))
+    shutil.rmtree(game, ignore_errors=True)
     return problems
 
 
 def depth_test():
-    """tools/relief.py things_levels, alone, whole (2026-12-04, Fear Less!'s monster): a thing as dark as the wall behind it keeps
-    the steps it was given, though the depth map and the colours say the same for both; a gap too narrow for the shift closes"""
+    """tools/relief.py and port.py depth_file: a depth map is used as it is (2026-12-05: no steps), a thing has the range it was
+    given though map and colours say the same for it and the wall behind it (2026-12-04, Fear Less!'s monster), and what stands in a
+    room seen from above grows out of the floor"""
     try:
         import numpy as np
+        import struct
+        import zlib
+        from PIL import Image
         sys.path.insert(0, str(ENGINE / "tools"))
         import relief
+        from port import depth_file
     except ImportError:
         return None
     bad, frame = [], np.zeros((40, 60, 4), int)
@@ -2428,16 +2751,135 @@ def depth_test():
     thing = np.zeros((40, 60), bool)
     thing[10:30, 20:40] = True
     slope = np.tile(np.arange(60.0), (40, 1))
-    L = relief.things_levels([frame], [([~thing], [slope], 0, 2), ([thing], [slope], 4, 7)])[0]
-    if L[thing].min() != 4 or L[thing].max() != 7 or L[~thing].min() != 0 or L[~thing].max() != 2:
-        bad.append("the thing has steps %d .. %d, the wall %d .. %d" % (L[thing].min(), L[thing].max(), L[~thing].min(), L[~thing].max()))
+    D = relief.things([frame], [([~thing], [slope], 1, 90), ([thing], [slope], 120, 250)], rim=0)[0]
+    if D[thing].min() != 120 or D[thing].max() != 250 or D[~thing].min() != 1 or D[~thing].max() != 90:
+        bad.append("the thing is at %s .. %s, the wall at %s .. %s" % (D[thing].min(), D[thing].max(), D[~thing].min(), D[~thing].max()))
+    if len(np.unique(D[20, 20:40])) != 20 or np.diff(D[20, 20:40]).max() > 8:
+        bad.append("things(): a slope has steps")
     picture = np.asarray(relief.alone(frame, thing, {0x30303C: 95}))
     if not (picture[thing] == 95).all() or not (picture[~thing] == 225).all():
         bad.append("alone() has the wrong colours")
-    rows = np.array([[5] * 8 + [0] * 5 + [6] * 8, [0] * 8 + [3] * 5 + [6] * 8, [5] * 8 + [0] * 6 + [6] * 7])
-    want = np.array([[5] * 13 + [6] * 8, rows[1], rows[2]])
-    if (relief.whole(rows, 6) != want).any() or (relief.whole(rows) != rows).any():
-        bad.append("whole() closes the wrong gaps")
+    # a cut-out: beside it the depth of its edge goes on
+    cut = frame.copy()
+    cut[~thing] = 0
+    D = relief.things([cut], [([thing], [slope], 1, 255)], rim=0)[0]
+    if D[20, 5] != D[20, 20] or D[20, 55] != D[20, 39]:
+        bad.append("things(): beside the picture its edge does not go on")
+    # seen from above: a post (2 wide) with a crown (6 wide), 12 high, its foot in row 30; all of it 3.0 near for the model
+    h, rise = np.zeros((40, 40)), 3 / 16
+    h[19:31, 19:21] = 3
+    h[15:22, 17:23] = 3
+    g = relief.ground(h, rise)
+    if abs(g[30, 19] - rise) > 1e-9 or abs(g[27, 19] - 4 * rise) > 1e-9 or g[16, 20] > 15 * rise + 1e-9 or g[15, 20] < 2 or (g > h + 1e-9).any():
+        bad.append("ground(): the post does not stand on its foot")
+    if np.diff(g[::-1], axis=0).max() > 2 * rise + 1e-9 and g[21, 17] > 11 * rise:
+        bad.append("ground(): the crown jumps")
+    # a wall over a floor: its foot on the floor, going up by `rise`, not over `most`, the same to its sides
+    walk = np.zeros((40, 40), bool)
+    walk[25:] = True
+    u = relief.upright(walk, ~walk, rise, 2.0)
+    if u[walk].max() > 0.2 or abs(u[20, 20] - 5 * rise) > 0.01 or u.max() > 2 or u[5, 20] != 2 or np.abs(np.diff(u, axis=0)).max() > rise + 1e-9:
+        bad.append("upright(): the wall does not stand on the floor")
+    # a room of tiles: floor (1), wall (2), black opening (3), water (4); the model saw waves and a hole in the wall
+    tiles = np.zeros((5, 16, 16, 4), int)
+    tiles[1:, ..., 3] = 255
+    tiles[1, ..., :3], tiles[2, ..., :3], tiles[4, ..., :3] = 120, 160, 200
+    layer = np.ones((10, 10), int)
+    layer[:4] = 2
+    layer[3, 5] = 3
+    layer[7:9, 1:4] = 4
+    see = np.sin(np.arange(160) / 9)[None] * 0.7 + np.zeros((160, 160))
+    see[:64] -= 1
+    R = relief.room_heights(see, tiles, [layer], np.array([True, True, False, False, False]), np.array([0, 0, 0, 0, 1]), doors=[(5, 3)])
+    floor, wall, door, water = R[75:105, 100:155], R[4:14, 10:60], R[50:56, 85:91], R[120:136, 24:56]
+    if np.abs(floor).max() > 0.05 or wall.min() < 1.5 or door.max() > 0 or water.max() > -0.9:
+        bad.append("room_heights(): floor %.2f, wall %.2f, opening %.2f, water %.2f" % (np.abs(floor).max(), wall.min(), door.max(), water.max()))
+    if abs(R[63, 20] - R[65, 20]) > 0.6:
+        bad.append("room_heights(): an edge of %.2f at the foot of the wall" % abs(R[63, 20] - R[65, 20]))
+    # a rock painted over the floor: two of them one above the other and a wall behind them are three things, each with its foot where
+    # it ends (2026-12-05, Anodyne: the upper rock floated). The wall has the same dark as a floor tile, and is none
+    rnd = np.random.default_rng(3)
+    tiles = np.zeros((5, 16, 16, 4), int)
+    tiles[1:, ..., 3] = 255
+    tiles[1, ..., :3] = rnd.integers(90, 200, (16, 16, 3))
+    tiles[2, ..., :3] = rnd.integers(90, 200, (16, 16, 3))
+    tiles[2, :5, :, :3] = (15, 20, 42)
+    tiles[4] = tiles[1]
+    tiles[4, :5, :, :3] = (15, 20, 42)
+    tiles[3] = tiles[1]
+    yy, xx = np.mgrid[0:16, 0:16]
+    rock = (xx - 7.5) ** 2 / 49 + (yy - 7.5) ** 2 / 72 < 1
+    tiles[3][rock, :3] = (70, 60, 50)
+    flat, below = np.array([False, True, False, False, True]), np.zeros(5, int)
+    P = relief.painted_floor(tiles, flat, below)
+    if P[2].any() or P[3][rock].any() or (P[3] == 1).sum() < 0.7 * (~rock).sum():
+        bad.append("painted_floor(): wall %d, rock %d, around it %d of %d" % ((P[2] > 0).sum(), P[3][rock].sum(), (P[3] == 1).sum(), (~rock).sum()))
+    layer = np.ones((10, 10), int)
+    layer[:3] = 2
+    layer[3, 4] = layer[4, 4] = 3
+    see = np.zeros((160, 160))
+    see[48:80, 64:80][np.concatenate([rock, rock])] = 4
+    see[:48] = 4
+    R = relief.room_heights(see, tiles, [layer], flat, below, painted=P)
+    at = R[:, 71]
+    if at[76] > 1 or at[60] > 1.2 or at[66] < 1.8 or at[50] < 1.8 or at[45] > 1 or at[20] < 1.9 or np.abs(R[90:, 100:]).max() > 0.01:
+        bad.append("room_heights(): rocks %s, wall %s" % (at[[78, 66, 62, 50]].round(1), at[[46, 20]].round(1)))
+    # a wall that goes up the picture is not higher for being long (2026-12-05)
+    layer = np.ones((10, 10), int)
+    layer[1:9, 5] = 2
+    see = np.zeros((160, 160))
+    see[16:144, 80:96] = 6
+    walls = relief.repeated(5, [(see, [layer])], flat)
+    if walls.tolist() != [False, False, True, False, False]:
+        bad.append("repeated(): %s" % walls.tolist())
+    R = relief.room_heights(see, tiles, [layer], flat, below, painted=P, walls=walls)
+    if not 2.5 < R[30:110, 86:90].min() <= R[:, 60:120].max() < 3.1:
+        bad.append("room_heights(): a long wall is %.1f .. %.1f high" % (R[30:110, 86:90].min(), R[:, 60:120].max()))
+    # leaves that hang over everything are at one height, whatever was there (2026-12-05)
+    layer = np.zeros((10, 10), int)
+    layer[:3] = 2
+    R = relief.roof(np.tile(np.linspace(-3, 6, 160), (160, 1)), tiles, layer, 4)
+    if np.abs(R[:46] - 4).max() > 0.01 or not np.allclose(R[52:], np.linspace(-3, 6, 160)):
+        bad.append("roof(): %.1f .. %.1f" % (R[:46].min(), R[:46].max()))
+    # a column of three tiles (its head is wider, so is its foot) is one thing, two rocks are not
+    P3 = np.ones((4, 16, 16), int)
+    P3[1, :, 4:12] = P3[1, 2:10, 1:15] = P3[2, :, 4:12] = P3[2, 6:14, 1:15] = 0
+    for y in range(16):
+        r = int((64 - (y - 7.5) ** 2) ** 0.5) if abs(y - 7.5) < 8 else 0
+        P3[3, y, 8 - r:8 + r] = 0
+    layer = np.array([[1, 3], [2, 3]])
+    cut = relief.feet(np.kron(layer, np.ones((16, 16), int)), P3)
+    if cut[:, :16].any() or not cut[15, 16:].all():
+        bad.append("feet(): a column is cut, or two rocks are not")
+    # the file of a game's depth maps: every value as it was, a black frame is none
+    work = WORK / "depth_test"
+    shutil.rmtree(work, ignore_errors=True)
+    work.mkdir(parents=True)
+    # the sheets to look at
+    relief.rooms_sheet(work / "rooms.png", [("a", Image.new("RGB", (160, 160), (9, 200, 9)), see, np.full((160, 160), v)) for v in (0, -3, 3, 6)], across=2, size=160)
+    s = np.asarray(Image.open(work / "rooms.png"))
+    if [tuple(s[y, x]) for y, x in ((90, 80), (90, 400), (90, 902), (266, 400))] != [(9, 200, 9), (110, 110, 110), (0, 0, 90), (255, 190, 0)]:
+        bad.append("rooms_sheet(): %s" % [tuple(s[y, x]) for y, x in ((90, 80), (90, 400), (90, 902), (266, 400))])
+    relief.tiles_sheet(work / "tiles.png", tiles, range(len(tiles)), flat, below, P, walls)
+    s = np.asarray(Image.open(work / "tiles.png"))
+    if not (s[12:46] == (255, 0, 255)).all(-1).any() or (s[12:46, :34] == (255, 0, 255)).all(-1).any():
+        bad.append("tiles_sheet(): the painted floor is not shown beside its tile")
+    rows = np.random.default_rng(5).integers(0, 256, (16, 24))
+    rows[8:] = 0
+    Image.fromarray(rows.astype(np.uint8)).save(work / "a@8.png")
+    depth_file(work / "a@8.png", work / "out/a.depth")
+    data = (work / "out/a.depth").read_bytes()
+    w, high, n, at0, at1, at2 = struct.unpack("<HHIIII", data[4:24])
+    got = np.frombuffer(zlib.decompress(data[at0:at1], -15), np.uint8).reshape(high, w).astype(int)
+    for y in range(high):
+        for x in range(w):
+            up = got[y - 1, x] if y else None
+            left = got[y, x - 1] if x else up if y else 0
+            up = left if up is None else up
+            c = got[y - 1, x - 1] if x and y else up
+            got[y, x] = (got[y, x] + (min(left, up) if c >= max(left, up) else max(left, up) if c <= min(left, up) else left + up - c)) & 255
+    if data[:4] != b"DPTH" or (w, high, n) != (24, 8, 2) or at1 != at2 or (got != rows[:8]).any():
+        bad.append("depth_file(): the values are not the picture's")
     return bad
 
 
@@ -2522,6 +2964,14 @@ def main():
                 print("      " + p)
         else:
             print("ok    roots (as2c --roots keeps what is reached, lists computed class lookups)")
+        problems = texts_check()
+        if problems:
+            failed += 1
+            print("FAIL  texts (as2c --texts refuses a table that does less than it says)")
+            for p in problems:
+                print("      " + p)
+        else:
+            print("ok    texts (as2c --texts refuses a table that does less than it says)")
     if not on_3ds and (not wanted or "tools" in args):
         keys.append("tools")
         problems = tools_check()
@@ -2540,9 +2990,9 @@ def main():
             keys.append("depth")
             if problems:
                 failed += 1
-                print("FAIL  depth (tools/relief.py, the steps of a picture)\n      " + "\n      ".join(problems))
+                print("FAIL  depth (tools/relief.py, port.py depth_file)\n      " + "\n      ".join(problems))
             else:
-                print("ok    depth (tools/relief.py: things with steps of their own, narrow gaps)")
+                print("ok    depth (tools/relief.py, port.py depth_file: no steps, things with a range of their own, what stands grows out of the floor)")
     if not on_3ds and (not wanted or "override" in args):
         keys.append("override")
         problems = override_check()

@@ -12,7 +12,7 @@
  *   frame rate    : the SWF's frameRate (ENTER_FRAME that many times a second; the screen at 60 Hz)
  *   getTimer()    : the time the program has run (steps longer than 100 ms are cut to 100 ms)
  *
- * Files on the SD card (PORT_DATA_ROOT, e.g. sdmc:/3ds/kingdomgen-tr):
+ * Files on the SD card (PORT_DATA_ROOT, e.g. sdmc:/3ds/kingdom):
  *   *.sol         SharedObject data
  *   runtime.log   start-up info and a speed line every STAT_FRAMES frames
  *   autotest.txt  scripted input for emulator tests (platform/common/script.h): one Flash frame per

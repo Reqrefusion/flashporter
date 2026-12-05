@@ -1,0 +1,9 @@
+# written by FlashPorter (tools/game_repo): rebuilt by engine/tools/port.py
+/build/
+/out/
+/out_t/
+/release/
+/romfs/
+/engine/build/
+__pycache__/
+*.pyc

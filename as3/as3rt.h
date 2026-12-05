@@ -267,6 +267,10 @@ Any as3_as_value(Any value, Any classValue); /* x as c (c a Class value): x or n
 struct As3List *List_toVector(const struct As3List *src, const char *elementType); /* Vector.<T>(array) */
 /* the wall clock for Date (tools/as2c/lib/Date.as): milliseconds since 1970 UTC */
 Number NativeClock_now(void);
+/* a game's texts as the port shows them (port/texts.json "screen", tools/as2c/lib/flash/text/TextField.as): the
+   text itself, or the "now" of the pair whose "was" it is, letter for letter. pairs: was, now, ..., NULL */
+const char *NativeText_screen(const char *text);
+void NativeText_setScreen(const char *const *pairs);
 /* tests (tools/as2c/lib_native/NativeGc.as): the nursery's work of the safe point between frames */
 void NativeGc_frameEnd(void);
 /* files for the AS3 library (tools/as2c/lib_native/NativeFile.as): the game's own files (Embed_root) and

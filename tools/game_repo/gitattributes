@@ -1,0 +1,4 @@
+# written by FlashPorter (tools/game_repo): flashporter.lock names every byte of the generated files: git changes no line ends
+* -text
+engine/** linguist-vendored
+generated/** linguist-generated

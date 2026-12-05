@@ -18,6 +18,7 @@ param(
 	[switch]$Stereo, # side-by-side stereoscopic top screen (render_3d=1, 3D slider = factor_3d): both eyes in the shot
 	[string]$Out = "azahar_shot.png",
 	[string]$Product = "game",   # base name of the .3dsx installed in sdmc/3ds (port.json "name")
+	[string]$Program = "",                    # start this file (a .cxi: port.py azahar --cxi) and not the .3dsx
 	[string]$DataDir = "",                    # sdmc/3ds/<DataDir> holds saves/log/autotest.txt (default = Product)
 	[string]$Azahar = "",                     # path of azahar.exe (port.json "azahar_exe"); empty = search PATH and Downloads
 	[string]$DoneText = "",                   # stop early when runtime.log contains this text
@@ -44,7 +45,8 @@ if ($SdRoot -eq "") { $SdRoot = "$env:APPDATA\Azahar\sdmc" }
 # deploy, the .3dsx started here, autotest.txt and the saves all on the same SD folder (audit DER-10)
 $data = "$SdRoot\3ds\$DataDir"
 $game = "$SdRoot\3ds\$Product.3dsx"
-if (-not (Test-Path $game)) { throw "$game is missing: run  port.py deploy" }
+if ($Program -ne "") { $game = $Program }
+if (-not (Test-Path $game)) { throw "$game is missing: run  port.py deploy  (or  cia --cxi)" }
 New-Item -ItemType Directory -Force $data | Out-Null   # the game creates it on its first run; the script may come first
 $cfg = "$env:APPDATA\Azahar\config\qt-config.ini"
 $bak = "$env:TEMP\${Product}_qt-config.ini.bak"

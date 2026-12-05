@@ -4,7 +4,7 @@
 a game must not crash, hang or run out of memory after its scripted minute (2026-11-21: Robot Wants Kitty
 and Snailiad closed after a few minutes of play, the short test scripts never got there).
 
-    python tools/soak_script.py ../game-3ds [frames] [output file, default <game>/tests/soak.txt]
+    python tools/soak_script.py ../game [frames] [output file, default <game>/tests/soak.txt]
 """
 import pathlib
 import sys
@@ -25,7 +25,7 @@ PATTERN = [  # (length in frames, events at the start, events at the end)
 
 
 # how a game leaves its title screen and starts again after a game over, when its play script does not
-# (lower-screen touch = the mouse; key maps in translated/game/flash_game.c). Repeated during the run.
+# (lower-screen touch = the mouse; key maps in generated/game/flash_game.c). Repeated during the run.
 STARTS = {
     "fearless": ["touch 246 116", "touch up"],        # START in the menu (mouse only)
     "blockscometh": ["btn SELECT down", "btn SELECT up"],  # Space: start, and restart after a game over
@@ -58,7 +58,7 @@ def main():
     # START once more (a title or a pause screen waiting for it), released before the pattern
     out += ["%d btn START down" % f, "%d btn START up" % (f + 10)]
     f += 40
-    start = STARTS.get(game.name.replace("-3ds", ""))
+    start = STARTS.get(game.name)
 
     def game_start(at):
         # the game's own way to start, three tries a few seconds apart (a splash may still be showing)

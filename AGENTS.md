@@ -13,7 +13,7 @@ Read `docs/PORTING_GUIDE.md` and `docs/AS2C_GENERAL_PLAN.md`.
 
 ## Hard rules
 
-1. Never edit generated code (`translated/` of a game). Fix the translator (`tools/as2c`), the
+1. Never edit generated code (`generated/` of a game). Fix the translator (`tools/as2c`), the
    runtime (`as3/`), the Flash layer (`flash/`, `tools/as2c/lib`, `lib_native`) or the platform
    (`platform/`), for every game at once. Never a rule for one game in the tools. The one place for
    a single game's change is its own `port/` folder: whole generated functions replaced for the 3DS
@@ -21,7 +21,7 @@ Read `docs/PORTING_GUIDE.md` and `docs/AS2C_GENERAL_PLAN.md`.
    for every game, and small.
 2. A translator bug gets a test in `tools/as2c/tests/cases` first (it fails before the fix).
 3. After an engine change: `python tools/as2c/tests/run_tests.py` (all must pass) and
-   `python tools/all_games.py check build deploy` (every game must pass).
+   `python tools/all_games.py check sync build deploy` (every game must pass).
 4. A deviation from Flash needs an `ADAPTATION:` comment with the reason.
 5. No mouse pointer: buttons and the lower touch screen replace the mouse (guide section 3; the arrow is never drawn).
 6. Speed is checked, not assumed: `runtime.log` must show the frame rate (guide section 5).
@@ -31,9 +31,11 @@ Read `docs/PORTING_GUIDE.md` and `docs/AS2C_GENERAL_PLAN.md`.
    user asks.
 9. Shell here-documents swallow backslashes: do not generate C source through them. Write the
    file with an editor tool. A hook (.claude/hooks/no_heredoc_backslash.py) refuses such commands.
-10. The games' own folders (`../<name>-3ds`): only `translated/`, `build/translated/` and
-    `release/<name>-tr.3dsx` are written by a build from here. A game's hand port and its engine
-    copy belong to flixel-3ds: never change them from here. `port/` (the game's function
+10. The games' own folders (`../<name>`, each a repository of the organization): from here only `generated/`, `assets/`,
+    `build/` and `release/` are written by a build, and `engine/`, `flashporter.lock` and the workflows by `sync` (guide 5.2).
+    Nothing in `engine/`, `generated/` and `assets/` is changed by hand. The translated program is a game's only version (the
+    hand ports of 22 games are in `../_native_backup/` since 2026-12-05, Kingdom's in `kingdom_hand_2026-12-05.zip` there
+    since the same day). `port/` (the game's function
     overrides) is written by people; from here only `port.py override-accept` writes in it (the
     as2c-base hashes), and only when asked.
 11. Every `if` and `else` of the C code has braces, also around one line (`else if` is one chain).
@@ -44,16 +46,19 @@ Read `docs/PORTING_GUIDE.md` and `docs/AS2C_GENERAL_PLAN.md`.
 ## Commands (run in this folder)
 
 ```
-python tools/port.py --game ../<name>-3ds gen|check|build|deploy|azahar
-python tools/port.py --game ../<name>-3ds override-accept   port/ overrides looked at again: new hashes
+python tools/port.py --game ../<name> gen|check|build|deploy|azahar
+python tools/port.py --game ../<name> sync|verify   engine/ and flashporter.lock of the game's own repository (guide 5.2)
+python tools/port.py --game ../<name> override-accept   port/ overrides looked at again: new hashes
+python tools/port.py --game ../<name> icon|cia      home/3ds/art.json -> icon + banner; release/<name>.cia (guide 5.0)
 python tools/all_games.py check build deploy          every game next to flashporter
-python tools/all_games.py --only kingdomgen check     some games only
+python tools/all_games.py check sync build cia        also the games' own copies of the engine, and the .cia files
+python tools/all_games.py --only kingdom check        some games only
 python tools/as2c/tests/run_tests.py                  translator tests (all must pass)
 ```
 
 (`--mode translated` is accepted everywhere and is the only mode.)
 
-A player's bug in a game: replay their recording (`python tools/plays.py --game ../<name>-3ds list`, guide section 5.1)
+A player's bug in a game: replay their recording (`python tools/plays.py --game ../<name> list`, guide section 5.1)
 instead of guessing, and keep it as a test (`keep`) when the user wants it. Back up their save folder first and put it back afterwards.
 
 ## No C Flixel here
@@ -65,7 +70,7 @@ and the runtime has no C Flixel types (no As3VTable / CALL, no FlixelExt). The t
 `tools/flixel_src/2.55/org/flixel/data/nokiafc22.ttf`.
 
 What `tools/port.py` still reads of a game's hand port is data, only when port.json has none of its
-own: its control table and top-screen window (`game/port.c`; port.json `"translated": {"keys",
+own: its control table and top-screen window (`game/port.c`; port.json `"3ds": {"keys",
 "focus"}` replaces them) and its approved pictures (`tests/golden`, the scenario check).
 
 `audit/` holds the dated audit records (copied from flixel-3ds at the split); paths in them are

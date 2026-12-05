@@ -1782,32 +1782,32 @@ void Stereo_stand(Number ground, Number rise, float nearest)
 	standing.ground = ground, standing.rise = rise, standing.nearest = nearest;
 }
 
-static struct { const uint8_t *runs; int32_t frame, w, h; const signed char *shift; } relief;
+static struct { bool on; StereoDepth d; } relief;
 
 void Stereo_lie(void)
 {
 	standing.on = false;
-	relief.runs = NULL;
+	relief.on = false;
 }
 
-void Stereo_picture(const uint8_t *runs, int32_t frame, int32_t w, int32_t h, const signed char *shift)
+void Stereo_picture(const StereoDepth *depth)
 {
-	relief.runs = Stereo_maxShift > 0 && w > 0 && h > 0 && frame >= 0 ? runs : NULL;
-	relief.frame = frame, relief.w = w, relief.h = h, relief.shift = shift;
+	relief.on = Stereo_maxShift > 0 && depth->w > 0 && depth->h > 0 && depth->values != NULL;
+	relief.d = *depth;
 }
 
 bool Stereo_hasPicture(void)
 {
-	return relief.runs != NULL;
+	return relief.on;
 }
 
 /* THE RIGHT EYE'S PICTURES of the last pictures in relief. A frame of an animation comes back, a fade changes only the tint:
    the key is the part of the sheet that the sprite's frame looks at (a view), else the bitmap and its gen */
-enum { RELIEF_KEPT = 8 };
+enum { RELIEF_KEPT = 64, RELIEF_PIXELS = 900 * 1024 }; /* (so many of any size, but not more pixels than twelve big ones have) */
+static int32_t reliefPixels;
 static struct ReliefKept {
-	const uint8_t *runs;
-	const signed char *shift;
-	int32_t frame, max;
+	StereoDepth depth;
+	int32_t max;
 	bool left, right;
 	uintptr_t block; /* hidden: it must not keep the block alive */
 	uint32_t serial, gen;
@@ -1834,129 +1834,203 @@ static void relief_row(const BitmapData *s, int32_t y, uint32_t *out)
 		out[x] = pal[ix[x]];
 }
 
-/* one row for the right eye: every pixel at its shift, the nearer one over the farther one; what they uncover is the farther
-   side's ground, mirrored. near: the level of each pixel of the row, + 8 where it is not empty; 0xFF nothing there yet */
-static void relief_shift(const uint32_t *c, const uint8_t *l, int32_t w, const int32_t *dx, bool left, bool right, uint32_t *out, uint8_t *near)
+/* t / 256 of the way from a to b. What is empty has no colour of its own */
+static inline uint32_t relief_mix(uint32_t a, uint32_t b, uint32_t t)
 {
+	if (a == b || t == 0) {
+		return a;
+	}
+	if (a >> 24 == 0) {
+		a = b & 0xFFFFFFu;
+	} else if (b >> 24 == 0) {
+		b = a & 0xFFFFFFu;
+	}
+	uint32_t rb = (((a & 0xFF00FFu) * (256 - t) + (b & 0xFF00FFu) * t) >> 8) & 0xFF00FFu;
+	uint32_t ag = ((a >> 8 & 0xFF00FFu) * (256 - t) + (b >> 8 & 0xFF00FFu) * t) & 0xFF00FF00u;
+	return rb | ag;
+}
+
+/* ONE ROW FOR THE RIGHT EYE. The row is a line of pixels, c[x] at the place x + shift[x] (in 1/256 of a pixel), and the line has
+   no gap: a pixel of the new row is the mix of the two it lies between, so a slope in the depth is a slope in the picture and
+   not a row of steps. (Until 2026-12-05 every pixel had one of 8 levels and moved by whole pixels: the edges of the levels
+   were to be seen.) Where the line goes back (the left side of something near) the nearer part wins. Where it is torn (the
+   right side of something near, if the depth has a hard edge there) the farther side goes on in the hole, mirrored */
+static void relief_shift(const uint32_t *c, const int16_t *shift, int32_t w, bool left, bool right, uint32_t *out, int16_t *near)
+{
+	enum { ONE = 256, TORN = 3 * ONE, NONE = INT16_MAX };
 	int32_t full = w + 2 * STEREO_MARGIN, first = full, last = -1;
-	memset(near, 0xFF, (size_t)full);
+	for (int32_t i = 0; i < full; i++)
+		near[i] = NONE;
 	for (int32_t x = 0; x < w; x++) {
-		int32_t at = STEREO_MARGIN + x + dx[l[x]];
-		uint8_t n = (uint8_t)(l[x] | (c[x] >> 24 ? 8 : 0));
-		if (at < 0 || at >= full) {
+		int32_t s = shift[x], a = (STEREO_MARGIN + x) * ONE + s, to = x + 1 < w ? shift[x + 1] : s;
+		int32_t wide = x + 1 < w ? ONE + to - s : 1; /* (the last one: where it lies itself) */
+		if (wide <= 0) {
 			continue;
 		}
-		if (near[at] == 0xFF || n > near[at]) {
-			out[at] = c[x], near[at] = n;
+		for (int32_t u = (a + ONE - 1) >> 8, end = a + wide; u * ONE < end; u++) {
+			if (u < 0 || u >= full) {
+				continue;
+			}
+			int32_t on = u * ONE - a, z = s;
+			uint32_t colour = c[x];
+			if (on != 0 && wide >= TORN) { /* (the line goes ahead: the farther side is the right one) */
+				int32_t back = x + 1 + ((end - u * ONE) >> 8);
+				back = back < w && shift[back] > to - ONE / 2 && shift[back] < to + ONE / 2 ? back : x + 1;
+				colour = c[back], z = to;
+			} else if (on != 0) {
+				int32_t t = wide == ONE ? on : on * ONE / wide;
+				colour = relief_mix(c[x], c[x + 1], (uint32_t)t), z = s + (((to - s) * t) >> 8);
+			}
+			if (z < near[u]) {
+				out[u] = colour, near[u] = (int16_t)z;
+			}
+			first = u < first ? u : first, last = u > last ? u : last;
 		}
-		first = at < first ? at : first, last = at > last ? at : last;
 	}
 	if (last < 0) {
 		memset(out, 0, (size_t)full * sizeof *out);
 		return;
 	}
-	for (int32_t x = first; x <= last; x++) {
-		if (near[x] != 0xFF) {
-			continue;
+	for (int32_t x = first + 1; x < last; x++) /* (a place that only the empty side of a fold reached) */
+		if (near[x] == NONE) {
+			out[x] = out[x - 1], near[x] = near[x - 1];
 		}
-		int32_t end = x;
-		while (near[end] == 0xFF) /* (near[last] is not) */
-			end++;
-		bool from = near[x - 1] <= near[end]; /* the ground is at the left */
-		int32_t edge = from ? x - 1 : end;
-		for (int32_t k = 0; k < end - x; k++) {
-			int32_t mirror = from ? edge - k : edge + k;
-			bool same = mirror >= first && mirror <= last && near[mirror] == near[edge];
-			out[from ? x + k : end - 1 - k] = out[same ? mirror : edge];
-		}
-		x = end;
-	}
-	/* beyond its sides the ground goes on, mirrored too, but not what stands near the side before it */
-	uint8_t side = (uint8_t)(l[0] | (c[0] >> 24 ? 8 : 0)), other = (uint8_t)(l[w - 1] | (c[w - 1] >> 24 ? 8 : 0));
+	/* beyond its sides the ground goes on, mirrored too, but not what stands near the side before it. Where the side is of one colour
+	   that goes on: mirrored, a thing a few pixels from the side was there twice */
+	int32_t side = near[first], other = near[last];
+	bool plain = first == last || out[first] == out[first + 1], plainToo = first == last || out[last] == out[last - 1];
 	for (int32_t k = 0; k < first; k++)
-		out[first - 1 - k] = !left ? 0 : first + k <= last && near[first + k] == side ? out[first + k] : c[0];
+		out[first - 1 - k] = !left ? 0 : !plain && first + k <= last && near[first + k] > side - ONE / 2 ? out[first + k] : out[first];
 	for (int32_t k = 0; last + 1 + k < full; k++)
-		out[last + 1 + k] = !right ? 0 : last - k >= first && near[last - k] == other ? out[last - k] : c[w - 1];
+		out[last + 1 + k] = !right ? 0 : !plainToo && last - k >= first && near[last - k] > other - ONE / 2 ? out[last - k] : out[last];
+}
+
+/* the shift of each value 0 (far) .. 255 (near), in 1/256 of a pixel */
+static void relief_values(int32_t *shift)
+{
+	const StereoDepth *d = &relief.d;
+	float scale = (float)Stereo_maxShift / 8.0f, level = floorf(d->level * scale + 0.5f);
+	for (int i = 0; i < 256; i++) {
+		float px = level + (d->farthest + (d->nearest - d->farthest) * (float)i / 255.0f - d->level) * scale;
+		px = px < -STEREO_MARGIN ? -STEREO_MARGIN : px > STEREO_MARGIN ? STEREO_MARGIN : px;
+		shift[i] = (int32_t)floorf(px * 256.0f + 0.5f);
+	}
 }
 
 static bool relief_make(const BitmapData *source, struct ReliefKept *k)
 {
-	int32_t w = source->width, h = source->height, full = w + 2 * STEREO_MARGIN, dx[8];
-	for (int i = 0; i < 8; i++) {
-		dx[i] = (int32_t)floorf((float)relief.shift[i] * (float)Stereo_maxShift / 8.0f + 0.5f);
-		dx[i] = dx[i] < -STEREO_MARGIN ? -STEREO_MARGIN : dx[i] > STEREO_MARGIN ? STEREO_MARGIN : dx[i];
-	}
-	uint32_t *row = malloc((size_t)w * (sizeof *row + 1) + (size_t)full);
+	const StereoDepth *d = &relief.d;
+	int32_t w = source->width, h = source->height, full = w + 2 * STEREO_MARGIN, of[256];
+	const uint8_t *values = d->values(d->key);
+	uint32_t *row = values != NULL ? malloc((size_t)w * (sizeof *row + sizeof(int16_t)) + (size_t)full * sizeof(int16_t)) : NULL;
 	if (row == NULL) {
 		return false;
 	}
-	uint8_t *level = (uint8_t *)(row + w), *near = level + w;
+	relief_values(of);
+	int16_t *shift = (int16_t *)(row + w), *near = shift + w;
 	if (k->made == NULL || k->made->width != full || k->made->height != h) {
 		k->made = BitmapData_new(full, h, true, 0);
 	}
 	BITMAP_PIXELS(k->made);
 	BITMAP_WRITTEN(k->made);
 	k->made->solid = false;
-	/* to the frame: its first run may belong to the end of the one before */
-	const uint8_t *r = relief.runs;
-	size_t skip = (size_t)relief.frame * (size_t)w * (size_t)h, n = 0;
-	while ((n = (size_t)(*r >> 3) + 1) <= skip)
-		skip -= n, r++;
-	n -= skip;
+	int32_t across = d->across > 0 ? d->across : w, down = d->across > 0 ? d->down : h;
 	for (int32_t y = 0; y < h; y++) {
-		for (int32_t x = 0; x < w;) {
-			size_t part = n < (size_t)(w - x) ? n : (size_t)(w - x);
-			memset(level + x, *r & 7, part);
-			x += (int32_t)part, n -= part;
-			if (n == 0 && (x < w || y < h - 1)) {
-				r++, n = (size_t)(*r >> 3) + 1;
-			}
+		int32_t vy = d->y + y;
+		const uint8_t *v = values + (size_t)(vy < 0 ? 0 : vy >= down ? down - 1 : vy) * (size_t)across;
+		for (int32_t x = 0; x < w; x++) {
+			int32_t vx = d->x + x;
+			shift[x] = (int16_t)of[v[vx < 0 ? 0 : vx >= across ? across - 1 : vx]];
 		}
 		relief_row(source, y, row);
 		for (int32_t x = 0; !source->transparent && x < w; x++)
 			row[x] |= 0xFF000000u;
-		relief_shift(row, level, w, dx, k->left, k->right, k->made->pixels + (size_t)y * (size_t)full, near);
+		uint32_t *out = k->made->pixels + (size_t)y * (size_t)full;
+		relief_shift(row, shift, w, k->left || d->block, k->right || d->block, out, near);
+		if (d->block) {
+			memset(out, 0, STEREO_MARGIN * sizeof *out);
+			memset(out + STEREO_MARGIN + w, 0, STEREO_MARGIN * sizeof *out);
+		}
 	}
 	free(row);
 	return true;
 }
 
+static bool relief_same(const struct ReliefKept *k, const struct ReliefKept *l)
+{
+	const StereoDepth *a = &k->depth, *b = &l->depth;
+	return a->values == b->values && a->key == b->key && a->farthest == b->farthest && a->nearest == b->nearest && a->level == b->level &&
+		a->across == b->across && a->down == b->down && a->x == b->x && a->y == b->y && a->block == b->block &&
+		(a->block || (k->left == l->left && k->right == l->right)) && k->max == l->max && k->block == l->block && k->serial == l->serial &&
+		k->gen == l->gen && k->x == l->x && k->y == l->y;
+}
+
+int32_t Stereo_flatShift(void)
+{
+	return relief.on ? (int32_t)floorf(relief.d.level * (float)Stereo_maxShift / 8.0f + 0.5f) : 0;
+}
+
+/* a place for a new picture of w x h pixels: the one that was not asked for the longest time, or an empty one while there are few. NULL: this frame's
+   commands read all of them, and none of those may be painted over */
+static struct ReliefKept *relief_place(int32_t w, int32_t h)
+{
+	for (;;) {
+		struct ReliefKept *old = NULL, *empty = NULL;
+		for (int i = 0; i < RELIEF_KEPT; i++) {
+			struct ReliefKept *k = &reliefKept[i];
+			if (k->made == NULL) {
+				empty = k;
+			} else if (k->made->gpuReadFrame != Gpu_frameNo && (old == NULL || k->asked < old->asked)) {
+				old = k;
+			}
+		}
+		if (empty != NULL && (old == NULL || reliefPixels + w * h <= RELIEF_PIXELS)) {
+			reliefPixels += w * h;
+			return empty;
+		}
+		if (old == NULL || (old->made->width == w && old->made->height == h)) {
+			return old;
+		}
+		reliefPixels -= old->made->width * old->made->height;
+		old->made = NULL;
+	}
+}
+
 BitmapData *Stereo_rightPicture(const BitmapData *source, bool left, bool right)
 {
-	if (relief.runs == NULL || source == NULL || source->width != relief.w || source->height != relief.h || source->gpuSurface || source->gpuView ||
+	if (!relief.on || source == NULL || source->width != relief.d.w || source->height != relief.d.h || source->gpuSurface || source->gpuView ||
 		source->solid) {
 		return NULL;
 	}
 	if (source->pixels == NULL && source->viewPixels == NULL) {
 		BITMAP_PIXELS(source);
 	}
-	struct ReliefKept want = {relief.runs, relief.shift, relief.frame, Stereo_maxShift, left, right, 0, 0, 0, 0, 0, NULL, 0};
+	struct ReliefKept want = {.depth = relief.d, .max = Stereo_maxShift, .left = left, .right = right};
 	if (source->pixels == NULL) {
 		want.block = ~(uintptr_t)source->viewPixels, want.x = source->viewX, want.y = source->viewY;
 		want.serial = source->viewOf != NULL ? ((const BitmapData *)source->viewOf)->serial : 0;
 	} else {
 		want.serial = source->serial, want.gen = source->gen;
 	}
-	struct ReliefKept *old = NULL;
 	for (int i = 0; i < RELIEF_KEPT; i++) {
 		struct ReliefKept *k = &reliefKept[i];
-		if (k->made != NULL && k->runs == want.runs && k->shift == want.shift && k->frame == want.frame && k->max == want.max && k->left == want.left &&
-			k->right == want.right && k->block == want.block && k->serial == want.serial && k->gen == want.gen && k->x == want.x && k->y == want.y) {
+		if (k->made != NULL && relief_same(k, &want)) {
 			k->asked = ++reliefAsks;
 			return k->made;
 		}
-		/* (one that this frame's commands read is not painted over) */
-		if ((k->made == NULL || k->made->gpuReadFrame != Gpu_frameNo) && (old == NULL || k->asked < old->asked)) {
-			old = k;
-		}
 	}
+	if (relief.d.values(relief.d.key) == NULL) { /* (before another one loses its place) */
+		return NULL;
+	}
+	struct ReliefKept *old = relief_place(source->width + 2 * STEREO_MARGIN, source->height);
 	if (old == NULL) {
 		return NULL;
 	}
 	want.made = old->made;
 	*old = want;
 	if (!relief_make(source, old)) {
-		old->runs = NULL;
+		old->depth.values = NULL;
+		old->made = NULL, reliefPixels -= (source->width + 2 * STEREO_MARGIN) * source->height;
 		return NULL;
 	}
 	old->asked = ++reliefAsks;

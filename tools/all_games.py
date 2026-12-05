@@ -4,8 +4,9 @@
   python tools/all_games.py check build deploy
   python tools/all_games.py --mode translated check build deploy      (the same: the only mode)
         every game translated WITH ITS OWN Flixel (docs/PORTING_GUIDE.md), with this FlashPorter (port.py
-        --game): writes only translated/, build/translated/ and release/<name>-tr.3dsx of each game
-  python tools/all_games.py --only kingdomgen,canabalt check     some games only
+        --game): writes generated/, assets/, build/translated/ and release/ of each game
+  python tools/all_games.py check build sync       also the games' own copies of the engine and their flashporter.lock
+  python tools/all_games.py --only kingdom,canabalt check     some games only
   python tools/all_games.py --jobs 1 check                       one game after the other (default: 4 at a time; with azahar always 1)
 
 A game folder is any folder beside flashporter that has a port.json and the ActionScript of a Flixel game
@@ -42,7 +43,7 @@ GAMES = sorted(p.parent for p in ENGINE.parent.glob("*/port.json") if p.parent !
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--mode", choices=("translated",), default="translated", help="the only mode (kept for the commands' habit)")
-    ap.add_argument("--only", help="comma-separated game folder names without -3ds")
+    ap.add_argument("--only", help="comma-separated game folder names")
     ap.add_argument("--base", action="store_true", help="every game without its port/ overrides (port.py --base)")
     ap.add_argument("--jobs", type=int, default=4, help="games at a time")
     ap.add_argument("steps", nargs="+")
@@ -53,11 +54,11 @@ def main():
     games = GAMES
     if a.only:
         want = {n.strip() for n in a.only.split(",") if n.strip()}
-        games = [g for g in games if g.name[:-4] in want or g.name in want]
+        games = [g for g in games if g.name in want]
         # a misspelt name ran nothing and said "0 failures" (audit F3DS-05, 2026-11-25)
-        unknown = sorted(n for n in want if not any(g.name[:-4] == n or g.name == n for g in games))
+        unknown = sorted(n for n in want if not any(g.name == n for g in games))
         if unknown:
-            print("no such game: %s (games: %s)" % (", ".join(unknown), " ".join(g.name[:-4] for g in GAMES)))
+            print("no such game: %s (games: %s)" % (", ".join(unknown), " ".join(g.name for g in GAMES)))
             return 1
     if not games:
         print("no game to run the steps on")

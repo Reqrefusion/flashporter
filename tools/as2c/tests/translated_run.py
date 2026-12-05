@@ -4,7 +4,7 @@ generated C + as3/ + flash/ + platform/flash. The document class and the stage c
 the sources: the class with [SWF(width, height, backgroundColor, frameRate)], or its
 [Frame(factoryClass=...)] preloader.
 
-    python tools/as2c/tests/translated_run.py kingdomgen [--frames 600] [--png-every 60] [--script FILE]
+    python tools/as2c/tests/translated_run.py kingdom [--frames 600] [--png-every 60] [--script FILE]
 
 Output: build/translated/run_<game>/out (frame_*_top.png, frame_*_stage.png, trace.csv)
 """
@@ -53,7 +53,7 @@ def document(src):
 
 def romfs_of(name, game, src, flixel):
     """the game's files as the engine reads them, made from its sources (every picture, sound and data
-    file under the sources and the Flixel folder; the fonts): build/translated/romfs_<game>"""
+    file under the sources and the Flixel folder; the fonts): build/assets_<game>"""
     sys.path.insert(0, str(ENGINE / "tools"))
     from port import convert_png, convert_audio, convert_font, DEFAULT_FONT_SIZES
     romfs = OUT / ("romfs_" + name)
@@ -99,7 +99,7 @@ def main():
     name = sys.argv[1]
     opts = dict(zip(sys.argv[2::2], sys.argv[3::2]))
     src_rel, flixel_rel, skip = GAMES[name]
-    game = GITHUB / (name + "-3ds")
+    game = GITHUB / name
     doc, w, h, color, fps = document(game / src_rel)
     if "--document" in opts:
         doc = opts["--document"]

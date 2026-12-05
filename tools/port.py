@@ -2,21 +2,27 @@
 """FlashPorter: a Flash game translated with its own Flixel (any version) to the 3DS. Run it in the flashporter folder,
 for a game folder next to it (its ActionScript, assets and port.json):
 
-  python tools/port.py --game ../<name>-3ds --mode translated gen      as2c -> translated/game/gen
-  python tools/port.py --game ../<name>-3ds --mode translated check    gen + rules + assets + PC build + run -> translated/out/*.png
-  python tools/port.py --game ../<name>-3ds --mode translated build    3DS build -> release/<name>-tr.3dsx
-  python tools/port.py --game ../<name>-3ds --mode translated deploy   copy it to the Azahar emulator's SD card (sdmc/3ds/)
-  python tools/port.py --game ../<name>-3ds --mode translated azahar   run it in Azahar, picture and runtime.log
+  python tools/port.py --game ../<name> gen      as2c -> generated/game/gen
+  python tools/port.py --game ../<name> check    gen + rules + assets + PC build + run -> build/translated/out/*.png
+  python tools/port.py --game ../<name> build    3DS build -> release/<name>.3dsx
+  python tools/port.py --game ../<name> cia      the last build as release/<name>.cia (HOME menu; tools/cia.py)
+  python tools/port.py --game ../<name> sync     this engine, the workflows and flashporter.lock into the game (tools/game_sync.py)
+  python tools/port.py --game ../<name> verify   engine/, generated/ and assets/ are what FlashPorter wrote
+  python tools/port.py --game ../<name> deploy   copy it to the Azahar emulator's SD card (sdmc/3ds/)
+  python tools/port.py --game ../<name> azahar   run it in Azahar, picture and runtime.log
   (also: doctor, assets, host, run, debug, rules, icon, all, override-accept)
 
+A game's folder holds a copy of this file and of the runtime (engine/): `python engine/tools/port.py build` there builds
+the game from generated/ and assets/ alone. Translating (gen, assets, check, sync) is done in FlashPorter only.
+
 Per-game C function overrides (tools/port_override.py): port/common/X.c, port/3ds/X.c, port/pc/X.c replace
-single functions of the generated translated/game/gen/X.c in the 3DS build (common + 3ds) and the PC build
+single functions of the generated generated/game/gen/X.c in the 3DS build (common + 3ds) and the PC build
 host / run / debug (common + pc). `check` builds the plain generated C (and only checks the overrides).
 
-Everything is written under the game's translated/, build/translated/ and release/<name>-tr.3dsx. Unless
-port.json says "flixel_mode": "translated", the program is <name>-tr.3dsx with its own SD folder, so it can
-sit beside a hand port of the game (flixel-3ds: never changed from here; its control table, top-screen
-window and approved pictures are read when port.json has none). `--mode translated` is the only mode.
+Everything is written in the game's generated/, assets/, build/translated/ and release/. A game folder that
+still holds a hand port (game/port.c: only KingdomGen) gets <name>-tr.3dsx with its own SD folder, so the two can
+sit side by side (the hand port is never changed from here; its control table and top-screen window are read when
+port.json has none). (`--mode translated` is accepted and means nothing more.)
 
 Every setting comes from port.json in the game folder (see docs/PORTING_GUIDE.md, section 10).
 Exit code 0 = success, 1 = something failed (read the message, fix it, run again).
@@ -49,15 +55,15 @@ BUILD = ROOT / "build"
 OUT = ROOT / "out"
 DATA_ROOT = CFG.get("data_root", "sdmc:/3ds/" + NAME)
 TITLE = CFG.get("title", NAME)
-TR = ROOT / "translated"  # translated mode: game/game.h, game/flash_game.c, game/gen, romfs, out
-TCFG = CFG.get("translated", {})
+TR = ROOT / "generated"  # game/game.h, game/flash_game.c, game/gen
+TCFG = CFG.get("translated", {})  # how the game is translated
+PCFG = CFG.get("3ds", {})  # what belongs to this console: keys, focus, touch, screens, cia
+TEXTS = ROOT / "port" / "texts.json"  # the game's texts as the port shows them (tools/as2c/texts.py)
 
 
 def set_game(folder):
-    """--game <folder>: build that game with THIS engine (translated mode). Nothing of the game's own
-    engine copy is read or written: only its sources and port.json are read, and only translated/,
-    build/translated/ and release/<name>-tr.3dsx are written."""
-    global ROOT, CFG_PATH, CFG, NAME, ROMFS, BUILD, OUT, DATA_ROOT, TITLE, TR, TCFG
+    """--game <folder>: build that game with THIS engine (the game's copy in engine/ is written by sync only)"""
+    global ROOT, CFG_PATH, CFG, NAME, ROMFS, BUILD, OUT, DATA_ROOT, TITLE, TR, TCFG, PCFG, TEXTS
     ROOT = Path(folder).resolve()
     CFG_PATH = ROOT / "port.json"
     if not CFG_PATH.exists():
@@ -67,20 +73,30 @@ def set_game(folder):
     ROMFS, BUILD, OUT = ROOT / "romfs", ROOT / "build", ROOT / "out"
     DATA_ROOT = CFG.get("data_root", "sdmc:/3ds/" + NAME)
     TITLE = CFG.get("title", NAME)
-    TR = ROOT / "translated"
+    TR = ROOT / "generated"
     TCFG = CFG.get("translated", {})
+    PCFG = CFG.get("3ds", {})
+    TEXTS = ROOT / "port" / "texts.json"
 
 
 def set_translated():
-    """every path of the build under translated/ (see the docstring)"""
+    """the paths of the build (see the docstring)"""
     global NAME, ROMFS, BUILD, OUT, DATA_ROOT, TITLE
-    ROMFS = TR / "romfs"
+    ROMFS = ROOT / "assets"
     BUILD = ROOT / "build" / "translated"
-    OUT = TR / "out"
-    # FlashPorter has only the translated mode: every game is <name>-tr.3dsx with its own SD folder.
-    NAME = NAME + "-tr"
-    DATA_ROOT = "sdmc:/3ds/" + NAME
-    TITLE = TITLE + " (translated)"
+    OUT = BUILD / "out"
+    if has_hand_port(ROOT):
+        NAME = TCFG.get("name") or NAME + "-tr"
+        DATA_ROOT = "sdmc:/3ds/" + NAME
+        TITLE = TCFG.get("title") or TITLE + " (translated)"
+
+
+def has_hand_port(game):
+    """the game's folder also holds a port written by hand: the translated program needs a name and an SD folder of its own
+    (port.json "translated": {"name", "title"}; without them the hand port's with "-tr" and "(translated)")"""
+    return (game / "game/port.c").exists()
+
+
 DEFAULT_FONT_SIZES = [8, 10, 12, 16, 20, 24, 32, 40, 48, 50, 64]
 
 
@@ -163,6 +179,9 @@ def cmd_doctor(_a):
     line("citro2d", (sdk() / "libctru/include/citro2d.h").exists(), "dkp-pacman -S 3ds-dev")
     line("3dsxtool", exe(sdk() / "tools/bin/3dsxtool").exists(), "dkp-pacman -S 3ds-dev")
     line("PC compiler (MSVC or gcc)", host_compiler() is not None, "install Visual Studio Build Tools or gcc")
+    import cia
+    for tool in ("makerom", "bannertool"):  # only for .cia files
+        print("  [%s] %s (for .cia files)" % ("ok" if cia.find_tool(tool) else "not there", tool))
     sd = azahar_sdmc()
     line("Azahar SD folder %s" % sd, sd.exists(), "start Azahar once, or set azahar_sdmc in port.json")
     sys.exit(0 if ok else 1)
@@ -249,6 +268,34 @@ def convert_png(src: Path, dst: Path, rle: bool = False, palette: bool = False, 
         data = struct.pack("<II", w | checked | flag, h) + pack(struct.pack("<%dI" % len(px), *px))
     dst.parent.mkdir(parents=True, exist_ok=True)
     dst.write_bytes(data)
+
+
+def depth_file(src: Path, dst: Path):
+    """port/depth/<name>.png, grey, 0 far .. 255 near (tools/relief.py) -> assets/_depth/<name>.depth, which
+    platform/common/relief.c reads frame by frame. <name>@<height>.png: its frames lie below each other, each as high as
+    that; a black frame is none."""
+    import numpy as np
+    from PIL import Image
+    a = np.asarray(Image.open(src).convert("L")).astype(np.int16)
+    high = int(src.stem.partition("@")[2] or a.shape[0])
+    frames = [a[y:y + high] for y in range(0, a.shape[0], high)]
+    out, at = [], 12 + 4 * (len(frames) + 1)
+    places = [at]
+    for f in frames:
+        if f.any():
+            left = np.concatenate([np.concatenate([[[0]], f[:-1, :1]]), f[:, :-1]], 1)  # (beside the first one: the one above)
+            up = np.concatenate([left[:1], f[:-1]])
+            corner = np.concatenate([up[:, :1], up[:, :-1]], 1)
+            corner[0] = up[0]
+            high_, low_ = np.maximum(left, up), np.minimum(left, up)
+            promise = np.where(corner >= high_, low_, np.where(corner <= low_, high_, left + up - corner))
+            out.append(deflated((f - promise).astype(np.uint8).tobytes())[8:])
+        else:
+            out.append(b"")
+        at += len(out[-1])
+        places.append(at)
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    dst.write_bytes(b"DPTH" + struct.pack("<HHI", a.shape[1], high, len(frames)) + struct.pack("<%dI" % len(places), *places) + b"".join(out))
 
 
 def is_current_argb(path: Path, deflate: bool = True):
@@ -366,6 +413,47 @@ def newer(src: Path, dst: Path):
     return (not dst.exists()) or dst.stat().st_mtime < src.stat().st_mtime
 
 
+class Sources:
+    """which files of assets/ are to be made again: those whose source file is not the one they were made from. By
+    content (assets/.sources_manifest: "path<tab>SHA-1 of the source"), not by the files' times: a git checkout gives
+    them any order."""
+
+    def __init__(self, manifest):
+        self.manifest, self.old, self.new = manifest, {}, {}
+        if manifest.exists():
+            for line in manifest.read_text(encoding="utf-8").splitlines():
+                name, _tab, made_from = line.partition("\t")
+                if name:
+                    self.old[name] = made_from
+
+    def stale(self, dst, *sources):
+        """notes that dst is made from these files. True: it has to be made now"""
+        h = hashlib.sha1()
+        for s in sources:
+            data = s.read_bytes()
+            h.update(data.replace(b"\r\n", b"\n") if s.suffix in (".c", ".as") else data)
+        name = dst.relative_to(ROMFS).as_posix()
+        self.new[name] = h.hexdigest()
+        if not dst.exists():
+            return True
+        was = self.old.get(name)
+        return was != self.new[name] if was else any(newer(s, dst) for s in sources)  # (a manifest without sums)
+
+    def save(self):
+        """the sources that are gone leave no file"""
+        for name in sorted(set(self.old) - set(self.new)):
+            gone = ROMFS / name
+            if gone.is_file():
+                gone.unlink()
+                print("  removed %s (its source is gone or the game does not name it)" % name)
+                for up in gone.parents:
+                    if up == ROMFS or any(up.iterdir()):
+                        break
+                    up.rmdir()
+        self.manifest.parent.mkdir(parents=True, exist_ok=True)
+        self.manifest.write_text("".join("%s\t%s\n" % x for x in sorted(self.new.items())), encoding="utf-8", newline="\n")
+
+
 def cmd_assets(_a):
     return assets_translated()
 
@@ -449,7 +537,7 @@ TR_GAME_H = """/* written by tools/port.py: a game translated with its own Flixe
 #endif
 """
 
-# translated/game/gen/PortHooks.c: the default per-game hooks (platform/flash/port_hooks.h); a game replaces
+# generated/game/gen/PortHooks.c: the default per-game hooks (platform/flash/port_hooks.h); a game replaces
 # them in port/ (port_override.py) like any generated function
 PORT_HOOKS_C = """/* PortHooks.c (written by tools/port.py: the default per-game hooks, platform/flash/port_hooks.h;
    a game replaces them in port/common, port/3ds or port/pc) */
@@ -472,8 +560,8 @@ bool PortHooks_layer(void *object, float *depth)
 BUTTON_NAMES = ["A", "B", "X", "Y", "L", "R", "ZL", "ZR", "UP", "DOWN", "LEFT", "RIGHT", "SELECT", "START", "TOUCH"]
 
 
-def flash_game_c(title, doc, w, h, color, fps, keys, focus=None, touch=None, screens=None):
-    """translated/game/flash_game.c: Flash_game (platform/flash/flash_port.h)"""
+def flash_game_c(title, doc, w, h, color, fps, keys, focus=None, touch=None, screens=None, screen_texts=()):
+    """generated/game/flash_game.c: Flash_game (platform/flash/flash_port.h)"""
     lines = ["/* written by tools/port.py --mode translated from the [SWF] metadata and port.json: do not edit */",
              '#include "platform/flash/flash_port.h"', ""]
     key_ref = "NULL"
@@ -485,7 +573,7 @@ def flash_game_c(title, doc, w, h, color, fps, keys, focus=None, touch=None, scr
             button, code = row[0], row[1]
             state, label = (list(row[2:]) + [None, None])[:2]
             if button.upper() not in BUTTON_NAMES:
-                fail("port.json translated.keys: unknown button %s (%s)" % (button, " ".join(BUTTON_NAMES)))
+                fail("port.json 3ds.keys: unknown button %s (%s)" % (button, " ".join(BUTTON_NAMES)))
             rows.append("\n\t{PORT_BTN_%s, %d, %s, %s}" % (button.upper(), int(code), cstr(state), cstr(label)))
         lines.append("static const FlashKey keys[] = {%s,\n\t{0, 0, NULL, NULL}};" % ",".join(rows))
         key_ref = "keys"
@@ -495,19 +583,26 @@ def flash_game_c(title, doc, w, h, color, fps, keys, focus=None, touch=None, scr
     touch = touch or {}
     for k in touch:
         if k not in ("click_on_release", "cursor"):
-            fail("port.json translated.touch: unknown setting %s (click_on_release, cursor)" % k)
+            fail("port.json 3ds.touch: unknown setting %s (click_on_release, cursor)" % k)
     release = touch.get("click_on_release") or []
     if isinstance(release, str) or not all(isinstance(s, str) for s in release):
-        fail('port.json translated.touch.click_on_release: a list of FlxState class names, or ["*"]')
+        fail('port.json 3ds.touch.click_on_release: a list of FlxState class names, or ["*"]')
     if release:
         lines.append("static const char *const clickOnRelease[] = {%s, NULL};" % ", ".join('"%s"' % s for s in release))
     if screens not in (None, "tall"):
-        fail('port.json translated.screens: "tall" (a portrait stage over both screens) or nothing')
+        fail('port.json 3ds.screens: "tall" (a portrait stage over both screens) or nothing')
     if screens == "tall" and not (w <= 400 and 240 < h <= 480):
-        fail('port.json translated.screens "tall": the stage is %dx%d; it must fit 400x480 and be higher than 240' % (w, h))
-    lines.append('const FlashGame Flash_game = {"%s", "%s", %d, %d, 0x%06X, %r, %s, %s, %s, %s%s};' % (
+        fail('port.json 3ds.screens "tall": the stage is %dx%d; it must fit 400x480 and be higher than 240' % (w, h))
+    if screen_texts:
+        # port/texts.json "screen": texts the game makes while it runs, as the port shows them (as3rt.c NativeText_screen)
+        def c_text(s):
+            return '"%s"' % s.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
+        lines.append("static const char *const screenTexts[] = {%s\n\tNULL};" % "".join(
+            "\n\t%s, %s," % (c_text(was), c_text(now)) for was, now in screen_texts))
+    lines.append('const FlashGame Flash_game = {"%s", "%s", %d, %d, 0x%06X, %r, %s, %s, %s, %s, %s, %s};' % (
         title.replace('"', "'"), doc, w, h, color, float(fps), key_ref, focus_c, "clickOnRelease" if release else "NULL",
-        "false" if touch.get("cursor", True) else "true", ", true" if screens == "tall" else ""))
+        "false" if touch.get("cursor", True) else "true", "true" if screens == "tall" else "false",
+        "screenTexts" if screen_texts else "NULL"))
     return "\n".join(lines) + "\n"
 
 
@@ -567,7 +662,7 @@ def native_focus():
     window of a stage larger than the top screen that keeps one object in view), as
     {"state", "object", "dy"}: the object is the field `object` of FlxG.state while it is a `state`.
     Recognised: `((PlayState *)FlxG.state)->player` ... `*y = ... + N`. None when there is none.
-    A port.json "translated": {"focus": {...}} replaces it."""
+    A port.json "3ds": {"focus": {...}} replaces it."""
     import re
     f = ROOT / "game/port.c"
     if not f.exists():
@@ -586,12 +681,22 @@ def native_focus():
 
 def write_if_changed(path, text):
     path.parent.mkdir(parents=True, exist_ok=True)
-    if not path.exists() or path.read_text(encoding="utf-8") != text:
-        path.write_text(text, encoding="utf-8")
+    if not path.exists() or path.read_bytes() != text.encode("utf-8"):
+        path.write_text(text, encoding="utf-8", newline="\n")
+
+
+def screen_texts():
+    """port/texts.json "screen": (was, now) pairs for the engine (tools/as2c/texts.py)"""
+    sys.path.insert(0, str(ENG / "tools/as2c"))
+    import texts
+    try:
+        return texts.screen_texts(TEXTS)
+    except texts.TextTableError as e:
+        fail(str(e))
 
 
 def cmd_gen(_a):
-    """translated mode: the game and its own Flixel -> translated/game/gen (as2c)"""
+    """translated mode: the game and its own Flixel -> generated/game/gen (as2c)"""
     src, flixel = tr_sources()
     gen = TR / "game/gen"
     gen.mkdir(parents=True, exist_ok=True)
@@ -604,6 +709,9 @@ def cmd_gen(_a):
     if TCFG.get("trace"):
         # C functions that log each top-level statement (Port_note: runtime.log), for a slow or hanging line
         cmd += ["--trace", *TCFG["trace"]]
+    if TEXTS.exists():
+        # the game's texts as the port shows them, word for word (tools/as2c/texts.py; guide 7.2)
+        cmd += ["--texts", TEXTS]
     roots = swf_roots(src)
     if TCFG.get("document"):
         roots.append(TCFG["document"]["class"])
@@ -637,50 +745,64 @@ def cmd_gen(_a):
             os.utime(dst, None)
     shutil.rmtree(tmp, ignore_errors=True)
     write_if_changed(TR / "game/game.h", TR_GAME_H)
-    # the controls: port.json "translated": {"keys"}, else the native port's (game/port.c), else
+    # the controls: port.json "3ds": {"keys"}, else the native port's (game/port.c), else
     # Flash_keyMap's default
-    keys = TCFG.get("keys") or native_keys()
+    keys = PCFG.get("keys") or native_keys()
     if keys and not any(str(k[0]).upper() == "START" for k in keys):
         # START does nothing in this game's map: it is Space and Enter, what a Flash game's title asks for
         # ("Press Space Bar To Start"). The Blocks Cometh had Space only on SELECT: a player pressing START
         # or A on the title screen never got into the game (2026-11-21).
         keys = list(keys) + [("START", 32, None, None), ("START", 13, None, None)]
-    # the top-screen window: port.json "translated": {"focus"}, else the native port's (game/port.c)
-    focus = TCFG.get("focus") or native_focus()
-    write_if_changed(TR / "game/flash_game.c", flash_game_c(TITLE, *doc, keys, focus, TCFG.get("touch"), TCFG.get("screens")))
+    # the top-screen window: port.json "3ds": {"focus"}, else the native port's (game/port.c)
+    focus = PCFG.get("focus") or native_focus()
+    write_if_changed(TR / "game/flash_game.c", flash_game_c(TITLE, *doc, keys, focus, PCFG.get("touch"), PCFG.get("screens"), screen_texts()))
     report = gen / "gen_report.txt"
     todo = sum(f.read_text(encoding="utf-8", errors="replace").count("AS2C_TODO(\"") for f in gen.glob("*.c"))
     print("gen: %d files, document %s %dx%d, %d AS2C_TODO%s" % (len(new), doc[0], doc[1], doc[2], todo,
           "" if not report.exists() else " (see %s)" % report.relative_to(ROOT)))
 
 
+def own_asset(rel, f):
+    """port/assets/<rel>: the game's own copy of the source file <rel> (a font with letters its authors had not
+    drawn: Anodyne's Turkish). Else f, the original"""
+    mine = ROOT / "port" / "assets" / rel
+    return mine if mine.is_file() else f
+
+
 def assets_translated():
     """translated mode: every picture, sound and data file under the sources and the Flixel folder,
     at its path relative to the sources (as [Embed(source=...)] names it); fonts (Flixel's nokiafc22 as
-    "system" and every .ttf of the game) -> translated/romfs"""
+    "system" and every .ttf of the game) -> assets. A file in the game's port/assets/ takes the place
+    of the source file at the same path (own_asset)"""
     src, flixel = tr_sources()
+    mine = ROOT / "port" / "assets"
+    unused = {p.relative_to(mine).as_posix() for p in mine.rglob("*") if p.is_file()} if mine.is_dir() else set()
     counts = {"images": 0, "sounds": 0, "text": 0}
     sound_jobs = []  # (source, romfs name): encoded together at the end, in parallel
-    made_files = set()  # romfs files made from a source file this run (MANIFEST: the last run's)
+    made = Sources(ROMFS / ".sources_manifest")
+    encoder = ENG / "tools/dspadpcm/dspenc.c"
+    # a data file goes in when the game's code names it: next to the sources lie the authors' own working files too
+    # (Anodyne: an 8.8 MB .aiff, .xcf, .zip, .bak)
+    code = "\n".join(c.read_text(encoding="utf-8", errors="replace") for c in sorted((TR / "game/gen").glob("*.c")))
     for root in (src, flixel):
         for f in sorted(root.rglob("*")):
             if not f.is_file() or f.suffix.lower() == ".as" or ".git" in f.parts:
                 continue
             rel = f.relative_to(src) if src in f.parents else f.relative_to(package_base(root))
+            unused.discard(rel.as_posix())
+            f = own_asset(rel, f)
             suffix = f.suffix.lower()
             if suffix in (".png", ".jpg", ".jpeg", ".gif"):
                 dst = ROMFS / (str(rel) + ".argb")
-                made_files.add(dst)
-                if newer(f, dst) or not is_current_argb(dst):
+                if made.stale(dst, f) or not is_current_argb(dst):
                     convert_png(f, dst, rle=True, palette=True, deflate=True)
                 counts["images"] += 1
             elif suffix in (".mp3", ".wav"):
                 sound_jobs.append((f, str(rel)))
                 counts["sounds"] += 1
-            else:
+            elif f.name in code:
                 dst = ROMFS / rel
-                made_files.add(dst)
-                if newer(f, dst):
+                if made.stale(dst, f):
                     dst.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copy2(f, dst)
                 counts["text"] += 1
@@ -697,14 +819,15 @@ def assets_translated():
             parts[k] = ".."
             k += 1
         f = Path(os.path.normpath(src / "/".join(parts)))
+        unused.discard(name)
+        f = own_asset(name, f)
         if not f.is_file():
             print("  embedded file not found: %s (%s)" % (name, f))
             continue
         suffix = f.suffix.lower()
         if suffix in (".png", ".jpg", ".jpeg", ".gif"):
             dst = ROMFS / (name + ".argb")
-            made_files.add(dst)
-            if newer(f, dst) or not is_current_argb(dst):
+            if made.stale(dst, f) or not is_current_argb(dst):
                 convert_png(f, dst, rle=True, palette=True, deflate=True)
             counts["images"] += 1
         elif suffix in (".mp3", ".wav"):
@@ -712,17 +835,17 @@ def assets_translated():
             counts["sounds"] += 1
         else:
             dst = ROMFS / name
-            made_files.add(dst)
-            if newer(f, dst):
+            if made.stale(dst, f):
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(f, dst)
             counts["text"] += 1
+    if unused:
+        fail("port/assets/ has files that are not in the sources, so they replace nothing: %s" % ", ".join(sorted(unused)[:10]))
     # sounds: DSP-ADPCM .dsp files (convert_audio_dsp); the old PCM file of the same sound goes
     todo = []
     for f, name in sound_jobs:
         dst = ROMFS / (name + ".dsp")
-        made_files.add(dst)
-        if newer(f, dst) or newer(ENG / "tools/dspadpcm/dspenc.c", dst):
+        if made.stale(dst, f, encoder):
             todo.append((f, dst))
     if todo:
         # without the converter the sounds are not made: a failure, not "N sounds encoded" with the old
@@ -734,7 +857,7 @@ def assets_translated():
         from concurrent.futures import ThreadPoolExecutor
         with ThreadPoolExecutor(max_workers=int(os.environ.get("PORT_JOBS") or os.cpu_count() or 4)) as pool:
             list(pool.map(lambda job: convert_audio_dsp(*job), todo))
-        bad = [str(d.relative_to(ROMFS)) for s_, d in todo if not d.exists() or newer(s_, d)]
+        bad = [str(d.relative_to(ROMFS)) for _s, d in todo if not d.exists()]
         if bad:
             fail("sounds not converted: %s" % ", ".join(bad[:10]))
         print("  %d sounds encoded (DSP-ADPCM)" % len(todo))
@@ -742,22 +865,16 @@ def assets_translated():
     for f, name in sound_jobs:
         if (ROMFS / (name + ".dsp")).exists():
             (ROMFS / (name + ".pcm")).unlink(missing_ok=True)
-    songs = module_songs(src, made_files)
-    # a source file that is gone leaves no file in romfs: what the last run made from a source and this
-    # run did not is removed (audit EKT-05, 2026-11-25). Only files of the manifest: fonts and the
-    # license are made otherwise.
-    manifest = ROMFS / ".sources_manifest"
-    now = sorted(str(p.relative_to(ROMFS)).replace("\\", "/") for p in made_files)
-    if manifest.exists():
-        for old in set(manifest.read_text(encoding="utf-8").splitlines()) - set(now):
-            gone = ROMFS / old
-            if old and gone.is_file():
-                gone.unlink()
-                print("  removed %s (its source is gone)" % old)
+    songs = module_songs(src, made, encoder)
+    for f in sorted((ROOT / "port/depth").glob("*.png")):
+        dst = ROMFS / "_depth" / (f.stem.partition("@")[0] + ".depth")
+        if made.stale(dst, f):
+            depth_file(f, dst)
+    # a source file that is gone leaves no file in assets/: what the last run made from a source and this run did not is
+    # removed (audit EKT-05, 2026-11-25), at the end: a run that fails leaves the old manifest.
     ROMFS.mkdir(parents=True, exist_ok=True)
-    manifest.write_text("\n".join(now) + "\n", encoding="utf-8")
     sizes = sorted(set(DEFAULT_FONT_SIZES + list(CFG.get("font_sizes", []))))
-    made = set()
+    families = set()
     # Flixel's font: the copy in tools/flixel_src
     for ttf in [ENG / "tools/flixel_src/2.55/org/flixel/data/nokiafc22.ttf"] + sorted(src.rglob("*.ttf")):
         stem = "system" if ttf.name == "nokiafc22.ttf" else ttf.stem
@@ -768,32 +885,33 @@ def assets_translated():
         try:
             from PIL import ImageFont
             family = ImageFont.truetype(str(ttf), 10).getname()[0]
-            if family and family not in names and family not in made and family != "system":
+            if family and family not in names and family not in families and family != "system":
                 names.append(family)
         except Exception:
             pass
         for name in names:
-            made.add(name)
+            families.add(name)
             for size in sizes:
-                if newer(ttf, ROMFS / "fonts" / f"{name}_{size}.font"):
+                if made.stale(ROMFS / "fonts" / f"{name}_{size}.font", ttf):
                     try:
                         convert_font(ttf, name, size, ROMFS / "fonts")
                     except Exception as e:  # a font file PIL cannot read
                         print("  font %s: %s" % (ttf.name, e))
                         break
+    make_songs(songs)
+    made.save()
     for lic in ("LICENSE", "LICENSE.txt", "original/license.txt"):
         if (ROOT / lic).exists():
             shutil.copy2(ROOT / lic, ROMFS / "LICENSE.txt")
             break
-    make_songs(songs)
     sounds_index()
-    print("assets: %(images)d images, %(sounds)d sounds, %(text)d other files -> translated/romfs/" % counts)
+    print("assets: %(images)d images, %(sounds)d sounds, %(text)d other files -> assets/" % counts)
 
 
 MODULE_MARK = re.compile(rb"M\.K\.|M!K!|FLT[48]|[2468]CHN|[1-3][0-9]C[HN]|CD81|OKTA")  # at byte 1080 of a ProTracker module
 
 
-def module_songs(src, made_files):
+def module_songs(src, made, encoder):
     """The songs of a game that computes them from sound modules (tools/as2c/players.py: gen/players.txt names its
     player): romfs/_made/music/<CRC-32 of the module>.dsp, which SoundBackend_prepared plays.
     -> [(class, method, module file, .dsp)]: those not made yet"""
@@ -812,8 +930,7 @@ def module_songs(src, made_files):
             if MODULE_MARK.fullmatch(head[1080:]) is None:
                 continue
             dst = ROMFS / "_made/music" / ("%08x.dsp" % zlib.crc32(f.read_bytes()))
-            made_files.add(dst)
-            if newer(f, dst) or newer(src / source, dst) or newer(ENG / "tools/dspadpcm/dspenc.c", dst):
+            if made.stale(dst, f, src / source, encoder):
                 todo.append((cls, method, f, dst))
     return todo
 
@@ -906,7 +1023,7 @@ def obj_name(f):
 
 
 def include_roots():
-    """include folders after vendor/: translated/ first (platform/flash includes "game/game.h")"""
+    """include folders after vendor/: generated/ first (platform/flash includes "game/game.h")"""
     return [TR, ENG]
 
 
@@ -1024,7 +1141,7 @@ def cmd_host(_a, overrides=True):
 
 def cmd_debug(a):
     """the game crashes on the PC? build it with AddressSanitizer and run it: the report names the
-    file and line of the bad memory access (read the FIRST stack lines that are in translated/game/gen)"""
+    file and line of the bad memory access (read the FIRST stack lines that are in generated/game/gen)"""
     files = sources("host", True)
     obj_dir = BUILD / "host_debug"
     obj_dir.mkdir(parents=True, exist_ok=True)
@@ -1084,12 +1201,12 @@ def cmd_run(a, overrides=True):
 # ---------------------------------------------------------------------------- rules check
 
 def cmd_rules(_a):
-    """everything in translated/game is written by the tools: nothing by hand, no compat code"""
+    """everything in generated/game is written by the tools: nothing by hand, no compat code"""
     made = {"game.h", "flash_game.c"}
     bad = [f.name for f in (TR / "game").glob("*.[ch]") if f.name not in made]
     if bad:
-        fail("files that the tools did not write in translated/game: %s" % ", ".join(bad))
-    print("rules: ok (translated/game holds only generated files)")
+        fail("files that the tools did not write in generated/game: %s" % ", ".join(bad))
+    print("rules: ok (generated/game holds only generated files)")
 
 
 def gc_stress_check(a):
@@ -1232,8 +1349,13 @@ def scenario_check(a):
 # ---------------------------------------------------------------------------- 3DS build
 
 def make_icon():
-    """icon.png (48x48) from the most colourful picture that "check" wrote into out/.
+    """icon.png (48x48) and banner.png from the game's home/3ds/art.json (tools/home_art.py); without one, icon.png
+    from the most colourful picture that "check" wrote into out/.
     Returns False when there is no picture yet (run "python tools/port.py check" first)."""
+    import home_art
+    if home_art.make(ROOT):
+        print("icon.png and banner.png made from home/3ds/art.json")
+        return True
     from PIL import Image, ImageStat
     shots = sorted(OUT.glob("frame_*_top.png"))
     best, best_score, best_box = None, -1.0, None
@@ -1252,8 +1374,9 @@ def make_icon():
     icon = best.crop(best_box).resize((46, 46), Image.BOX)
     framed = Image.new("RGB", (48, 48), (255, 255, 255))
     framed.paste(icon, (1, 1))
-    framed.save(ROOT / "icon.png")
-    print("icon.png made from a picture of the game (delete it and run 'port.py icon' to make it again)")
+    (ROOT / "home/3ds").mkdir(parents=True, exist_ok=True)
+    framed.save(ROOT / "home/3ds/icon.png")
+    print("icon.png made from a picture of the game (a better one: home/3ds/art.json, see tools/home_art.py)")
     return True
 
 
@@ -1294,18 +1417,61 @@ def cmd_build(_a):
     from PIL import Image
     # the icon in the Homebrew Launcher: the game's own icon.png (made from a picture of the game by
     # "port.py icon"; you may also draw your own 48x48 icon.png). tools/icon.png is only a fallback.
-    if not (ROOT / "icon.png").exists():
+    own = ROOT / "home/3ds/icon.png"
+    if not own.exists():
         make_icon()
-    icon_src = ROOT / "icon.png" if (ROOT / "icon.png").exists() else ENG / "tools/icon.png"
+    icon_src = own if own.exists() else ENG / "tools/icon.png"
     icon = work / "icon.png"
     Image.open(icon_src).convert("RGB").resize((48, 48), Image.NEAREST).save(icon)
+    Image.open(icon).resize((24, 24), Image.BOX).save(work / "icon24.png")
     smdh = work / f"{NAME}.smdh"
     run([exe(s / "tools/bin/smdhtool"), "--create", TITLE, CFG.get("description", "Flixel game for Nintendo 3DS"),
-         CFG.get("author", "as2c"), icon, smdh])
+         CFG.get("author", "as2c"), icon, smdh, work / "icon24.png"])
     out = ROOT / "release" / f"{NAME}.3dsx"
     out.parent.mkdir(exist_ok=True)
     run([exe(s / "tools/bin/3dsxtool"), elf, out, f"--smdh={smdh}", f"--romfs={ROMFS}"])
     print("BUILT %s (%.1f KB)" % (out, out.stat().st_size / 1024))
+
+
+# ---------------------------------------------------------------------------- CIA
+
+def cmd_cia(a):
+    """release/<name>.cia from the last build: the same program and data as the .3dsx, installed on the HOME menu"""
+    import cia
+    work = BUILD / "3ds"
+    elf, smdh = work / f"{NAME}.elf", work / f"{NAME}.smdh"
+    if not elf.exists() or not smdh.exists() or not ROMFS.exists():
+        fail("build first: python tools/port.py --game %s build" % ROOT)
+    out = work / (NAME + ".cxi") if a.cxi else ROOT / "release" / (NAME + ".cia")
+    out.parent.mkdir(exist_ok=True)
+    try:
+        info = cia.make(out, elf, smdh, ROMFS, ROOT / "home/3ds/banner.png", work, NAME, TITLE, CFG.get("author", "as2c"), PCFG.get("cia", {}))
+    except cia.CiaError as e:
+        fail(str(e))
+    print("BUILT %s (%.1f KB), title ID 00040000%05X00, %s" % (out, out.stat().st_size / 1024, info["id"], info["code"]))
+
+
+# ---------------------------------------------------------------------------- the game's own repository
+
+def cmd_sync(_a):
+    """engine/, the workflows and flashporter.lock of the game, from this FlashPorter (after gen and assets)"""
+    import game_sync
+    if ROOT in ENG.parents:
+        fail("sync is done in FlashPorter, not in a game's own engine/")
+    if not (ROOT / "home/3ds/icon.png").exists():
+        make_icon()
+    try:
+        print("sync: " + game_sync.sync(ROOT, ENG, NAME, TITLE, CFG))
+    except ValueError as e:
+        fail(str(e))
+
+
+def cmd_verify(_a):
+    import game_sync
+    bad = game_sync.verify(ROOT)
+    if bad:
+        fail("\n  ".join(bad))
+    print("verify: engine/, generated/ and assets/ are what FlashPorter wrote")
 
 
 # ---------------------------------------------------------------------------- deploy
@@ -1342,6 +1508,8 @@ def cmd_azahar(a):
     cmd = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ENG / "tools/azahar_shot.ps1",
            "-Product", NAME, "-DataDir", DATA_ROOT.split("/")[-1],
            "-Wait", a.wait, "-Out", out, "-SdRoot", azahar_sdmc()]  # where deploy put it (audit DER-10)
+    if a.cxi:
+        cmd += ["-Program", BUILD / "3ds" / (NAME + ".cxi")]
     if CFG.get("azahar_exe"):
         cmd += ["-Azahar", os.path.expandvars(CFG["azahar_exe"])]
     script = default_script(a)
@@ -1391,7 +1559,7 @@ def cmd_azahar(a):
                 shutil.move(str(kept / name), str(sd / name))
             if moved:
                 print("saves put back: %s" % ", ".join(moved))
-    # what the console's screens showed at the frozen frame, next to the PC pictures (out/ or translated/out/)
+    # what the console's screens showed at the frozen frame, next to the PC pictures (out/ or build/translated/out/)
     from PIL import Image
     for name in ("screen_top", "screen_top_right", "screen_bottom"):  # top_right: the right eye (3D on)
         if (sd / (name + ".bmp")).exists():
@@ -1427,12 +1595,12 @@ def cmd_all(a):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--game", required=True, help="the game folder (../<name>-3ds): its own engine copy is neither read nor changed")
+    ap.add_argument("--game", help="the game folder (../<name>); in a game's own engine/ it is that game")
     ap.add_argument("--mode", choices=("translated",), default="translated", help="the only mode (kept for the commands' habit)")
     ap.add_argument("--base", action="store_true",
                     help="build the plain generated C without the game's port/ overrides (to compare the two)")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name in ("doctor", "assets", "host", "rules", "build", "icon", "gen", "override-accept"):
+    for name in ("doctor", "assets", "host", "rules", "build", "icon", "gen", "sync", "verify", "override-accept"):
         sub.add_parser(name)
     for name in ("run", "check", "all", "debug"):
         p = sub.add_parser(name)
@@ -1445,6 +1613,8 @@ def main():
         if name == "debug":
             p.add_argument("--opt", action="store_true",
                            help="optimize like the normal build (/O2, -O2): a bug that only the optimized code shows")
+    p = sub.add_parser("cia")
+    p.add_argument("--cxi", action="store_true", help="only the program (.cxi), which Azahar starts without installing it")
     p = sub.add_parser("deploy")
     p.add_argument("--sd-root", help="SD card root (default: the Azahar emulator's sdmc folder)")
     p = sub.add_parser("azahar")
@@ -1452,6 +1622,7 @@ def main():
     p.add_argument("--script", help="autotest script (default tests/play.txt)")
     p.add_argument("--freeze", help="stop the game at this frame (the picture shows exactly that frame)")
     p.add_argument("--stereo", action="store_true", help="side-by-side 3D picture")
+    p.add_argument("--cxi", action="store_true", help="the program as the .cia has it (port.py cia --cxi), not the .3dsx")
     p.add_argument("--stall", help="stop when runtime.log has not grown for this many seconds (a hang or a crash)")
     p.add_argument("--out", help="picture file (default out/azahar.png)")
     p.add_argument("--keep-saves", action="store_true",
@@ -1459,11 +1630,18 @@ def main():
     a = ap.parse_args()
     global BASE_ONLY
     BASE_ONLY = a.base
+    inside = (ENG.parent / "flashporter.lock").exists()
+    if a.game is None:
+        if not inside:
+            ap.error("the following arguments are required: --game")
+        a.game = ENG.parent
     set_game(a.game)
     set_translated()
+    if not (ENG / "tools/as2c").is_dir() and a.cmd in ("gen", "assets", "check", "all", "sync", "override-accept"):
+        fail("%s: only FlashPorter translates a game (https://github.com/flashporter/flashporter); here: build, cia, icon, deploy, host, run, verify" % a.cmd)
     {"gen": cmd_gen, "doctor": cmd_doctor, "assets": cmd_assets, "host": cmd_host, "run": cmd_run, "rules": cmd_rules, "check": cmd_check,
-     "build": cmd_build, "debug": cmd_debug, "deploy": cmd_deploy, "all": cmd_all, "azahar": cmd_azahar,
-     "icon": cmd_icon, "override-accept": cmd_override_accept}[a.cmd](a)
+     "build": cmd_build, "cia": cmd_cia, "debug": cmd_debug, "deploy": cmd_deploy, "all": cmd_all, "azahar": cmd_azahar,
+     "icon": cmd_icon, "sync": cmd_sync, "verify": cmd_verify, "override-accept": cmd_override_accept}[a.cmd](a)
 
 
 if __name__ == "__main__":

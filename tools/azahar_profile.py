@@ -6,7 +6,7 @@ The PC profile (--profile 1) does not show the console: a frame that costs 0.06 
 console ~100 times a second, reads the program counter and the return address of the thread that runs,
 and names both with the ELF's symbols:
 
-    python tools/azahar_profile.py --game ../kingdomgen-3ds [--script soak.txt] [--skip 30] [--seconds 40]
+    python tools/azahar_profile.py --game ../kingdom [--script soak.txt] [--skip 30] [--seconds 40]
 
 It deploys nothing: run `port.py ... build deploy` first. The game runs as usual (tools/azahar_shot.ps1
 with -GdbStub: Azahar waits for this script to connect, then the game starts). --skip: seconds to let
@@ -103,7 +103,7 @@ def main():
     if a.game:
         game = Path(a.game).resolve()
         cfg = json.loads((game / "port.json").read_text())
-        name = cfg["name"] + "-tr"
+        name = cfg["name"] + ("-tr" if (game / "game/port.c").exists() else "")
         elf = game / "build" / "translated" / "3ds" / (name + ".elf")
     else:
         game, cfg, name, elf = None, {}, a.product, Path(a.elf)
